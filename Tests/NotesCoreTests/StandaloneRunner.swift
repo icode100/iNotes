@@ -157,6 +157,8 @@ struct StandaloneTestRunner {
             ("failed backup history preservation", retention, retention.testFailedManagedWritePreservesAllExistingRecoveryCopies),
             ("managed backup name collision", retention, retention.testManagedNameCollisionNeverReplacesSavedContents),
             ("rapid and backward-clock backup retention", retention, retention.testRapidAndBackwardClockWritesProtectTheActualLatestCopies),
+            ("future-dated backup isolation", retention, retention.testFutureDatedBackupsStayOutsideManagedHistory),
+            ("calendar retention across filename rollover", retention, retention.testCalendarRetentionUsesBackupTimeWhenFilenameCrossesMidnight),
             ("independent retention destinations", retention, retention.testDestinationsRetainAndDeduplicateIndependently),
             ("backup readback verification before pruning", retention, retention.testUnverifiedNewBackupCannotPruneExistingHistory),
             ("backup directory replacement during write", retention, retention.testOwnerDirectoryReplacementDuringWritePreservesOriginalHistory),

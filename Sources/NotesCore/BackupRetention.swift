@@ -139,8 +139,12 @@ public enum ManagedBackupWriter {
         let operation: (URL) -> Void = { coordinatedFolder in
             result = Result {
                 let access = try BackupDirectoryAccess(folder: coordinatedFolder, ownerID: ownerID)
-                let scan = try access.scan()
+                // Allow a one-day clock rollback and a second for rapid writes.
+                // The grace period applies to filename ordering only.
+                let latestHistoryDate = date.addingTimeInterval(86_401)
+                let scan = try access.scan(noLaterThan: latestHistoryDate)
                 var warning = scan.warning
+                var canPrune = scan.complete
                 var records = scan.records
                 let budget = BackupReadBudget()
                 var verified: [String: BackupFileState] = [:]
@@ -170,7 +174,16 @@ public enum ManagedBackupWriter {
                     // Keep a strict ordering for rapid manual requests and a
                     // backwards-moving clock. Ten milliseconds also survives
                     // the formatter's millisecond precision and Date rounding.
-                    let stamp = max(date, records.first?.entry.date.addingTimeInterval(0.01) ?? date)
+                    let nextStamp = max(date, records.first?.entry.date.addingTimeInterval(0.01) ?? date)
+                    // Leave room for the filename formatter's rounding. If
+                    // ordering cannot advance safely, save without pruning.
+                    let canAdvance = nextStamp.addingTimeInterval(0.001) <= latestHistoryDate
+                        && BackupRetentionPolicy.supportedDate(nextStamp)
+                    let stamp = canAdvance ? nextStamp : date
+                    if !canAdvance {
+                        canPrune = false
+                        warning = "Backup saved. Cleanup paused because existing backup timestamps are ahead of this device."
+                    }
                     let name = try BackupRecord.fileName(date: stamp, id: id)
                     try access.atomicWrite(data, named: name)
                     let url = access.url.appendingPathComponent(name)
@@ -185,7 +198,7 @@ public enum ManagedBackupWriter {
                     records.sort(by: BackupRecord.newestFirst)
                 }
                 guard let current else { throw ManagedBackupError.verificationFailed }
-                if !scan.complete {
+                if !canPrune {
                     try access.verifyDirectories()
                     return makeResult(current: current, didWrite: didWrite, removed: 0,
                                       records: records, warning: warning)
@@ -220,7 +233,7 @@ public enum ManagedBackupWriter {
                                           warning: "Backup saved. Cleanup reached its verification limit, so all older copies were kept.")
                     }
                     let candidates = records.filter { !invalid.contains($0.entry.name) }
-                    let selected = policy.retainedNames(in: candidates.map(\.entry), now: max(date, current.entry.date))
+                    let selected = policy.retainedNames(in: candidates.map(\.entry), now: date)
                         .union(protected)
                     retained = selected.union(invalid)
                     // No files would be deleted, so there is no historical
@@ -443,7 +456,7 @@ private final class BackupDirectoryAccess {
         guard try Self.identity(of: owner) == ownerIdentity else { throw ManagedBackupError.changedFile }
     }
 
-    func scan() throws -> (records: [BackupRecord], complete: Bool, warning: String?) {
+    func scan(noLaterThan latestHistoryDate: Date) throws -> (records: [BackupRecord], complete: Bool, warning: String?) {
         try verifyDirectories()
         let copy = dup(descriptor)
         guard copy >= 0 else { throw Self.failure() }
@@ -469,8 +482,13 @@ private final class BackupDirectoryAccess {
                         "Backup saved. This folder has too many files to clean up automatically.")
             }
             do {
-                if let record = try record(named: name) { records.append(record) }
-                else { warning = "Unrecognized files were kept outside the automatic backup policy." }
+                if let record = try record(named: name) {
+                    if record.entry.date <= latestHistoryDate, BackupRetentionPolicy.supportedDate(record.entry.date) {
+                        records.append(record)
+                    } else {
+                        warning = "Backups with timestamps too far ahead of this device were kept outside the automatic backup policy."
+                    }
+                } else { warning = "Unrecognized files were kept outside the automatic backup policy." }
             } catch { warning = "Some existing backup files could not be inspected and were kept." }
         }
         try verifyDirectories()
