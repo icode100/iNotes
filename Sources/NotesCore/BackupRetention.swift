@@ -53,12 +53,15 @@ public struct BackupRetentionPolicy: Sendable {
         }
         var days = Set<Date>()
         var weeks = Set<Date>()
-        for entry in ordered where entry.date <= now {
-            let day = calendar.startOfDay(for: entry.date)
+        for entry in ordered {
+            // Managed filenames can lead the clock during rapid writes. Use
+            // the backup time for their calendar buckets and keep their order.
+            let calendarDate = min(entry.date, now)
+            let day = calendar.startOfDay(for: calendarDate)
             if dailyDays > 0 && day >= firstDay && days.insert(day).inserted {
                 retained.insert(entry.name)
             }
-            if weeklyWeeks > 0, let week = calendar.dateInterval(of: .weekOfYear, for: entry.date)?.start,
+            if weeklyWeeks > 0, let week = calendar.dateInterval(of: .weekOfYear, for: calendarDate)?.start,
                week >= firstWeek && weeks.insert(week).inserted {
                 retained.insert(entry.name)
             }

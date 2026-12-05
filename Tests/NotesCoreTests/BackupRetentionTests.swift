@@ -242,6 +242,7 @@ final class BackupRetentionTests: XCTestCase {
             let data = try archive(index)
             let result = try ManagedBackupWriter.write(data, to: root, ownerID: owner,
                 date: index < 8 ? now : now.addingTimeInterval(-86_400), id: id)
+            XCTAssertEqual(result.retainedCount, min(index + 1, 5))
             snapshots.append((result.url, data))
         }
         XCTAssertEqual(Set(snapshots.map { $0.0 }).count, 12)

@@ -205,7 +205,8 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use version 1.5.1, build 2031.
+The public installer is version 1.5.1, build 2031. Local packaging defaults to
+build 2032.
 Earlier 1.5.1 installers are available for [build 2030](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2030-arm64.dmg),
 [build 2029](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2029-arm64.dmg) and
 [build 2028](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-arm64.dmg).
