@@ -8,6 +8,8 @@ implement Microsoft's file format or every OneNote feature.
 
 Read `README.md` for supported behavior, `docs/BUILD.md` for packaging,
 `docs/UPDATES.md` for releases, and `docs/TESTING.md` for recorded verification.
+Use this guide for the development timeline, source pushes, publication
+approvals and build reservations.
 Source and actual test results take precedence over plans or release-note drafts.
 The v1.0.2 work adds optional sheet titles, stable per-folder sheet numbers,
 creation metadata, independent pane controls, a workspace sheet-number badge,
@@ -177,6 +179,22 @@ downloads verified matching feeds and preserved both earlier installer builds.
 The [build 2030 verification record](docs/TESTING.md#inotes-151--build-2030--28-november-2026)
 separates release checks from synthetic handwriting measurements. Physical
 tablet performance remains unmeasured.
+
+**v1.5.1 / build 2031** was published on **5 December 2026** with the user's
+approval. Source `c02410a5225d3e48f101df66098b939746a5794d` was pushed to `main`
+before the same-version release. Daily and weekly managed-backup retention now
+uses the device's backup time. The writer preserves unusually future-dated
+files outside managed history. Native run 72 passed the Mac build and tests,
+mounted verification and iPad simulator compilation. Its final development
+artifact upload timed out. Signed release run 29 built, verified and published
+the installer, checksum and signed feed on the existing `v1.5.1` release.
+Independent downloads verified the checksum and signatures and returned
+matching public feeds. The original tag and all three earlier installers
+retain their identities and digests. The downloaded app's same-day backup
+rotation smoke check failed on macOS 27.2.1. Rapid backups can keep a sixth
+copy when filename ordering advances slightly ahead of the device clock. Keep
+build 2031 reserved for the published binary.
+See the [build 2031 verification record](docs/TESTING.md#inotes-151--build-2031--5-december-2026).
 
 ## Priorities
 
@@ -651,10 +669,15 @@ Automatic writes and Back up now share retention (latest 5, up to 7 UTC daily an
 another owner's files or legacy root archives automatically. Verify a current
 archive by bounded read-back before pruning and protect the newest two valid
 copies. Keep cleanup warnings separate from backup write failures; safety skips
-can leave history above budget. Legacy cleanup requires a reviewed selection,
-fresh verified backup, unchanged directory/file identities and content, and
-newest-two protection. Preserve bounded, descriptor-relative no-follow operations
-and batch large reviews; tests must use temporary folders only.
+can leave history above budget. Use the device's backup time for UTC daily and
+ISO weekly retention. Preserve files dated more than one day and one second
+ahead and exclude them from filename ordering, duplicate detection and cleanup.
+The clock rollback allowance applies to filename ordering. Pause pruning when
+the next filename cannot safely advance that order. Legacy cleanup requires a
+reviewed selection, fresh verified backup, unchanged directory and file
+identities and content, and newest-two protection. Preserve bounded,
+descriptor-relative no-follow operations and batch large reviews. Run backup
+tests only in temporary folders.
 
 ## Security record and review rules
 
@@ -738,6 +761,8 @@ published the same-version rebuild 2026 from `dbc5704e`. Run 25 published
 build 2027 from `af0e168d`. Run 26 published v1.5.1/build 2028 from `f40ed27b`.
 Run 27 published the v1.5.1 rebuild 2029 from `9e0337d6`.
 Run 28 published the v1.5.1 handwriting rebuild 2030 from `2ec83dd2`.
+Run 29 published the v1.5.1 backup-retention rebuild 2031 from `c02410a5` after
+the source push to `main` and exact-source Native build and test checks.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -745,7 +770,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (29) should produce build 2031. Recheck the feed and counter before publishing.
+signed-release run (30) should produce build 2032. Recheck the feed and counter before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.
 The release workflow supports an explicit `workflow_dispatch` for the current

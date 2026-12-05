@@ -1,14 +1,21 @@
 # iNotes
 
-**iNotes 1.5.1, build 2030** keeps the end of a handwritten stroke when you
-lift the pen on Mac. On pages with lots of ink, the app redraws less of the
-page as you write and saves your notes in the background.
+**iNotes 1.5.1, build 2031** protects daily and weekly recovery points in
+connected backup folders. Cleanup uses the device's backup time and keeps
+unusually future-dated files for review.
+
+Rapid **Back up now** requests can keep an extra same-day recovery copy in
+build 2031. See the [verification record](docs/TESTING.md#inotes-151--build-2031--5-december-2026).
+
+Build 2030 keeps the end of a handwritten stroke when you lift the pen on Mac.
+On pages with lots of ink, the app redraws less of the page as you write and
+saves your notes in the background.
 
 Version 1.5.1 also lets you choose the buttons on the floating toolbar,
 including shape fill and arrow style on Mac. Choose a palette color
 before typing, highlight words to recolor them, or pick from 13 text sizes.
 Select several page objects to change their colors together in one undo step.
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2030-arm64.dmg)
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2031-arm64.dmg)
 or [read the release notes](https://github.com/icode100/iNotes/releases/tag/v1.5.1).
 
 **iNotes 1.5.0, build 2027** added grouped page buttons for long topics,
@@ -198,7 +205,16 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer is version 1.5.1, build 2030. Local packaging defaults to build 2031. Earlier 1.5.1 installers are available for [build 2029](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2029-arm64.dmg) and [build 2028](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-arm64.dmg). Earlier 1.5.0 installers are available for [build 2027](https://github.com/icode100/iNotes/releases/download/v1.5.0/iNotes-1.5.0-build2027-arm64.dmg), [build 2026](https://github.com/icode100/iNotes/releases/download/v1.5.0/iNotes-1.5.0-build2026-arm64.dmg) and [build 2025](https://github.com/icode100/iNotes/releases/download/v1.5.0/iNotes-1.5.0-arm64.dmg). Unpublished versions 1.2.0/build 2018, 1.2.1/build 2019 and 1.4.1/build 2023 stay reserved. Downloaded public builds use ad hoc signing without Apple notarization, so macOS may report that Apple could not verify iNotes is free of malware.
+The public installer and local packaging defaults use version 1.5.1, build 2031.
+Earlier 1.5.1 installers are available for [build 2030](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2030-arm64.dmg),
+[build 2029](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2029-arm64.dmg) and
+[build 2028](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-arm64.dmg).
+Earlier 1.5.0 installers are available for [build 2027](https://github.com/icode100/iNotes/releases/download/v1.5.0/iNotes-1.5.0-build2027-arm64.dmg),
+[build 2026](https://github.com/icode100/iNotes/releases/download/v1.5.0/iNotes-1.5.0-build2026-arm64.dmg) and
+[build 2025](https://github.com/icode100/iNotes/releases/download/v1.5.0/iNotes-1.5.0-arm64.dmg).
+Unpublished versions 1.2.0/build 2018, 1.2.1/build 2019 and 1.4.1/build 2023 stay reserved.
+Downloaded public builds use ad hoc signing without Apple notarization, so macOS
+may report that Apple could not verify iNotes is free of malware.
 
 If you trust the download from the [official releases](https://github.com/icode100/iNotes/releases), follow Apple's [per-app first-open procedure](https://support.apple.com/en-us/102445):
 
