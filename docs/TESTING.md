@@ -1,5 +1,54 @@
 # Validation
 
+## iNotes 1.5.1 / build 2032 — 5 December 2026
+
+The user approved build 2032 after the public build 2031 smoke test found a
+same-day backup rotation regression. Source
+`50e0d907b03a0092e84496517fbe623ba953961e` was pushed to `main`. The fix uses
+the device's backup time for calendar buckets when accepted filenames run
+ahead of the clock. The strengthened rapid-write regression checks the
+retained count after every write. Existing clock-rollback, future-file and
+midnight tests cover the earlier backup protections.
+
+The isolated ARM64 QA app from the same source passed three consecutive
+backup, persistence and 33 PDF/ZIP check runs on macOS 27.2.1 (26B131), the
+Mac that found the build 2031 failure. It used an optimized local executable,
+pinned dependencies, verified Sparkle archive bytes, existing icon assets, a
+separate bundle identity, a disconnected updater and temporary libraries.
+
+[Native run 74](https://github.com/icode100/iNotes/actions/runs/47489262560)
+passed 149 core tests, 1,372 Mac editor checks, 2,381 workspace checks and 33
+PDF/ZIP checks. It verified the Mac disk image, compiled the iPad simulator app
+and uploaded the development installer. The hosted runner used macOS 26.7.2
+and Xcode 26.6.
+
+Before signed publication, the downloaded development artifact matched its
+GitHub SHA-256 digest and the enclosed DMG checksum. On macOS 27.2.1, the
+read-only mount passed strict code signing and resource checks. The packaged
+app reported build 2032 and passed backup rotation, persistence and all 33
+PDF/ZIP checks on temporary libraries.
+
+[Signed release run 30](https://github.com/icode100/iNotes/actions/runs/47492002812)
+repeated the core and Mac suites, passed the five signature checks and
+published build 2032 on the existing `v1.5.1` release. Both public feed URLs
+returned the expected signed bytes before the workflow completed.
+
+| Build 2032 public asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Apple silicon DMG | 36,184,877 | `ad7177c59f806dffe2cbfd1d99bf5d47f8c9a91189e3e406a5a66b610182fecb` |
+| DMG checksum file | 99 | `2a8c6ff80cfa0e7726d4516f5ebe5fe49069be4b48e4c734926a7614e05d5f61` |
+| Signed Sparkle feed | 1,278 | `b30f0d74f3c35e03b1c898d65015e862f2742e23dcce7699556b6a531f743d1e` |
+
+Independent downloads matched the published checksum and asset digests. Both
+appcast URLs served identical bytes pointing to build 2032. Ed25519 checks
+accepted the public feed and installer and rejected a modified feed, unsigned
+feed, modified installer and different key. The original tag and the build
+2028 through 2031 installers and checksums retained their GitHub identities and
+digests. The read-only public mount passed disk integrity, code signing, ARM64,
+resource and version checks. On macOS 27.2.1, the mounted app passed backup
+rotation, persistence and all 33 PDF/ZIP checks. Verification used temporary
+libraries and simulator compilation. [GitHub release](https://github.com/icode100/iNotes/releases/tag/v1.5.1)
+
 ## iNotes 1.5.1 / build 2031 — 5 December 2026
 
 The user requested this same-version rebuild after reviewing the Standard
@@ -53,8 +102,9 @@ source. The local public smoke run stopped before PDF/ZIP verification.
 The local follow-up uses the backup time for calendar buckets when accepted
 filename timestamps run ahead of the clock. The strengthened rapid-write test
 checks the retained count after every write. The local follow-up passed all
-149 core tests, including the future-file and midnight regressions. It still
-needs an exact-source hosted run and a new build reservation before publication.
+149 core tests, including the future-file and midnight regressions. The
+[build 2032 record](#inotes-151--build-2032--5-december-2026) documents the
+hosted and public verification of that follow-up.
 
 ## iNotes 1.5.1 / build 2030 — 28 November 2026
 

@@ -196,6 +196,19 @@ copy when filename ordering advances slightly ahead of the device clock. Keep
 build 2031 reserved for the published binary.
 See the [build 2031 verification record](docs/TESTING.md#inotes-151--build-2031--5-december-2026).
 
+**v1.5.1 / build 2032** was published on **5 December 2026** with the user's
+approval. Source `50e0d907b03a0092e84496517fbe623ba953961e` was pushed to `main`.
+Rapid same-day backups keep five recent copies by using the device's backup
+time for calendar buckets when accepted filenames lead the clock. Local QA
+passed three runs on macOS 27.2.1. Native run 74 passed, including iPad simulator
+compilation. Its downloaded Mac installer passed backup and PDF/ZIP checks on
+the same Mac before signed release run 30 was dispatched. Run 30 published
+the installer, checksum and signed feed. Independent public downloads passed
+checksum and signature verification, and the mounted public app passed backup
+rotation, persistence and all 33 PDF/ZIP checks. The original tag and earlier
+installers retain their identities and digests. See the
+[build 2032 verification record](docs/TESTING.md#inotes-151--build-2032--5-december-2026).
+
 ## Priorities
 
 - In 1.5.1 the floating toolbar has a device-local button list. Keep customization
@@ -672,8 +685,9 @@ copies. Keep cleanup warnings separate from backup write failures; safety skips
 can leave history above budget. Use the device's backup time for UTC daily and
 ISO weekly retention. Preserve files dated more than one day and one second
 ahead and exclude them from filename ordering, duplicate detection and cleanup.
-The clock rollback allowance applies to filename ordering. Pause pruning when
-the next filename cannot safely advance that order. Legacy cleanup requires a
+For accepted filenames that lead the clock, use the backup time for the day
+and week buckets while preserving filename order. Pause pruning when the next
+filename cannot safely advance that order. Legacy cleanup requires a
 reviewed selection, fresh verified backup, unchanged directory and file
 identities and content, and newest-two protection. Preserve bounded,
 descriptor-relative no-follow operations and batch large reviews. Run backup
@@ -763,6 +777,8 @@ Run 27 published the v1.5.1 rebuild 2029 from `9e0337d6`.
 Run 28 published the v1.5.1 handwriting rebuild 2030 from `2ec83dd2`.
 Run 29 published the v1.5.1 backup-retention rebuild 2031 from `c02410a5` after
 the source push to `main` and exact-source Native build and test checks.
+Run 30 published the v1.5.1 backup-rotation rebuild 2032 from `50e0d907` after
+exact-source Native checks and local verification of the downloaded CI installer.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -770,7 +786,8 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (30) should produce build 2032. Recheck the feed and counter before publishing.
+signed-release run (31) should produce build 2033. Recheck the feed and counter
+before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.
 The release workflow supports an explicit `workflow_dispatch` for the current

@@ -43,6 +43,18 @@ does not publish a release.
 
 ## Build and sign a local update
 
+**1.5.1 / build 2032** was published from rebuild source
+`50e0d907b03a0092e84496517fbe623ba953961e`. The correction restores the five-copy
+limit for rapid same-day backups. Native run 74 passed, including the iPad
+simulator build. The downloaded CI installer passed backup rotation and
+PDF/ZIP checks on macOS 27.2.1 before signed release run 30. Independent
+public downloads verified the checksum, matching appcasts, signatures and
+mounted app.
+[Build 2032 installer](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2032-arm64.dmg) ·
+[Native run 74](https://github.com/icode100/iNotes/actions/runs/47489262560) ·
+[Signed release run 30](https://github.com/icode100/iNotes/actions/runs/47492002812) ·
+[Validation](TESTING.md#inotes-151--build-2032--5-december-2026)
+
 **1.5.1 / build 2031** was published from rebuild source
 `c02410a5225d3e48f101df66098b939746a5794d`. The backup-retention update protects
 daily and weekly recovery points from unusually future-dated files. Native
@@ -218,8 +230,8 @@ Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and
 2021. Run 20 published 2022. Run 21 stopped before publication at the pinned footer
 viewport-height assertion and reserved v1.4.1/build 2023.
 Run 22 published 2024 and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
-Runs 26 through 29 published v1.5.1 builds 2028 through 2031. The next new run,
-30, should produce **2032**.
+Runs 26 through 30 published v1.5.1 builds 2028 through 2032. The next new run,
+31, should produce **2033**.
 Recheck the public feed and workflow counter before tagging. Failed builds
 2014, 2018, 2019 and 2023 remain reserved alongside
 original installers and QA slots.
@@ -254,9 +266,9 @@ build 2021. Published `v1.4.0` identifies `d2f3a180` and build 2022.
 Keep unpublished `v1.4.1` at `164868ff` with build 2023 reserved. Published
 `v1.4.2` identifies `f21afe8d` and build 2024. The `v1.5.0` tag identifies
 `79551368` and build 2025. Builds 2026 and 2027 use rebuild sources `dbc5704e` and `af0e168d`. The `v1.5.1` tag identifies `f40ed27b` and build 2028.
-Its rebuilds use `9e0337d6` for build 2029, `2ec83dd2` for build 2030 and
-`c02410a5` for build 2031. Preserve each release tag and installer, and use a
-higher build number for a new binary.
+Its rebuilds use `9e0337d6` for build 2029, `2ec83dd2` for build 2030,
+`c02410a5` for build 2031 and `50e0d907` for build 2032. Preserve each release
+tag and installer, and use a higher build number for a new binary.
 `.github/workflows/release.yml` runs unit/integration tests, builds the
 ARM64 DMG, verifies the mounted bundle, signs and independently verifies the
 appcast, then publishes the DMG, SHA-256 checksum, and `appcast.xml` as GitHub
