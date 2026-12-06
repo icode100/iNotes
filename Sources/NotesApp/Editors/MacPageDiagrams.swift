@@ -342,7 +342,7 @@ extension MacPageSelectionController {
     }
 
     func resizedDiagram(_ base: PageContent, id: UUID, width: Double, height: Double) -> PageContent {
-        guard width.isFinite, height.isFinite, let index = base.diagrams.firstIndex(where: { $0.id == id }),
+        guard width.isFinite, height.isFinite, let index = base.diagrams.firstIndex(where: { $0.id == id && !$0.isLocked }),
               base.diagrams[index].kind != .connector else { return base }
         var value = base
         let original = value.diagrams[index]
@@ -354,7 +354,7 @@ extension MacPageSelectionController {
 
     func reconnectedDiagram(_ base: PageContent, id: UUID, starting: Bool, point: InkPoint) -> PageContent {
         guard point.x.isFinite, point.y.isFinite,
-              let index = base.diagrams.firstIndex(where: { $0.id == id && $0.kind == .connector }) else { return base }
+              let index = base.diagrams.firstIndex(where: { $0.id == id && !$0.isLocked && $0.kind == .connector }) else { return base }
         var value = base
         let point = InkPoint(x: max(0, min(Double(page?.bounds.width ?? InkExport.paperSize.width), point.x)), y: max(0, min(100_000, point.y)))
         let endpoint = snappedEndpoint(at: point, in: base)
@@ -387,7 +387,7 @@ extension MacPageSelectionController {
     @discardableResult
     func editDiagramText(id: UUID, cell: Int? = nil, text: String) -> Bool {
         guard let page, page.inkView.isInputEnabled,
-              let index = content.diagrams.firstIndex(where: { $0.id == id }) else { return false }
+              let index = content.diagrams.firstIndex(where: { $0.id == id && !$0.isLocked }) else { return false }
         var value = content
         if let cell {
             guard value.diagrams[index].kind == .table, value.diagrams[index].cells.indices.contains(cell) else { return false }
@@ -400,7 +400,7 @@ extension MacPageSelectionController {
 
     func requestDiagramTextEdit(id: UUID, at point: InkPoint) {
         guard let page, page.inkView.isInputEnabled, let window = page.window, window.attachedSheet == nil,
-              let value = content.diagrams.first(where: { $0.id == id }) else { return }
+              let value = content.diagrams.first(where: { $0.id == id && !$0.isLocked }) else { return }
         let cell: Int?
         if value.kind == .table {
             guard let index = PageTableGeometry.cellIndex(at: point, in: value) else { return }

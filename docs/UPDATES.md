@@ -232,7 +232,7 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=1.6.0 BUILD_NUMBER=2034 bash scripts/build-macos.sh
+VERSION=1.6.0 BUILD_NUMBER=2035 bash scripts/build-macos.sh
 VERSION=1.6.0 bash scripts/verify-macos.sh
 VERSION=1.6.0 bash scripts/generate-appcast.sh
 VERSION=1.6.0 bash scripts/test-update-signatures.sh
@@ -244,7 +244,7 @@ using Apple CryptoKit and the committed public key. It does not upload anything.
 For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
-Local packaging defaults to `1.6.0`, build 2034. Hosted releases use the workflow's
+Local packaging defaults to `1.6.0`, build 2035. Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.
 Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and

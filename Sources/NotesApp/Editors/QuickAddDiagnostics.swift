@@ -70,10 +70,13 @@ enum QuickAddDiagnostics {
                           "Hover preserves ordinary input in " + tool.rawValue)
                 let plus = CGPoint(x: quick.button.frame.midX, y: quick.button.frame.midY)
                 try check(page.inputView(at: plus, event: nil) === quick.button, "Only + receives its own click")
+                let lock = CGPoint(x: quick.lockButton.frame.midX, y: quick.lockButton.frame.midY)
+                try check(!quick.lockButton.isHidden && page.inputView(at: lock, event: nil) === quick.lockButton
+                          && !quick.button.frame.intersects(quick.lockButton.frame), "Lock has its own hit target in " + tool.rawValue)
                 quick.track(plus)
                 try check(quick.source == QuickAddSource(id: box.id), "The button remains reachable after crossing the edge")
                 quick.track(CGPoint(x: 20, y: 40))
-                try check(quick.button.isHidden, "Hovering blank paper hides +")
+                try check(quick.button.isHidden && quick.lockButton.isHidden, "Hovering blank paper hides both controls")
             }
             page.activeTool = .pen
             page.diagramOptions.fill = true
@@ -126,7 +129,8 @@ enum QuickAddDiagnostics {
                 page.scrollToVisible(frame.insetBy(dx: -30, dy: -30))
                 let input = page.inputView(at: center, event: nil)
                 quick.track(center)
-                try check(quick.source == source && !quick.button.isHidden && page.inputView(at: center, event: nil) === input,
+                try check(quick.source == source && !quick.button.isHidden && quick.lockButton.isHidden == (source.kind != .image)
+                          && page.inputView(at: center, event: nil) === input,
                           "Hover recognizes the precise external object while preserving native text input")
                 quick.menu(for: source).performActionForItem(at: 0)
                 guard let link = saved.diagrams.last, let start = link.startAttachment else {
@@ -169,7 +173,8 @@ enum QuickAddDiagnostics {
             }
             page.inkView.isInputEnabled = false
             quick.track(center)
-            try check(quick.button.isHidden && !controller.addConnectedObject(from: QuickAddSource(id: box.id), kind: .ellipse)
+            try check(quick.button.isHidden && quick.lockButton.isHidden && !controller.toggleObjectLock(QuickAddSource(id: box.id))
+                      && !controller.addConnectedObject(from: QuickAddSource(id: box.id), kind: .ellipse)
                       && saved == base, "Trashed pages reject quick insertion")
             page.inkView.isInputEnabled = true
             controller.onValidate = { _ in false }
@@ -178,8 +183,151 @@ enum QuickAddDiagnostics {
             try check(!controller.addConnectedObject(from: QuickAddSource(id: UUID()), kind: .rectangle), "Stale menu items cannot add an orphan")
             checks += try facingPortChecks(on: page, controller: controller, quick: quick, window: window)
             checks += try clipboardChecks(on: page, controller: controller, base: base)
+            checks += try lockChecks(on: page, controller: controller, quick: quick)
+            checks += try imageLockChecks(on: page, controller: controller, quick: quick, png: redPNG)
             return checks
         }
+    }
+
+    private static func lockChecks(on page: UnifiedMacPageView, controller: MacPageSelectionController,
+                                   quick: MacDiagramQuickAdd) throws -> Int {
+        var checks = 0
+        func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+            guard value() else { throw Failure(description: "Diagram lock check failed: " + message) }
+            checks += 1
+        }
+        let table = PageDiagram(kind: .table, x: 100, y: 170, width: 180, height: 100)
+        let neighbor = PageDiagram(kind: .rectangle, x: 360, y: 170, width: 120, height: 100)
+        let arrow = PageDiagram(kind: .connector, start: InkPoint(x: 100, y: 350), end: InkPoint(x: 200, y: 350))
+        let original = PageContent(diagrams: [table, neighbor, arrow])
+        var saved = original
+        var commits = 0
+        controller.onValidate = nil
+        controller.onCommit = { saved = $0; commits += 1 }
+        controller.load(original)
+        controller.onRender?(original)
+        controller.history.removeAllActions()
+        page.activeTool = .select
+        page.scrollToVisible(CGRect(x: 0, y: 0, width: 720, height: 580))
+        let point = InkPoint(x: table.x + 30, y: table.y + 35)
+        let hover = CGPoint(x: point.x, y: point.y)
+        controller.select(at: point)
+        quick.track(hover)
+        try check(controller.selection.diagrams == [table.id] && quick.source == QuickAddSource(id: table.id)
+                  && quick.lockButton.accessibilityLabel() == "Lock object" && commits == 0,
+                  "Hovering an editable table exposes Lock without committing an edit")
+        quick.lockButton.performClick(nil)
+        let locked = saved
+        try check(locked.diagrams[0].isLocked && commits == 1 && controller.selection.isEmpty,
+                  "The native Lock button makes one edit and deselects the table")
+        quick.track(hover)
+        try check(!quick.button.isHidden && !quick.lockButton.isHidden && quick.lockButton.accessibilityLabel() == "Unlock object",
+                  "Locked table exposes both + and Unlock")
+        controller.select(at: point)
+        try check(controller.selection.isEmpty && controller.clipboardPayload() == nil,
+                  "Clicking a locked table gives no selection or clipboard payload")
+        controller.select(polygon: PageSelectionGeometry.rectangle(from: InkPoint(x: 90, y: 160), to: InkPoint(x: 485, y: 275)))
+        try check(controller.selection.diagrams == [neighbor.id], "Lasso selects only the editable neighbor")
+        try check(!controller.editDiagramText(id: table.id, cell: 0, text: "blocked")
+                  && controller.resizedDiagram(saved, id: table.id, width: 400, height: 180) == saved && commits == 1,
+                  "Cell editing and resizing leave the locked table unchanged")
+        controller.perform(.selectAll)
+        try check(controller.selection.diagrams == [neighbor.id, arrow.id]
+                  && controller.clipboardPayload()?.diagrams.count == 2, "Select All and Copy exclude the locked table")
+        controller.perform(.delete)
+        try check(saved.diagrams == [locked.diagrams[0]], "Delete leaves the locked table on the page")
+        controller.history.undo()
+        try check(saved == locked, "Undo restores the neighbors with the lock intact")
+        quick.track(hover)
+        quick.menu(for: QuickAddSource(id: table.id)).performActionForItem(at: 0)
+        try check(saved.diagrams.first == locked.diagrams.first && saved.diagrams.count == 5
+                  && saved.diagrams.last?.startAttachment?.targetDiagramID == table.id,
+                  "Quick Add on a locked table connects an editable new object")
+        controller.history.undo()
+        quick.track(hover)
+        quick.lockButton.performClick(nil)
+        try check(saved == original, "Unlock restores the exact editable table")
+        controller.history.undo()
+        try check(saved == locked, "Undo restores the lock")
+        controller.history.redo()
+        controller.select(at: point)
+        try check(saved == original && controller.selection.diagrams == [table.id]
+                  && controller.editDiagramText(id: table.id, cell: 0, text: "editable"),
+                  "Redo unlocks and the same table accepts selection and edits again")
+
+        quick.track(CGPoint(x: 150, y: 350))
+        try check(quick.source == QuickAddSource(id: arrow.id), "A free arrow exposes its own hover controls")
+        quick.lockButton.performClick(nil)
+        let lockedArrow = saved.diagrams[2]
+        quick.track(CGPoint(x: 150, y: 350))
+        quick.menu(for: QuickAddSource(id: arrow.id)).performActionForItem(at: 3)
+        try check(lockedArrow.isLocked && saved.diagrams[2] == lockedArrow && saved.diagrams.count == 5
+                  && saved.diagrams.last?.start == arrow.end, "Quick Add branches from a locked free arrow without editing it")
+        controller.history.undo()
+        let beforeRejection = saved
+        controller.onValidate = { _ in false }
+        try check(!controller.toggleObjectLock(QuickAddSource(id: arrow.id)) && saved == beforeRejection,
+                  "A rejected unlock preserves the locked page")
+        return checks
+    }
+
+    private static func imageLockChecks(on page: UnifiedMacPageView, controller: MacPageSelectionController,
+                                        quick: MacDiagramQuickAdd, png: Data) throws -> Int {
+        var checks = 0
+        func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+            guard value() else { throw Failure(description: "Image lock check failed: " + message) }
+            checks += 1
+        }
+        let photo = PageImage(x: 110, y: 200, width: 120, height: 80, imageData: png, tintHex: "#7852A9")
+        let shape = PageDiagram(id: photo.id, kind: .rectangle, x: 350, y: 200, width: 90, height: 80)
+        let original = PageContent(images: [photo], diagrams: [shape])
+        var saved = original
+        controller.onValidate = nil
+        controller.onCommit = { saved = $0 }
+        controller.load(original)
+        controller.onRender?(original)
+        controller.history.removeAllActions()
+        page.activeTool = .select
+        page.scrollToVisible(CGRect(x: 0, y: 0, width: 700, height: 460))
+        let point = InkPoint(x: 150, y: 230)
+        let center = CGPoint(x: point.x, y: point.y)
+        let source = QuickAddSource(id: photo.id, kind: .image)
+        controller.select(at: point)
+        quick.track(center)
+        try check(quick.source == source && !quick.lockButton.isHidden && controller.singleSelectedImageID == photo.id,
+                  "An image exposes its own Lock target")
+        quick.lockButton.performClick(nil)
+        var lockedPhoto = photo
+        lockedPhoto.isLocked = true
+        let locked = PageContent(images: [lockedPhoto], diagrams: [shape])
+        try check(saved == locked && controller.selection.isEmpty, "Lock preserves the original PNG, tint and the same-ID shape")
+        controller.select(at: point)
+        try check(controller.selection.isEmpty && !controller.clearImageTint() && !controller.applySelectionColor("#A62D42")
+                  && controller.resizedImage(saved, id: photo.id, width: 220) == saved, "Locked image rejects selection, resize and tint changes")
+        controller.select(polygon: PageSelectionGeometry.rectangle(from: InkPoint(x: 90, y: 180), to: InkPoint(x: 450, y: 290)))
+        try check(controller.selection.images.isEmpty && controller.selection.diagrams == [shape.id], "Lasso excludes the locked image")
+        controller.perform(.selectAll)
+        try check(controller.clipboardPayload()?.images.isEmpty == true && controller.selection.diagrams == [shape.id],
+                  "Select All and Copy retain the editable shape only")
+        controller.perform(.delete)
+        try check(saved.images == [lockedPhoto] && saved.diagrams.isEmpty, "Delete leaves the image intact")
+        controller.history.undo()
+        quick.track(center)
+        try check(!quick.button.isHidden && quick.lockButton.accessibilityLabel() == "Unlock object", "Both image hover buttons remain accessible")
+        quick.menu(for: source).performActionForItem(at: 0)
+        try check(saved.images == [lockedPhoto] && saved.diagrams.last?.startAttachment?.targetKind == .image
+                  && saved.diagrams.last?.startAttachment?.targetDiagramID == photo.id, "Quick Add anchors the new arrow to the locked image")
+        controller.history.undo()
+        quick.track(center)
+        quick.lockButton.performClick(nil)
+        try check(saved == original, "Unlock restores the original image frame and bytes")
+        controller.history.undo()
+        try check(saved == locked, "Undo restores the image lock")
+        controller.history.redo()
+        controller.select(at: point)
+        try check(controller.singleSelectedImageID == photo.id && controller.clearImageTint() && saved.images[0].imageData == png,
+                  "The unlocked image can be selected and edited again")
+        return checks
     }
 
     private static func facingPortChecks(on page: UnifiedMacPageView, controller: MacPageSelectionController,

@@ -18,6 +18,140 @@ final class PageDiagramTests: XCTestCase {
         return [shape, table, arrow]
     }
 
+    func testDiagramLocksPersistThroughTemplatesAndWholePageCopies() throws {
+        var library = NoteLibrary.sample()
+        var page = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
+        let chapter = try XCTUnwrap(page.parentID)
+        page.diagrams = fixture()
+        try library.update(page)
+        let legacy = try LibraryArchive.encode(library)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("\"isLocked\""))
+        library = try LibraryArchive.decode(legacy)
+        page = try XCTUnwrap(library.node(id: page.id))
+        XCTAssertTrue(page.diagrams.allSatisfy { !$0.isLocked })
+
+        page.diagrams[1].isLocked = true
+        try library.update(page)
+        XCTAssertEqual(library.formatVersion, 8)
+        var loaded = try LibraryArchive.decode(LibraryArchive.encode(library))
+        XCTAssertEqual(loaded.node(id: page.id)?.diagrams, page.diagrams)
+        let copy = try loaded.duplicate(id: page.id)
+        XCTAssertEqual(loaded.node(id: copy)?.diagrams, page.diagrams)
+        let clipboard = PageClipboardPayload(diagrams: page.diagrams)
+        XCTAssertEqual(clipboard.writablePasteboardTypes, ["io.inotes.page-selection.v8"])
+        XCTAssertEqual(try PageClipboardPayload.decodeValidated(JSONEncoder().encode(clipboard)), clipboard)
+        let saved = try library.savePageTemplate(from: page.id, name: "Locked table")
+        page.diagrams[1].isLocked = false
+        try library.update(page)
+        var downgraded = library
+        downgraded.formatVersion = 7
+        XCTAssertThrowsError(try LibraryArchive.encode(downgraded))
+        let newPage = try library.create(kind: .sheet, parentID: chapter, usingTemplate: .saved(saved))
+        XCTAssertEqual(library.node(id: newPage)?.diagrams[1].isLocked, true)
+        var imported = NoteLibrary()
+        _ = try imported.merge(library)
+        XCTAssertEqual(imported.formatVersion, 8)
+        XCTAssertEqual(imported.savedPageTemplates.first?.content.diagrams[1].isLocked, true)
+        try library.removePageTemplate(id: saved)
+        try library.trash(id: newPage)
+        library.emptyTrash()
+        XCTAssertEqual(try LibraryArchive.decode(LibraryArchive.encode(library)).formatVersion, 8)
+    }
+
+    func testLockedConnectorKeepsVisiblePathAndResumesAttachmentOnUnlock() throws {
+        var diagrams = fixture()
+        diagrams[2].startAttachment?.followsTarget = true
+        diagrams[2].endAttachment?.followsTarget = true
+        let original = PageDiagramGeometry.connectorPoints(for: diagrams[2], in: diagrams)
+        let table = PageDiagramGeometry.togglingLock(on: diagrams[1], in: diagrams)
+        diagrams[1] = table
+        diagrams[2] = PageDiagramGeometry.togglingLock(on: diagrams[2], in: diagrams)
+        let moved = PageDiagramGeometry.translated(diagrams, selectedIDs: Set(diagrams.map(\.id)), dx: 0, dy: 450)
+        XCTAssertEqual(moved[1], table)
+        XCTAssertEqual(PageTableGeometry.movingDivider(table, index: 1, on: .row, to: table.y + 10), table)
+        XCTAssertEqual(moved[2], diagrams[2])
+        XCTAssertEqual(PageDiagramGeometry.connectorPoints(for: moved[2], in: moved), original)
+        let unlocked = PageDiagramGeometry.togglingLock(on: moved[2], in: moved)
+        XCTAssertFalse(unlocked.isLocked)
+        XCTAssertEqual(unlocked.startAttachment?.targetDiagramID, moved[0].id)
+        XCTAssertNotEqual(PageDiagramGeometry.connectorPoints(for: unlocked, in: moved), original)
+        let removed = PageDiagramGeometry.removing(ids: Set(moved.map(\.id)), from: moved)
+        XCTAssertEqual(removed.count, 2)
+        XCTAssertEqual(removed[0], table)
+        XCTAssertTrue(removed[1].isLocked)
+        XCTAssertNil(removed[1].startAttachment)
+        XCTAssertEqual(removed[1].endAttachment?.targetDiagramID, table.id)
+        XCTAssertEqual(PageDiagramGeometry.connectorPoints(for: removed[1], in: removed), original)
+        try PageDiagramLimits.validate(removed)
+        let loaded = try JSONDecoder().decode([PageDiagram].self, from: JSONEncoder().encode(removed))
+        XCTAssertEqual(loaded, removed)
+        let copies = PageDiagramGeometry.remapped(removed, mapping: [table.id: UUID(), removed[1].id: UUID()], dx: 10, dy: 20)
+        XCTAssertTrue(copies[1].isLocked)
+        XCTAssertEqual(PageDiagramGeometry.connectorPoints(for: copies[1], in: copies),
+                       original.map { InkPoint(x: $0.x + 10, y: $0.y + 20) })
+        var malformed = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(removed[1])) as? [String: Any])
+        let invalidBend = ["x": 1, "y": 2, "pressure": 1]
+        malformed["lockedBends"] = Array(repeating: invalidBend, count: 5)
+        XCTAssertThrowsError(try JSONDecoder().decode(PageDiagram.self, from: JSONSerialization.data(withJSONObject: malformed)))
+        malformed["lockedBends"] = [invalidBend]
+        let diagonal = try JSONDecoder().decode(PageDiagram.self, from: JSONSerialization.data(withJSONObject: malformed))
+        XCTAssertThrowsError(try PageDiagramLimits.validate([table, diagonal]))
+
+        let equation = NoteEquation(latex: "x")
+        let external = PageDiagram(kind: .connector, endAttachment:
+            PageDiagramAttachment(targetDiagramID: equation.id, side: .left, targetKind: .equation))
+        let frame = CGRect(x: 320, y: 280, width: 80, height: 40)
+        let locked = PageDiagramGeometry.togglingLock(on: external, in: [external], frames: [.equation: [equation.id: frame]])
+        XCTAssertEqual(locked.end, InkPoint(x: frame.minX, y: frame.midY))
+        let changedFrame = frame.offsetBy(dx: 100, dy: 100)
+        let projected = PageDiagramGeometry.routedConnectors(in: [locked], frames: [.equation: [equation.id: changedFrame]])
+        XCTAssertEqual(projected, [locked])
+        let thawed = PageDiagramGeometry.togglingLock(on: locked, in: projected, frames: [.equation: [equation.id: changedFrame]])
+        XCTAssertEqual(thawed.end, InkPoint(x: changedFrame.minX, y: changedFrame.midY))
+    }
+
+    func testLockedElbowsAtPageEdgesAndLiveTextBoxAnchors() throws {
+        let neighbors = [
+            (PageDiagram(x: 0, y: 0, width: 120, height: 80), PageDiagram(x: 260, y: 120)),
+            (PageDiagram(x: 100_000, y: 100_000, width: 10_000, height: 10_000), PageDiagram(x: 99_000, y: 99_000))
+        ]
+        for (edge, other) in neighbors {
+            for side in PageDiagram.AnchorSide.allCases {
+                let arrow = PageDiagram(kind: .connector,
+                    startAttachment: PageDiagramAttachment(targetDiagramID: edge.id, side: side),
+                    endAttachment: PageDiagramAttachment(targetDiagramID: other.id, side: .left, followsTarget: true),
+                    route: .elbow)
+                let page = [edge, other, arrow]
+                let path = PageDiagramGeometry.connectorPoints(for: arrow, in: page)
+                let locked = PageDiagramGeometry.togglingLock(on: arrow, in: page)
+                try PageDiagramLimits.validate([edge, other, locked])
+                XCTAssertEqual(PageDiagramGeometry.connectorPoints(for: locked, in: page), path)
+            }
+        }
+
+        let box = PageTextBox(x: 360, y: 80, width: 140)
+        let target = PageDiagram(x: 420, y: 300, width: 80, height: 80)
+        for autoTextBox in [false, true] {
+            var arrow = PageDiagram(kind: .connector,
+                startAttachment: PageDiagramAttachment(targetDiagramID: box.id, side: .left, targetKind: .textBox,
+                                                      followsTarget: autoTextBox ? true : nil),
+                endAttachment: PageDiagramAttachment(targetDiagramID: target.id, side: .right, followsTarget: true),
+                route: .elbow)
+            for height in [20.0, 180.0, 420.0] {
+                let frames = PageDiagramGeometry.externalAnchorFrames(images: [], textBoxes: [box], equations: [],
+                                                                       textBoxHeight: { _ in height })
+                let live = PageDiagramGeometry.routedConnectors(in: [target, arrow], frames: frames)
+                let visible = PageDiagramGeometry.connectorPoints(for: live[1], in: live)
+                let locked = PageDiagramGeometry.togglingLock(on: arrow, in: [target, arrow], frames: frames)
+                let moved = PageDiagramGeometry.translated([target, locked], selectedIDs: [target.id], dx: 90, dy: 50,
+                                                           selectedObjectIDs: [.textBox: [box.id]])
+                XCTAssertEqual(PageDiagramGeometry.connectorPoints(for: moved[1], in: moved), visible)
+                try PageDiagramLimits.validate(PageContent(textBoxes: [box], diagrams: moved))
+                arrow = live[1]
+            }
+        }
+    }
+
     func testDiagramArchivePersistenceDuplicateImportSearchAndSnapshots() throws {
         var library = NoteLibrary.sample()
         var sheet = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
@@ -272,8 +406,8 @@ final class PageDiagramTests: XCTestCase {
         XCTAssertThrowsError(try PageDiagramLimits.validate([ordinary[0], ordinary[1], invalid]))
         let v4 = PageClipboardPayload.pasteboardType, v5 = PageClipboardPayload.styledDiagramPasteboardType
         XCTAssertEqual(v5, "io.inotes.page-selection.v5")
-        XCTAssertEqual(PageClipboardPayload.readablePasteboardTypes, [PageClipboardPayload.objectColorPasteboardType,
-            v5, v4, PageClipboardPayload.imagePasteboardType, PageClipboardPayload.legacyPasteboardType])
+        XCTAssertEqual(PageClipboardPayload.readablePasteboardTypes, [PageClipboardPayload.lockedObjectPasteboardType,
+            PageClipboardPayload.objectColorPasteboardType, v5, v4, PageClipboardPayload.imagePasteboardType, PageClipboardPayload.legacyPasteboardType])
         XCTAssertEqual(PageClipboardPayload(diagrams: ordinary).writablePasteboardTypes, [v4])
         for styled in [[ordinary[0], table, ordinary[2]], [ordinary[0], ordinary[1], arrow],
                        [ordinary[0], ordinary[1], floating], [ordinary[0], table, arrow]] {

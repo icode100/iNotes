@@ -48,7 +48,8 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public release and local packaging defaults are **v1.6.0 / build 2034**.
+Local packaging targets **v1.6.0 / build 2035** for the object-locks candidate.
+The public release is **v1.6.0 / build 2034**.
 Native run 78 passed the Mac checks and compiled the iPad simulator app.
 Signed release run 32 published the build-specific installer, checksum and
 signed feed on 6 December 2026.

@@ -37,17 +37,19 @@ public struct PageClipboardPayload: Codable, Equatable, Sendable {
     }
 
     // Advertise only formats that preserve the entire selection.
+    public static let lockedObjectPasteboardType = "io.inotes.page-selection.v8"
     public static let objectColorPasteboardType = "io.inotes.page-selection.v6"
     public static let styledDiagramPasteboardType = "io.inotes.page-selection.v5"
     public static let pasteboardType = "io.inotes.page-selection.v4"
     public static let imagePasteboardType = "io.inotes.page-selection.v3"
     public static let legacyPasteboardType = "io.inotes.page-selection"
     public static let maximumBytes = 16 * 1_024 * 1_024
-    public static let readablePasteboardTypes = [objectColorPasteboardType, styledDiagramPasteboardType, pasteboardType,
+    public static let readablePasteboardTypes = [lockedObjectPasteboardType, objectColorPasteboardType, styledDiagramPasteboardType, pasteboardType,
                                                 imagePasteboardType, legacyPasteboardType]
 
     public var writablePasteboardTypes: [String] {
         switch PageContent.minimumArchiveFormat(rtf: rtfData, textBoxes: textBoxes, equations: equations, images: images, diagrams: diagrams) {
+        case 8: return [Self.lockedObjectPasteboardType]
         case 6: return [Self.objectColorPasteboardType]
         case 5: return [Self.styledDiagramPasteboardType]
         case 4: return [Self.pasteboardType]

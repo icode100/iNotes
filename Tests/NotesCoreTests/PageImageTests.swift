@@ -45,6 +45,45 @@ final class PageImageTests: XCTestCase {
         XCTAssertEqual(destination.nodes.last?.pageContent, original.pageContent)
     }
 
+    func testImageLockPersistsInCopiesTemplatesAndClipboardWithoutChangingPixels() throws {
+        var (library, id) = try fixture()
+        let legacy = try LibraryArchive.encode(library)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("\"isLocked\""))
+        library = try LibraryArchive.decode(legacy)
+        var page = try XCTUnwrap(library.node(id: id))
+        let chapter = try XCTUnwrap(page.parentID)
+        XCTAssertFalse(page.images[0].isLocked)
+        page.images[0].tintHex = "#AB12C0"
+        page.images[0].isLocked.toggle()
+        let locked = page.images[0]
+        try library.update(page)
+        XCTAssertEqual(library.formatVersion, 8)
+        let loaded = try LibraryArchive.decode(LibraryArchive.encode(library))
+        XCTAssertEqual(loaded.node(id: id)?.images.first, locked)
+        let copied = try library.duplicate(id: id)
+        XCTAssertEqual(library.node(id: copied)?.images.first, locked)
+        try library.trash(id: copied)
+        library.emptyTrash()
+        let saved = try library.savePageTemplate(from: id, name: "Background")
+        page.images[0].isLocked.toggle()
+        try library.update(page)
+        XCTAssertEqual(page.images[0].imageData, png)
+        XCTAssertEqual(page.images[0].tintHex, "#AB12C0")
+        var downgraded = library
+        downgraded.formatVersion = 7
+        XCTAssertThrowsError(try LibraryArchive.encode(downgraded))
+        let newPage = try library.create(kind: .sheet, parentID: chapter, usingTemplate: .saved(saved))
+        XCTAssertEqual(library.node(id: newPage)?.images.first, locked)
+        var imported = NoteLibrary()
+        _ = try imported.merge(library)
+        XCTAssertEqual(imported.formatVersion, 8)
+        XCTAssertEqual(imported.savedPageTemplates.first?.content.images.first, locked)
+        let payload = PageClipboardPayload(images: [locked])
+        XCTAssertEqual(payload.writablePasteboardTypes, ["io.inotes.page-selection.v8"])
+        XCTAssertEqual(try PageClipboardPayload.decodeValidated(JSONEncoder().encode(payload)).images.first, locked)
+        XCTAssertEqual(PageClipboardPayload(images: page.images).writablePasteboardTypes, ["io.inotes.page-selection.v6"])
+    }
+
     func testObjectColorsAndLabelSizesUseLosslessArchiveAndClipboardVersions() throws {
         let (base, id) = try fixture()
         let original = try XCTUnwrap(base.node(id: id))

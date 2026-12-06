@@ -7,6 +7,14 @@ struct QuickAddSource: Equatable {
     let id: UUID
     var kind: PageObjectAnchorKind? = nil
 
+    func lockState(in content: PageContent) -> Bool? {
+        switch kind {
+        case nil: return content.diagrams.first { $0.id == id }?.isLocked
+        case .image: return content.images.first { $0.id == id }?.isLocked
+        case .textBox, .equation: return nil
+        }
+    }
+
     @MainActor func frame(on page: UnifiedMacPageView) -> CGRect? {
         switch kind {
         case .image: return page.imageViews[id]?.frame
@@ -17,14 +25,22 @@ struct QuickAddSource: Equatable {
             return page.diagramView.visualBounds(of: object)
         }
     }
+
+    @MainActor func port(on page: UnifiedMacPageView, side: PageDiagram.AnchorSide, frame: CGRect) -> InkPoint {
+        if kind == nil, let diagram = page.diagramView.diagrams.first(where: { $0.id == id }) {
+            return PageDiagramGeometry.anchorPoint(on: diagram, side: side)
+        }
+        return PageDiagramGeometry.anchorPoint(in: frame, side: side)
+    }
 }
 
 /// A window-local tracking area observes the page without intercepting its input.
-/// Only the small, visible button becomes a hit target.
+/// Only the visible buttons become hit targets.
 @MainActor
 final class MacDiagramQuickAdd: NSObject {
     private weak var page: UnifiedMacPageView?
     let button = NSButton()
+    let lockButton = NSButton()
     private(set) var source: QuickAddSource?
     private var sourceFrame = CGRect.null
     private var bridge = CGRect.null
@@ -34,17 +50,20 @@ final class MacDiagramQuickAdd: NSObject {
     init(page: UnifiedMacPageView) {
         self.page = page
         super.init()
-        button.title = ""
-        button.bezelStyle = .circular
+        for control in [button, lockButton] {
+            control.title = ""
+            control.bezelStyle = .circular
+            control.imagePosition = .imageOnly
+            control.controlSize = .small
+            control.target = self
+            control.isHidden = true
+            page.addSubview(control, positioned: .above, relativeTo: page.selectionView)
+        }
         button.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        button.imagePosition = .imageOnly
-        button.controlSize = .small
         button.toolTip = "Add connected object"
         button.setAccessibilityLabel("Add connected object")
-        button.target = self
         button.action = #selector(openMenu)
-        button.isHidden = true
-        page.addSubview(button, positioned: .above, relativeTo: page.selectionView)
+        lockButton.action = #selector(toggleLock)
         let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow],
                                   owner: self, userInfo: nil)
         page.addTrackingArea(area)
@@ -53,8 +72,11 @@ final class MacDiagramQuickAdd: NSObject {
     /// Recompute regions lazily on the next hover, never during a drawing gesture.
     func contentDidChange() {
         hoverRegions = nil
-        if let page, let source, !page.inkView.isInputEnabled || source.frame(on: page) != sourceFrame || page.selectionController?.hasPreview == true {
+        guard let page, let source else { return }
+        if !page.inkView.isInputEnabled || source.frame(on: page) != sourceFrame || page.selectionController?.hasPreview == true {
             hide()
+        } else if let controller = page.selectionController, let locked = source.lockState(in: controller.content) {
+            updateLockButton(locked: locked)
         }
     }
 
@@ -63,6 +85,7 @@ final class MacDiagramQuickAdd: NSObject {
         sourceFrame = .null
         bridge = .null
         button.isHidden = true
+        lockButton.isHidden = true
     }
 
     @objc(mouseEntered:) private func entered(_ event: NSEvent) { moved(event) }
@@ -74,9 +97,10 @@ final class MacDiagramQuickAdd: NSObject {
 
     func buttonHit(at point: CGPoint) -> NSButton? {
         guard !button.isHidden, page?.inkView.isInputEnabled == true,
-              page?.inkView.isDrawing == false, page?.selectionController?.hasPreview == false,
-              button.frame.contains(point) else { return nil }
-        return button
+              page?.inkView.isDrawing == false, page?.selectionController?.hasPreview == false else { return nil }
+        if button.frame.contains(point) { return button }
+        if !lockButton.isHidden && lockButton.frame.contains(point) { return lockButton }
+        return nil
     }
 
     func track(_ point: CGPoint) {
@@ -84,7 +108,8 @@ final class MacDiagramQuickAdd: NSObject {
         guard let page, page.inkView.isInputEnabled, !page.inkView.isDrawing,
               let controller = page.selectionController, !controller.hasPreview,
               page.visibleRect.contains(point) else { hide(); return }
-        if buttonHit(at: point) != nil { return }
+        // Let the pointer cross the gap even if another object lies beneath it.
+        if bridge.contains(point) { return }
         let zoom = max(0.25, page.enclosingScrollView?.magnification ?? 1)
         let location = InkPoint(x: point.x, y: point.y)
         if hoverRegions == nil {
@@ -95,7 +120,7 @@ final class MacDiagramQuickAdd: NSObject {
                 // Resolve each arrow once per updated snapshot. Pointer moves
                 // then test its bounds and reuse the renderer’s path/label hit.
                 var hit = value
-                if value.kind == .connector {
+                if value.kind == .connector && !value.isLocked {
                     if let end = value.endAttachment, end.targetKind == nil, let target = targets[end.targetDiagramID] {
                         hit.end = PageDiagramGeometry.anchorPoint(on: target, side: end.side)
                     }
@@ -112,23 +137,28 @@ final class MacDiagramQuickAdd: NSObject {
             $0.bounds.insetBy(dx: -5, dy: -5).contains(point) && page.diagramView.hitTestDiagram($0.diagram, at: location, in: [])
         })?.diagram
         let hit: QuickAddSource
+        let locked: Bool?
         // Text boxes and equations sit above diagrams, which sit above images.
         if let box = controller.content.textBoxes.reversed().first(where: { page.textBoxViews[$0.id]?.frame.contains(point) == true }) {
             hit = QuickAddSource(id: box.id, kind: .textBox)
+            locked = nil
         } else if let equation = controller.content.equations.reversed().first(where: { page.equationViews[$0.id]?.frame.contains(point) == true }) {
             hit = QuickAddSource(id: equation.id, kind: .equation)
+            locked = nil
         } else if let hitDiagram {
             hit = QuickAddSource(id: hitDiagram.id)
+            locked = hitDiagram.isLocked
         } else if let image = controller.content.images.reversed().first(where: { page.imageViews[$0.id]?.frame.contains(point) == true }) {
             hit = QuickAddSource(id: image.id, kind: .image)
+            locked = image.isLocked
         } else {
-            if !bridge.contains(point) { hide() }
+            hide()
             return
         }
-        if source == hit && bridge.contains(point) { return }
         let visible = page.visibleRect
         let size = 24 / zoom, gap = 4 / zoom
-        guard visible.width >= size, visible.height >= size, let rect = hit.frame(on: page) else { hide(); return }
+        let groupWidth = locked == nil ? size : size * 2 + gap
+        guard visible.width >= groupWidth, visible.height >= size, let rect = hit.frame(on: page) else { hide(); return }
         // Use an actual side port (including a triangle's inset ports). For a
         // long arrow, keep the control beside the part the user is pointing at.
         func port(_ side: PageDiagram.AnchorSide) -> InkPoint {
@@ -139,19 +169,39 @@ final class MacDiagramQuickAdd: NSObject {
         }
         var anchor = port(.right)
         var x = anchor.x + gap
-        if x + size > visible.maxX {
+        let useLeft = x + groupWidth > visible.maxX
+        if useLeft {
             anchor = port(.left)
-            x = anchor.x - gap - size
+            x = anchor.x - gap - groupWidth
         }
-        let frame = CGRect(x: max(visible.minX, min(visible.maxX - size, x)),
-                           y: max(visible.minY, min(visible.maxY - size, anchor.y - size / 2)),
-                           width: size, height: size)
-        bridge = frame.union(CGRect(x: anchor.x, y: anchor.y, width: 1, height: 1)).insetBy(dx: -gap, dy: -gap)
+        let group = CGRect(x: max(visible.minX, min(visible.maxX - groupWidth, x)),
+                           y: max(visible.minY, min(visible.maxY - size, anchor.y - size / 2)), width: groupWidth, height: size)
+        bridge = group.union(CGRect(x: anchor.x, y: anchor.y, width: 1, height: 1)).insetBy(dx: -gap, dy: -gap)
         source = hit
         sourceFrame = rect
-        button.frame = frame
+        button.frame = CGRect(x: useLeft ? group.maxX - size : group.minX, y: group.minY, width: size, height: size)
         button.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
         button.isHidden = false
+        lockButton.isHidden = locked == nil
+        if let locked {
+            lockButton.frame = CGRect(x: useLeft ? group.minX : group.maxX - size, y: group.minY, width: size, height: size)
+            lockButton.bounds = button.bounds
+            updateLockButton(locked: locked)
+        }
+    }
+
+    private func updateLockButton(locked: Bool) {
+        let action = locked ? "Unlock object" : "Lock object"
+        guard lockButton.toolTip != action else { return }
+        lockButton.image = NSImage(systemSymbolName: locked ? "lock.fill" : "lock.open", accessibilityDescription: nil)
+        lockButton.toolTip = action
+        lockButton.setAccessibilityLabel(action)
+        lockButton.setAccessibilityValue(locked ? "Locked" : "Unlocked")
+    }
+
+    @objc private func toggleLock() {
+        guard !lockButton.isHidden, let source, let controller = page?.selectionController else { return }
+        controller.toggleObjectLock(source)
     }
 
     @objc private func openMenu() {
@@ -192,6 +242,28 @@ final class MacDiagramQuickAdd: NSObject {
 
 @MainActor
 extension MacPageSelectionController {
+    @discardableResult
+    func toggleObjectLock(_ source: QuickAddSource) -> Bool {
+        guard let page, page.inkView.isInputEnabled, !page.inkView.isDrawing, !hasPreview,
+              page.window?.attachedSheet == nil else { return false }
+        var next = content
+        let locked: Bool
+        switch source.kind {
+        case nil:
+            guard let index = content.diagrams.firstIndex(where: { $0.id == source.id }) else { return false }
+            let object = content.diagrams[index]
+            let frames = object.hasExternalAttachment ? page.externalAnchorFrames(in: content) : [:]
+            next.diagrams[index] = PageDiagramGeometry.togglingLock(on: object, in: content.diagrams, frames: frames)
+            locked = next.diagrams[index].isLocked
+        case .image:
+            guard let index = content.images.firstIndex(where: { $0.id == source.id }) else { return false }
+            next.images[index].isLocked.toggle()
+            locked = next.images[index].isLocked
+        case .textBox, .equation: return false
+        }
+        return commit(next, action: locked ? "Lock Object" : "Unlock Object")
+    }
+
     /// Attach both objects before committing so limit failures and Undo cannot
     /// leave a shape without its arrow. A free-ended arrow is completed in place.
     @discardableResult
@@ -202,13 +274,15 @@ extension MacPageSelectionController {
         var anchor: QuickAddSource? = source
         if let arrowIndex {
             let arrow = content.diagrams[arrowIndex]
+            anchor = nil
+            sourceFrame = CGRect(x: arrow.end.x, y: arrow.end.y, width: 0, height: 0)
             if let attachment = arrow.endAttachment {
-                anchor = QuickAddSource(id: attachment.targetDiagramID, kind: attachment.targetKind)
-                guard let rect = anchor?.frame(on: page) else { return false }
-                sourceFrame = rect
-            } else {
-                anchor = nil
-                sourceFrame = CGRect(x: arrow.end.x, y: arrow.end.y, width: 0, height: 0)
+                let target = QuickAddSource(id: attachment.targetDiagramID, kind: attachment.targetKind)
+                guard let rect = target.frame(on: page) else { return false }
+                if !arrow.isLocked || target.port(on: page, side: attachment.side, frame: rect) == arrow.end {
+                    anchor = target
+                    sourceFrame = rect
+                }
             }
         }
         let size = kind == .table ? CGSize(width: 360, height: 180) : CGSize(width: 240, height: 140)
@@ -229,24 +303,24 @@ extension MacPageSelectionController {
         let endAttachment = PageDiagramAttachment(targetDiagramID: object.id, side: sides.1, followsTarget: true)
         var next = content
         next.diagrams.append(object)
-        if let anchor {
-            let start: InkPoint
-            if anchor.kind == nil, let shape = content.diagrams.first(where: { $0.id == anchor.id }) {
-                start = PageDiagramGeometry.anchorPoint(on: shape, side: sides.0)
-            } else {
-                start = PageDiagramGeometry.anchorPoint(in: sourceFrame, side: sides.0)
+        if let arrowIndex, anchor == nil, !content.diagrams[arrowIndex].isLocked {
+            next.diagrams[arrowIndex].end = end
+            next.diagrams[arrowIndex].endAttachment = endAttachment
+        } else {
+            // A locked free end can start a branch, but the existing arrow keeps
+            // its geometry. The new arrow starts at that frozen page coordinate.
+            let start = anchor?.port(on: page, side: sides.0, frame: sourceFrame)
+                ?? InkPoint(x: sourceFrame.midX, y: sourceFrame.midY)
+            let startAttachment = anchor.map {
+                PageDiagramAttachment(targetDiagramID: $0.id, side: sides.0, targetKind: $0.kind, followsTarget: true)
             }
             let connector = PageDiagram(kind: .connector, colorHex: page.inkView.colorHex,
                 lineWidth: page.inkView.lineWidth, linePattern: page.inkView.linePattern,
                 start: start, end: end,
-                startAttachment: PageDiagramAttachment(targetDiagramID: anchor.id, side: sides.0,
-                                                      targetKind: anchor.kind, followsTarget: true),
+                startAttachment: startAttachment,
                 endAttachment: endAttachment, route: options.route, arrowHeads: .end)
             next.diagrams.append(connector)
-        } else if let arrowIndex {
-            next.diagrams[arrowIndex].end = end
-            next.diagrams[arrowIndex].endAttachment = endAttachment
-        } else { return false }
+        }
         next.diagrams = PageDiagramGeometry.routedConnectors(in: next.diagrams, frames: page.externalAnchorFrames(in: next),
                                                            movedDiagramIDs: [object.id])
         do { try PageDiagramLimits.validate(next) }

@@ -15,6 +15,17 @@ struct MacPageSelection: Equatable {
         [.textBox: textBoxes, .equation: equations, .image: images]
     }
     var isEmpty: Bool { strokes.isEmpty && nativeStrokes.isEmpty && textBoxes.isEmpty && equations.isEmpty && images.isEmpty && diagrams.isEmpty && textRanges.isEmpty }
+
+    func excludingLockedObjects(in page: PageContent) -> Self {
+        var result = self
+        if !diagrams.isEmpty {
+            result.diagrams.subtract(page.diagrams.lazy.filter(\.isLocked).map(\.id))
+        }
+        if !images.isEmpty {
+            result.images.subtract(page.images.lazy.filter(\.isLocked).map(\.id))
+        }
+        return result
+    }
 }
 
 /// A store rejection must leave the same native undo/redo action retryable.
@@ -89,6 +100,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
     }
     var selection = MacPageSelection() {
         didSet {
+            selection = selection.excludingLockedObjects(in: content)
             inkSelectionStyle?.scheduleRefresh()
             diagramSelectionStyle?.scheduleRefresh()
             if (!selection.diagrams.isEmpty || !oldValue.diagrams.isEmpty) && selection != oldValue {
@@ -123,7 +135,9 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
     @discardableResult func clearImageTint() -> Bool {
         guard canClearImageTint else { return false }
         var value = content
-        for index in value.images.indices where selection.images.contains(value.images[index].id) { value.images[index].tintHex = nil }
+        for index in value.images.indices where selection.images.contains(value.images[index].id) && !value.images[index].isLocked {
+            value.images[index].tintHex = nil
+        }
         return commit(value, action: "Remove Image Tint")
     }
     @discardableResult func applySelectionColor(_ hex: String) -> Bool {
@@ -195,6 +209,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
 
     func load(_ content: PageContent) {
         guard !isApplying, self.content != content else { return }
+        page?.selectionView.endGesture()
         self.content = content
         transientContent = nil
         selection = MacPageSelection()
@@ -244,11 +259,12 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         for equation in content.equations where PageSelectionGeometry.intersects(rect: CGRect(x: equation.x, y: equation.y, width: equation.width, height: equation.height), polygon: polygon) {
             value.equations.insert(equation.id)
         }
-        for image in content.images where PageSelectionGeometry.intersects(rect: CGRect(x: image.x, y: image.y, width: image.width, height: image.height), polygon: polygon) {
-            value.images.insert(image.id)
+        for image in content.images where !image.isLocked {
+            let frame = CGRect(x: image.x, y: image.y, width: image.width, height: image.height)
+            if PageSelectionGeometry.intersects(rect: frame, polygon: polygon) { value.images.insert(image.id) }
         }
         let diagrams = projectedDiagrams(in: content)
-        for diagram in diagrams {
+        for diagram in diagrams where !diagram.isLocked {
             let hit: Bool
             if diagram.kind == .connector {
                 let stroke = InkStroke(points: PageDiagramGeometry.connectorPoints(for: diagram, in: diagrams), width: diagram.lineWidth)
@@ -289,11 +305,11 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
                 let word = page.textView.selectionRange(forProposedRange: hit, granularity: .selectByWord)
                 value.textRanges = merged(value.textRanges + [word])
             } else if let diagram = diagrams.reversed().first(where: {
-                page.diagramView.hitTestDiagram($0, at: point, in: diagrams)
+                !$0.isLocked && page.diagramView.hitTestDiagram($0, at: point, in: diagrams)
             }) {
                 value.diagrams.insert(diagram.id)
             } else if let image = content.images.reversed().first(where: {
-                CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height).contains(CGPoint(x: point.x, y: point.y))
+                !$0.isLocked && CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height).contains(CGPoint(x: point.x, y: point.y))
             }) {
                 // Images sit behind both native text and handwriting.
                 value.images.insert(image.id)
@@ -345,6 +361,8 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
 
     func translated(_ base: PageContent, selection selected: MacPageSelection, dx: Double, dy: Double) -> PageContent {
         guard dx.isFinite, dy.isFinite else { return base }
+        let selected = selected.excludingLockedObjects(in: base)
+        guard !selected.isEmpty else { return base }
         if base.pencilKitData != nil, nativeDrawing(base) == nil { return content }
         var points = base.strokes.filter { selected.strokes.contains($0.id) }.flatMap(\.points)
         points += base.textBoxes.filter { selected.textBoxes.contains($0.id) }.map { InkPoint(x: $0.x, y: $0.y) }
@@ -412,7 +430,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
 
     /// Resize only the image; annotations remain independent page content.
     func resizedImage(_ base: PageContent, id: UUID, width: Double) -> PageContent {
-        guard width.isFinite, let index = base.images.firstIndex(where: { $0.id == id }) else { return base }
+        guard width.isFinite, let index = base.images.firstIndex(where: { $0.id == id && !$0.isLocked }) else { return base }
         let image = base.images[index]
         guard image.width > 0, image.height > 0 else { return base }
         let ratio = image.height / image.width
@@ -474,6 +492,9 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
             cancelPreview()
             return false
         }
+        // A gesture or undo callback may hold a snapshot from before another
+        // window locked an object. Only replay against the original objects.
+        if let previous, previous.diagrams != content.diagrams || previous.images != content.images { return reject() }
         guard (try? InkGeometryLimits.validate(value.strokes)) != nil,
               (try? PageImageLimits.validate(value.images)) != nil,
               (try? PageDiagramLimits.validate(value)) != nil else { NSSound.beep(); return reject() }
@@ -485,7 +506,20 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         history.setActionName(action)
         if needsGroup { history.endUndoGrouping() }
         transientContent = nil
+        page?.selectionView.endGesture()
         content = value
+        let editableSelection = selection.excludingLockedObjects(in: value)
+        if selection.diagrams != editableSelection.diagrams || selection.images != editableSelection.images {
+            selection = editableSelection
+            if selection.isEmpty && hasToolIndependentSelection, let page {
+                hasToolIndependentSelection = false
+                switch page.activeTool {
+                case .text: page.window?.makeFirstResponder(page.textView)
+                case .select, .lasso, .diagram: break
+                default: page.window?.makeFirstResponder(page.inkView)
+                }
+            }
+        }
         isApplying = true
         onRender?(value)
         onCommit?(value)
@@ -901,7 +935,7 @@ final class MacPageSelectionView: NSView {
                 controller.onEquationEdit?(equation); return
             }
             if let diagram = page.diagramView.diagrams.reversed().first(where: {
-                page.diagramView.hitTestDiagram($0, at: point)
+                !$0.isLocked && page.diagramView.hitTestDiagram($0, at: point)
             }) {
                 controller.requestDiagramTextEdit(id: diagram.id, at: point); return
             }
@@ -1032,8 +1066,7 @@ final class MacPageSelectionView: NSView {
             }
         } else if hypot(end.x - start.x, end.y - start.y) < 4 { controller.select(at: end, extending: event.modifierFlags.contains(.shift)) }
         else { controller.select(polygon: polygon, extending: event.modifierFlags.contains(.shift)) }
-        self.start = nil; before = nil; moveBase = nil; lastPreview = nil; polygon = []; moving = false; resizingImageID = nil; resizingDiagramID = nil; reconnectingDiagram = nil; creatingDiagramID = nil
-        needsDisplay = true
+        endGesture()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1083,8 +1116,23 @@ final class MacPageSelectionView: NSView {
     }
     override func cancelOperation(_ sender: Any?) {
         controller?.perform(.clear)
+        endGesture()
+    }
+
+    func endGesture() {
+        guard start != nil else { return }
+        start = nil
+        before = nil
+        moveBase = nil
+        moveSelection = MacPageSelection()
+        lastPreview = nil
+        polygon = []
+        moving = false
+        resizingImageID = nil
+        resizingDiagramID = nil
+        reconnectingDiagram = nil
+        creatingDiagramID = nil
         resizingDivider = nil
-        start = nil; before = nil; moveBase = nil; lastPreview = nil; polygon = []; moving = false; resizingImageID = nil; resizingDiagramID = nil; reconnectingDiagram = nil; creatingDiagramID = nil
         needsDisplay = true
     }
     @objc func copy(_ sender: Any?) { controller?.perform(.copy) }

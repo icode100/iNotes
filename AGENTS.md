@@ -228,6 +228,14 @@ compilation. Signed run 32 published the build-specific DMG and signed feed.
 The original `v1.6.0` tag and build 2033 installer are preserved.
 [Build 2034 verification](docs/TESTING.md#inotes-160--build-2034--unsaved-page-indicators)
 
+The **v1.6.0 / build 2035 candidate** adds individual Mac diagram and image
+locks. Object Locks QA 2 includes an image in its separate example workbook.
+At local QA, the public feed still reported build 2034 and the most recent
+signed release run was 32. Recheck both before dispatch.
+On 6 December 2026 the user tested Object Locks QA 2, confirmed that locks
+worked on images and diagrams and approved the source push and build 2035 release.
+See the [object lock QA record](docs/TESTING.md#inotes-160--object-locks-local-qa).
+
 ## Priorities
 
 - Version 1.6 adds a library-wide saved page template catalog and an optional
@@ -318,6 +326,15 @@ The original `v1.6.0` tag and build 2033 installer are preserved.
   attached arrow against the same live page snapshot as its moving or resizing
   target, including during SwiftUI refreshes. Preserve free ends until a user
   explicitly attaches them. Keep existing archives and their attachment IDs.
+- Hovering a Mac diagram or image shows a lock toggle alongside **+**. Locking
+  a shape, table, connector or image removes it from any current selection. Keep it out of
+  click, lasso, Select All, clipboard and editing operations until unlocked.
+  Both hover controls remain available on the locked object. A locked arrow
+  keeps its visible path when a target moves or disappears. Unlocking resumes
+  routing to surviving targets. Quick Add can branch from a locked free end.
+  Lock and unlock each use one validated undo step. Hovering alone makes no edit.
+  Preserve a locked image's frame, original PNG and tint. Identify a hover
+  target by kind and UUID, since an image and a diagram may share a UUID.
 - In version 1.4, the Mac hover **+** is available in every page tool on
   shapes, tables, arrows, images, positioned text boxes and equations. Only the
   visible button owns pointer hits. Keep normal text and ink cursor routing and
@@ -442,8 +459,11 @@ Use availability guards for APIs newer than the deployment target.
   references to included targets and detaches omitted targets at their visible
   coordinates. Shapes move by frame, and free connectors move by their endpoints.
   Keep canonical colors and existing text/ink/image payloads intact.
-- Clipboard reads accept v6, v5, v4, v3 and the original unversioned type under the
-  16 MiB limit. Advertise only v6 for selections requiring format 6, only v5 for format 5 and only v4
+- Diagram and image locks require archive format 8, including locks in a saved template.
+  Preserve that format after unlocking or undoing. An absent lock field means
+  editable. Capture a locked automatic elbow's bends along with its endpoints.
+- Clipboard reads accept v8, v6, v5, v4, v3 and the original unversioned type under the
+  16 MiB limit. A payload with a locked diagram or image requires v8. Advertise only v6 for selections requiring format 6, only v5 for format 5 and only v4
   for other diagram selections. Image selections without diagrams advertise v4
   and v3. Selections without either also advertise the unversioned type. Keep
   iPad's explicit rejection of diagram editing and diagram clipboard pastes.

@@ -52,6 +52,7 @@ public enum PageTableGeometry {
     /// Move an interior boundary against its original snapshot. Its two
     /// neighboring cells share the same span throughout the gesture.
     public static func movingDivider(_ table: PageDiagram, index: Int, on axis: PageTableAxis, to coordinate: Double) -> PageDiagram {
+        guard !table.isLocked else { return table }
         let edges = edges(in: table, axis: axis)
         guard coordinate.isFinite, index > 0, index < edges.count - 1 else { return table }
         let before = edges[index - 1], current = edges[index], after = edges[index + 1]

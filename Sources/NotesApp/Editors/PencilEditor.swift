@@ -94,7 +94,7 @@ enum SelectedPageAppearance {
                 }
             }
         }
-        for diagram in page.diagrams where diagrams.contains(diagram.id) && diagram.hasLabelText {
+        for diagram in page.diagrams where diagrams.contains(diagram.id) && !diagram.isLocked && diagram.hasLabelText {
             sizes.insert(diagram.labelFontSize ?? 14)
             if sizes.count > 1 { return nil }
         }
@@ -122,15 +122,17 @@ enum SelectedPageAppearance {
         case .color(let hex):
             page = try PortableInkConverter.recoloring(original, strokes: strokes, nativeStrokes: nativeStrokes, hex: hex)
             let color = hex.uppercased()
-            for index in page.diagrams.indices where diagrams.contains(page.diagrams[index].id) {
+            for index in page.diagrams.indices where diagrams.contains(page.diagrams[index].id) && !page.diagrams[index].isLocked {
                 if page.diagrams[index].colorHex.uppercased() != color { page.diagrams[index].colorHex = color }
                 if page.diagrams[index].hasLabelText { page.diagrams[index].labelColorHex = color }
             }
             for index in page.equations.indices where equations.contains(page.equations[index].id) { page.equations[index].colorHex = color }
-            for index in page.images.indices where images.contains(page.images[index].id) { page.images[index].tintHex = color }
+            for index in page.images.indices where images.contains(page.images[index].id) && !page.images[index].isLocked {
+                page.images[index].tintHex = color
+            }
         case .textSize(let pointSize):
             guard (10...72).contains(pointSize) else { throw LibraryError.invalidData("Choose a text size from 10 to 72 points.") }
-            for index in page.diagrams.indices where diagrams.contains(page.diagrams[index].id) && page.diagrams[index].hasLabelText {
+            for index in page.diagrams.indices where diagrams.contains(page.diagrams[index].id) && !page.diagrams[index].isLocked && page.diagrams[index].hasLabelText {
                 page.diagrams[index].labelFontSize = pointSize
             }
             for index in page.equations.indices where equations.contains(page.equations[index].id) && page.equations[index].fontSize != pointSize {

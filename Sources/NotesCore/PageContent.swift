@@ -10,12 +10,23 @@ public struct PageImage: Identifiable, Codable, Equatable, Sendable {
     public var imageData: Data
     /// An optional photographic tint. The PNG always contains the original pixels.
     public var tintHex: String?
+    private var lockFlag: Bool?
+    public var isLocked: Bool {
+        get { lockFlag == true }
+        set { lockFlag = newValue ? true : nil }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, x, y, width, height, imageData, tintHex
+        case lockFlag = "isLocked"
+    }
 
     public init(id: UUID = UUID(), x: Double = 40, y: Double = 40,
-                width: Double = 400, height: Double = 300, imageData: Data, tintHex: String? = nil) {
+                width: Double = 400, height: Double = 300, imageData: Data, tintHex: String? = nil, isLocked: Bool = false) {
         self.id = id; self.x = x; self.y = y; self.width = width; self.height = height
         self.imageData = imageData
         self.tintHex = tintHex
+        self.lockFlag = isLocked ? true : nil
     }
 }
 
@@ -125,6 +136,7 @@ public struct PageContent: Codable, Equatable, Sendable {
     /// The oldest reader that can round-trip every object on this page.
     static func minimumArchiveFormat(rtf: Data?, textBoxes: [PageTextBox], equations: [NoteEquation],
                                      images: [PageImage], diagrams: [PageDiagram]) -> Int {
+        if diagrams.contains(where: \.isLocked) || images.contains(where: \.isLocked) { return 8 }
         if images.contains(where: { $0.tintHex != nil })
             || equations.contains(where: { $0.colorHex != nil })
             || diagrams.contains(where: { $0.labelColorHex != nil || $0.labelFontSize != nil })

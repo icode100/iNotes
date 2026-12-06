@@ -1,6 +1,24 @@
 import Foundation
 import CoreGraphics
 
+/// An elbow can have four intermediate points on its longest detour.
+fileprivate struct LockedConnectorBends: Codable, Equatable, Sendable {
+    let points: [InkPoint]
+
+    init(_ points: [InkPoint]) { self.points = points }
+    init(from decoder: Decoder) throws {
+        var input = try decoder.unkeyedContainer()
+        var points: [InkPoint] = []
+        while !input.isAtEnd {
+            guard points.count < 4 else { throw LibraryError.invalidData("Too many locked arrow bends.") }
+            points.append(try input.decode(InkPoint.self))
+        }
+        self.points = points
+    }
+
+    func encode(to encoder: Encoder) throws { try points.encode(to: encoder) }
+}
+
 /// A persisted custom axis has at most twenty entries. Bound decoding before
 /// allocating a numeric array from an imported document or clipboard payload.
 private struct TableFractions: Codable, Equatable, Sendable {
@@ -33,6 +51,15 @@ public struct PageDiagram: Identifiable, Codable, Equatable, Sendable {
 
     public var id: UUID
     public var kind: Kind
+    private var lockFlag: Bool?
+    fileprivate var lockedBends: LockedConnectorBends?
+    public var isLocked: Bool {
+        get { lockFlag == true }
+        set {
+            lockFlag = newValue ? true : nil
+            if !newValue { lockedBends = nil }
+        }
+    }
     public var x: Double
     public var y: Double
     public var width: Double
@@ -74,6 +101,7 @@ public struct PageDiagram: Identifiable, Codable, Equatable, Sendable {
     public var requiresFormat5: Bool { rowSizing != nil || columnSizing != nil || openArrowheads != nil || hasExternalAttachment || hasAutomaticPort }
 
     private enum CodingKeys: String, CodingKey {
+        case lockFlag = "isLocked", lockedBends
         case id, kind, x, y, width, height, colorHex, labelColorHex, labelFontSize, lineWidth, linePattern, fill, text, rows, columns, cells
         case start, end, startAttachment, endAttachment, route, arrowHeads, openArrowheads
         case rowSizing = "rowFractions", columnSizing = "columnFractions"
@@ -88,8 +116,9 @@ public struct PageDiagram: Identifiable, Codable, Equatable, Sendable {
                 start: InkPoint = InkPoint(x: 40, y: 40), end: InkPoint = InkPoint(x: 280, y: 180),
                 startAttachment: PageDiagramAttachment? = nil, endAttachment: PageDiagramAttachment? = nil,
                 route: ConnectorRoute = .straight, arrowHeads: ArrowHeads = .end, openArrowheads: Bool? = nil,
-                labelColorHex: String? = nil, labelFontSize: Double? = nil) {
+                labelColorHex: String? = nil, labelFontSize: Double? = nil, isLocked: Bool = false) {
         self.id = id; self.kind = kind; self.x = x; self.y = y
+        self.lockFlag = isLocked ? true : nil
         self.width = width; self.height = height; self.colorHex = colorHex
         self.labelColorHex = labelColorHex; self.labelFontSize = labelFontSize
         self.lineWidth = lineWidth; self.linePattern = linePattern; self.fill = fill; self.text = text
@@ -189,6 +218,16 @@ public enum PageDiagramLimits {
         let lookup = Dictionary(uniqueKeysWithValues: diagrams.map { ($0.id, $0) })
         var cellCount = 0, textBytes = 0, patternBudget = maximumPatternSegments
         for value in diagrams {
+            if let bends = value.lockedBends {
+                let path = [value.start] + bends.points + [value.end]
+                guard value.isLocked, value.kind == .connector, value.route == .elbow,
+                      bends.points.count <= 4, bends.points.allSatisfy(point),
+                      zip(path, path.dropFirst()).allSatisfy({ $0.x == $1.x || $0.y == $1.y }) else {
+                    throw LibraryError.invalidData("A locked arrow has invalid bends.")
+                }
+            } else if value.isLocked && value.route == .elbow && value.hasAutomaticPort {
+                throw LibraryError.invalidData("A locked automatic elbow must store its bends.")
+            }
             if let color = value.labelColorHex, !PageTheme.isRGBHex(color) {
                 throw LibraryError.invalidData("A diagram's text color must be a six-digit RGB color.")
             }
@@ -270,6 +309,25 @@ public enum PageDiagramLimits {
 
 /// One shared interpretation for native drawing, selection, copying and deletion.
 public enum PageDiagramGeometry {
+    /// Freeze the displayed connector path while keeping its attachment IDs so
+    /// unlocking can resume following targets that still exist.
+    public static func togglingLock(on value: PageDiagram, in diagrams: [PageDiagram],
+        frames: [PageObjectAnchorKind: [UUID: CGRect]] = [:]) -> PageDiagram {
+        var result = value
+        result.isLocked = false
+        if value.kind == .connector {
+            result = resolvedConnector(result, frames: frames, shape: { id in
+                diagrams.first { $0.id == id && $0.kind != .connector }
+            })
+            if !value.isLocked && value.route == .elbow && value.hasAutomaticPort {
+                let path = connectorPoints(for: result, in: diagrams)
+                result.lockedBends = LockedConnectorBends(Array(path.dropFirst().dropLast()))
+            }
+        }
+        result.isLocked = !value.isLocked
+        return result
+    }
+
     public static func externalAnchorFrames(images: [PageImage], textBoxes: [PageTextBox], equations: [NoteEquation],
         textBoxHeight: (UUID) -> CGFloat?) -> [PageObjectAnchorKind: [UUID: CGRect]] {
         var result: [PageObjectAnchorKind: [UUID: CGRect]] = [:]
@@ -309,7 +367,7 @@ public enum PageDiagramGeometry {
         guard diagrams.contains(where: { $0.hasAutomaticPort || $0.hasExternalAttachment }) else { return diagrams }
         let shapes = Dictionary(diagrams.filter { $0.kind != .connector }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return diagrams.map { value in
-            guard value.kind == .connector, value.hasAutomaticPort || value.hasExternalAttachment else { return value }
+            guard !value.isLocked, value.kind == .connector, value.hasAutomaticPort || value.hasExternalAttachment else { return value }
             let wholeLink = movedDiagramIDs?.contains(value.id) ?? true
             func touched(_ attachment: PageDiagramAttachment?) -> Bool {
                 wholeLink || attachment?.belongs(to: movedDiagramIDs ?? [], objects: movedObjectIDs) == true
@@ -347,6 +405,7 @@ public enum PageDiagramGeometry {
 
     private static func resolvedConnector(_ value: PageDiagram, frames: [PageObjectAnchorKind: [UUID: CGRect]],
         shape: (UUID) -> PageDiagram?) -> PageDiagram {
+        guard !value.isLocked else { return value }
         func target(_ attachment: PageDiagramAttachment?) -> AnchorTarget? {
             guard let attachment else { return nil }
             if let kind = attachment.targetKind {
@@ -398,6 +457,7 @@ public enum PageDiagramGeometry {
     }
 
     public static func connectorPoints(for value: PageDiagram, in diagrams: [PageDiagram]) -> [InkPoint] {
+        if let bends = value.lockedBends { return [value.start] + bends.points + [value.end] }
         let resolved = resolvedConnector(value, in: diagrams)
         let a = resolved.start, b = resolved.end
         if value.route == .straight { return [a, b] }
@@ -502,10 +562,18 @@ public enum PageDiagramGeometry {
     }
 
     public static func translated(_ value: PageDiagram, dx: Double, dy: Double) -> PageDiagram {
+        guard !value.isLocked else { return value }
+        return offset(value, dx: dx, dy: dy)
+    }
+
+    private static func offset(_ value: PageDiagram, dx: Double, dy: Double) -> PageDiagram {
         guard dx.isFinite, dy.isFinite else { return value }
         var result = value
         if value.kind == .connector {
             result.start.x += dx; result.start.y += dy; result.end.x += dx; result.end.y += dy
+            if let bends = value.lockedBends {
+                result.lockedBends = LockedConnectorBends(bends.points.map { InkPoint(x: $0.x + dx, y: $0.y + dy, pressure: $0.pressure) })
+            }
         } else {
             result.x += dx; result.y += dy
         }
@@ -517,7 +585,9 @@ public enum PageDiagramGeometry {
     public static func translated(_ diagrams: [PageDiagram], selectedIDs: Set<UUID>, dx: Double, dy: Double,
                                   selectedObjectIDs: [PageObjectAnchorKind: Set<UUID>] = [:]) -> [PageDiagram] {
         guard dx.isFinite, dy.isFinite else { return diagrams }
+        let selectedIDs = selectedIDs.subtracting(diagrams.lazy.filter(\.isLocked).map(\.id))
         let moved = diagrams.map { value in
+            guard !value.isLocked else { return value }
             var result = value
             guard selectedIDs.contains(value.id) else {
                 if let attachment = value.startAttachment, let kind = attachment.targetKind,
@@ -542,6 +612,7 @@ public enum PageDiagramGeometry {
     public static func removing(ids: Set<UUID>, from diagrams: [PageDiagram],
                                 objectIDs: [PageObjectAnchorKind: Set<UUID>] = [:],
                                 frames: [PageObjectAnchorKind: [UUID: CGRect]] = [:]) -> [PageDiagram] {
+        let ids = ids.subtracting(diagrams.lazy.filter(\.isLocked).map(\.id))
         var changed = Set<UUID>()
         let remaining = diagrams.filter { !ids.contains($0.id) }.map { value in
             let detachStart = value.startAttachment?.belongs(to: ids, objects: objectIDs) == true
@@ -591,7 +662,7 @@ public enum PageDiagramGeometry {
             result.start = geometry.start; result.end = geometry.end
             result.startAttachment = remap(geometry.startAttachment)
             result.endAttachment = remap(geometry.endAttachment)
-            return translated(result, dx: dx, dy: dy)
+            return offset(result, dx: dx, dy: dy)
         }
     }
 }

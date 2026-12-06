@@ -425,12 +425,13 @@ enum EditorDiagnostics {
                   "page centers in both dimensions whenever the whole sheet fits")
         pageScroll.magnification = 1
         pageScroll.contentView.scroll(to: .zero)
-        let pageLayers = page.subviews.filter { $0 !== page.quickAdd?.button }
+        let pageLayers = page.subviews.filter { $0 !== page.quickAdd?.button && $0 !== page.quickAdd?.lockButton }
         try check(!page.textView.drawsBackground && !page.inkView.drawsPaper
                   && pageLayers.firstIndex(of: page.textView)! < pageLayers.firstIndex(of: page.inkView)!
                   && pageLayers.last === page.selectionView && !page.selectionView.isOpaque,
                   "transparent ink overlays typed text on the same paper")
-        try check(page.quickAdd?.button.isHidden == true && page.quickAdd?.buttonHit(at: .zero) == nil,
+        try check(page.quickAdd?.button.isHidden == true && page.quickAdd?.lockButton.isHidden == true
+                  && page.quickAdd?.buttonHit(at: .zero) == nil,
                   "the hover shortcut leaves the page layers and input unobstructed on blank paper")
         let textPoint = page.convert(NSPoint(x: 80, y: 80), to: page.superview)
         try check(page.hitTest(textPoint) === page.textView, "text tool routes mouse input to native rich text")

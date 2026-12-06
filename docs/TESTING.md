@@ -1,5 +1,54 @@
 # Validation
 
+## iNotes 1.6.0 — object locks local QA
+
+On 6 December 2026 the Mac candidate added hover lock and unlock controls
+for individual shapes, tables and connectors. The isolated **Object Locks QA**
+app uses version 1.6.0, QA build 1 and bundle ID `io.inotes.qa.v160.objectlocks1`.
+Opening the app from Finder uses a separate temporary workbook with a rectangle,
+a table and an attached arrow. The updater is disconnected. The ARM64 release
+executable's SHA-256 is
+`c3de0edea8a19c66e81864db9a22ced25d8f9b89744b4dff65a2c387a9e37a3f`.
+Strict code-signature verification passed. The app was built from the working
+tree on macOS 27.2.1 with Swift 6.4.2. The QA bundle uses the installed
+build 2034 icon assets and Sparkle framework.
+
+The standalone core suite passed **159 tests**. New tests cover format 8
+promotion, legacy pages, archive round-trips, duplication, import, templates,
+frozen elbow routes at page boundaries, and moving or deleting attachment
+targets. The first sandboxed test attempt hit temporary-folder permission
+errors and a fixture used a page from a different decoded library. The final
+run used the corrected fixture and native access to temporary folders.
+
+The native AppKit fixtures exercise the two hover hit targets across tools,
+click and lasso selection, Select All and Delete with an unlocked neighbor,
+table-cell editing, resizing, Quick Add, Undo/Redo, and a rejected unlock.
+The counter in the hover fixture checks that hovering alone makes zero page
+commits. The iPad project's 26 app sources and 15 core sources passed Debug
+and Release type-checks against the Mac Catalyst SDK with UIKit and PencilKit.
+QA 1 passed 1,405 native editor checks, including 450 diagram checks,
+2,399 workspace checks and 33 PDF/ZIP checks on macOS 27.2.1.
+An iPad simulator build requires full Xcode.
+
+The user then requested the same lock for images. **Object Locks QA 2**
+uses a new bundle identity, `io.inotes.qa.v160.objectlocks2`, version 1.6.0,
+QA build 2 and its own temporary workbook with a landscape image, rectangle,
+table and attached arrow. The ARM64 executable passed strict bundle-signature
+verification. Its SHA-256 is
+`cc4de0262ee7f7ac39f7718f1366672385ddb921a80815d4fc69401c2f88433c`.
+The 160 core tests passed. Image coverage includes
+preserving the exact PNG, tint, frame and lock during archive round-trips,
+template reuse and duplication. The QA 2 app passed 1,416 native editor checks
+(including 461 diagram checks), 2,399 workspace checks, scheduled saves,
+templates, backup integration and 33 PDF/ZIP checks. Native target-action
+tests locked and unlocked a tinted image next to a shape with the same ID,
+tested selection and deletion, rejected resizing and tint changes, and
+connected a new shape via **+** while the image stayed locked. The final
+shared sources again passed Debug and Release Catalyst type-checks.
+On 6 December 2026 the user tested Object Locks QA 2, confirmed the image and
+diagram locks worked and approved the source push and publication as v1.6.0
+build 2035.
+
 ## iNotes 1.6.0 / build 2034 — unsaved page indicators
 
 On 6 December 2026 the user requested a same-version rebuild showing which

@@ -1,7 +1,7 @@
 import Foundation
 
 public struct NoteLibrary: Codable, Equatable, Sendable {
-    public static let currentFormatVersion = 7
+    public static let currentFormatVersion = 8
     public var formatVersion: Int
     public private(set) var nodes: [NoteNode]
     public private(set) var savedPageTemplates: [SavedPageTemplate] = []
@@ -341,6 +341,13 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    private func validatePageFormat(_ page: NoteNode) throws {
+        let required = page.minimumPageFormat
+        guard required <= formatVersion else {
+            throw LibraryError.invalidData("This page contains objects that require archive format \(required).")
+        }
+    }
+
     public func validate() throws {
         guard (1...Self.currentFormatVersion).contains(formatVersion) else { throw LibraryError.unsupportedVersion(formatVersion) }
         guard itemCount <= Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
@@ -355,6 +362,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
             }
             var page = NoteNode(id: template.id, kind: .sheet, title: "", sheetNumber: 1)
             template.apply(to: &page)
+            try validatePageFormat(page)
             try Self.validatePayload(page)
         }
         guard Set(nodes.map(\.id)).count == nodes.count else { throw LibraryError.duplicateID }
@@ -367,10 +375,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
                     throw LibraryError.invalidData("A workbook's default must reference a saved page template.")
                 }
             }
-            let required = node.minimumPageFormat
-            guard required <= formatVersion else {
-                throw LibraryError.invalidData("This page contains objects that require archive format \(required).")
-            }
+            try validatePageFormat(node)
             try Self.validatePayload(node)
             if node.kind == .workbook {
                 guard node.parentID == nil else { throw LibraryError.invalidParent }
