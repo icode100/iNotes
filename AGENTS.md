@@ -228,13 +228,14 @@ compilation. Signed run 32 published the build-specific DMG and signed feed.
 The original `v1.6.0` tag and build 2033 installer are preserved.
 [Build 2034 verification](docs/TESTING.md#inotes-160--build-2034--unsaved-page-indicators)
 
-The **v1.6.0 / build 2035 candidate** adds individual Mac diagram and image
-locks. Object Locks QA 2 includes an image in its separate example workbook.
-At local QA, the public feed still reported build 2034 and the most recent
-signed release run was 32. Recheck both before dispatch.
-On 6 December 2026 the user tested Object Locks QA 2, confirmed that locks
-worked on images and diagrams and approved the source push and build 2035 release.
-See the [object lock QA record](docs/TESTING.md#inotes-160--object-locks-local-qa).
+**v1.6.0 / build 2035** was published on **6 December 2026** from rebuild
+source `61e5009726f63c6f98308bd2258edd9beab47c46`. The user tested image and diagram
+locks in the isolated Object Locks QA 2 app and approved the source push and
+same-version release. Native run 80 passed on that commit, including iPad
+simulator compilation. Signed release run 33 published the build-specific
+installer, checksum and Sparkle feed. Independent downloads verified the
+signed update and both earlier installers.
+[Build 2035 verification](docs/TESTING.md#inotes-160--build-2035--object-locks)
 
 ## Priorities
 
@@ -859,6 +860,8 @@ Run 31 published v1.6.0/build 2033 from `9f8073cf` after the user approved
 QA 3 and Native run 76 passed on the tagged source.
 Run 32 published the unsaved indicators rebuild 2034 on the same v1.6.0
 release after Native run 78 passed on `a4f0cc12`.
+Run 33 published the object locks rebuild 2035 after the user approved QA 2
+and Native run 80 passed on `61e50097`.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -866,7 +869,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (33) should produce build 2035. Recheck the feed and counter
+signed-release run (34) should produce build 2036. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

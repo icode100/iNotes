@@ -1,5 +1,54 @@
 # Validation
 
+## iNotes 1.6.0 / build 2035 — object locks
+
+On 6 December 2026 the user confirmed image and diagram locks worked in
+Object Locks QA 2 and authorized the source push and same-version release.
+The approved sources and tests matched the local QA snapshot. The source
+commit was pushed to `main`. [Rebuild source](https://github.com/icode100/iNotes/commit/61e5009726f63c6f98308bd2258edd9beab47c46) ·
+[Local QA record](#inotes-160--object-locks-local-qa)
+
+[Native run 80](https://github.com/icode100/iNotes/actions/runs/47658776890)
+passed on the rebuild commit on ARM64 macOS 26.7.2 with Swift 6.3.3 and
+Xcode 26.6. It passed 160 core tests, 1,414 native editor checks (including
+461 diagram checks), 2,399 workspace checks and 33 PDF/ZIP checks. It
+verified the mounted development DMG and compiled the iPad simulator app
+with SDK 26.5.
+
+The independently downloaded 36,232,508-byte development ZIP matched
+GitHub’s SHA-256 `c9cb9a6d2f3c24e63ee20bcf362e07fe06f9a3985637393f72beca0f3442fb96`.
+The enclosed 37,293,117-byte DMG matched its checksum
+`f362af8bd3212597b28bcd79cdefeb7ddedfc7f3d14013852d8bb4b31d027d0e`.
+On macOS 27.2.1 its read-only mount passed strict signature checks and reported
+the production identity, version 1.6.0 and build 2035. The app passed all
+461 diagram checks, persistence, templates, backups and 33 PDF/ZIP checks.
+
+[Signed release run 33](https://github.com/icode100/iNotes/actions/runs/47660365051)
+repeated the 160 core tests, 1,414 editor checks, 2,399 workspace checks and
+33 PDF/ZIP checks. It verified the mounted ARM64 app, passed all five Ed25519
+checks, and published the build-specific DMG, checksum and signed Sparkle feed
+on the existing v1.6.0 release. Both public feed URLs returned the expected
+signed bytes before the workflow's publication step ended at 20:06 IST.
+
+| Build 2035 public asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Apple silicon DMG | 37,293,378 | `3fb9ac1ae4cd01bde3e73b4246f456d5955d34ae5887f33063f9799887559b54` |
+| DMG checksum file | 99 | `40f664f5d23f24738d255ed9eea4c130f84b6651ed05e768db4ce01281c0cd6d` |
+| Signed Sparkle feed | 1,278 | `85062e6ef0a1e6ad6fc015c6460024a9ac778d55dbe81fb95e1fcfda5610e267` |
+
+Independent downloads matched the published asset sizes and SHA-256
+digests. The versioned and latest feed URLs returned identical build 2035
+bytes. All five independent Ed25519 checks passed against the committed
+public key. The original v1.6.0 tag still identifies build 2033 at
+`9f8073cf`. Both earlier installers and their checksum files retained their
+GitHub asset IDs, URLs, sizes and SHA-256 digests.
+
+On macOS 27.2.1 the read-only public DMG passed strict signing and resource
+checks. The mounted app reported version 1.6.0/build 2035 with the production
+bundle identity, feed and update key. It passed 461 diagram checks, including
+image and diagram locks, plus persistence, templates, backups and all 33
+PDF/ZIP checks on temporary notes.
+
 ## iNotes 1.6.0 — object locks local QA
 
 On 6 December 2026 the Mac candidate added hover lock and unlock controls

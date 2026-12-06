@@ -1,11 +1,14 @@
 # iNotes
 
-**iNotes 1.6.0, build 2034** shows which pages have unsaved changes when Auto Save
-is off. A dot marks each edited page and its containing topics, chapter and
-workbook. It clears when those edits finish saving.
+**iNotes 1.6.0, build 2035** adds individual locks for images, shapes, tables
+and arrows on Mac. Hover over an object and click the padlock beside **+** to
+keep it in place. Hover again to unlock it or add a connected object.
 
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2034-arm64.dmg) ·
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·
 [1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
+
+Build 2034 added unsaved dots when Auto Save is off. Each edited page and
+its containing folders show a dot until the edits finish saving.
 
 Build 2033 introduced reusable page templates. Choose
 **Paper and appearance → Page template → Save page as template…** to save the current page.
@@ -104,7 +107,7 @@ A small, native, open-source notebook for Apple silicon Macs, with a shared iPad
 
 - **Float the toolbar.** Open **Appearance → Full-screen toolbar** and choose **Floating · always visible** or **Floating · show on hover**. Enter **Full Page** (⇧⌘F on Mac) or use the Mac window’s full-screen button. Drag the bubble to park it, then click it to open a circle of tools. In hover mode, move over the small **⋯** handle to reveal the bubble. Tap the handle on iPad. Click the center again to close the tools. The **More page tools** menu includes attachments and workspace controls.
 - **Connect objects on Mac.** Hover over a shape, table, image, positioned text box, equation, or arrow and click the small **+**. Choose a shape or table to place it nearby with an attached arrow. Drag it below its parent and the arrow switches from the side edges to the parent’s bottom and the child’s top. On an existing arrow, **+** continues from its destination or connects its free end to the new object. Undo reverses the insertion in one step.
-- **Lock an object on Mac (local QA).** Hover over an image, shape, table, or arrow and click the padlock beside **+**. You can then select and edit the objects around it while it stays in place. Hover again to unlock it or use **+** to add a connected object. A locked image keeps its size and tint. A locked arrow keeps its path until you unlock it. Lock and unlock both support Undo.
+- **Lock an object on Mac.** Hover over an image, shape, table, or arrow and click the padlock beside **+**. You can then select and edit the objects around it while it stays in place. Hover again to unlock it or use **+** to add a connected object. A locked image keeps its size and tint. A locked arrow keeps its path until you unlock it. Lock and unlock both support Undo.
 - **Edit an arrow on Mac.** Select one connector and click **Arrow**. Choose a straight or elbow route, arrowheads at the end or both ends, or no heads. Change the head style (open or filled), line pattern, width, and color, then click **Apply**. Drag either endpoint to the edge of a shape, table, image, positioned text box, or equation to reconnect it. Dragging an endpoint pins it to the chosen edge. For an arrow created in an earlier build, choose **Attachment sides → Automatic → Apply** to have its ends follow the layout.
 - **Resize table cells on Mac.** Use **Select**, click a table, and drag an internal divider to give one row or column more room. The neighboring row or column shares the same space, and the outside edges stay put. Double-click a cell to edit its text.
 - **Choose floating buttons.** Open **More page tools → Customize floating toolbar…** or **Appearance → Full-screen toolbar → Customize floating toolbar…**. Check the buttons you use, including **Shape fill and arrow style** on Mac and **Text size**. Click **Restore defaults** to return to the original layout.
@@ -222,8 +225,13 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-Local packaging targets **1.6.0, build 2035** for the object-locks candidate.
-The public installer is **1.6.0, build 2034**.
+The public installer and local packaging defaults use **1.6.0, build 2035**.
+[Rebuild source](https://github.com/icode100/iNotes/commit/61e5009726f63c6f98308bd2258edd9beab47c46) ·
+[Native run 80](https://github.com/icode100/iNotes/actions/runs/47658776890) ·
+[Signed release run 33](https://github.com/icode100/iNotes/actions/runs/47660365051)
+
+The previous same-version update added unsaved indicators.
+[Build 2034 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2034-arm64.dmg) ·
 [Rebuild source](https://github.com/icode100/iNotes/commit/a4f0cc121688140ff82e6f4fcd27ff139391741e) ·
 [Native run 78](https://github.com/icode100/iNotes/actions/runs/47636827031) ·
 [Signed release run 32](https://github.com/icode100/iNotes/actions/runs/47639228053)
@@ -308,11 +316,11 @@ it also reuses unchanged blocks in the new primary file. It verifies the
 completed archive before making it current. If the managed backup folder exceeds
 2,048 entries, choose another folder or export a backup while organizing it.
 
-The Object Locks QA build reads library formats 1 through 8. Saving a library after
-its first lock requires a format 8 reader to reopen it, even after unlocking.
-The public 1.6.0 builds 2033 and 2034 read library formats 1 through 7. Saving the first custom template
-promotes the library to format 7. Opening it then requires iNotes 1.6 or later,
-including after the last template is removed.
+iNotes 1.6.0 build 2035 reads library formats 1 through 8. The first image or
+diagram lock promotes the library to format 8. Reopening the saved library
+requires build 2035 or later, even after you unlock all objects. Builds 2033
+and 2034 read formats 1 through 7. A saved template requires at least format
+7, including after its removal.
 
 iNotes 1.5.1 reads library formats 1 through 6. New libraries start in format 2, which supports positioned text and equations. Images require format 3 and basic diagrams require format 4. Custom table dimensions, arrowheads and attachment options require format 5. Coloring equations, tinting images, styling diagram labels, or storing deliberately near-white text uses format 6. Opening these libraries requires iNotes 1.5.1 or later, even after you remove those styles. The iPad app opens pages containing images or diagrams read-only.
 

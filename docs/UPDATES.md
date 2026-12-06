@@ -44,6 +44,17 @@ does not publish a release.
 
 ## Build and sign a local update
 
+**1.6.0 / build 2035** was published on 6 December 2026. It adds individual
+locks for images, shapes, tables and arrows on Mac. Native run 80 passed
+on the rebuild source. Signed release run 33 published the DMG, checksum
+and signed feed. The original tag and both earlier installers keep their
+existing addresses.
+[Build 2035 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·
+[Rebuild source](https://github.com/icode100/iNotes/commit/61e5009726f63c6f98308bd2258edd9beab47c46) ·
+[Native run 80](https://github.com/icode100/iNotes/actions/runs/47658776890) ·
+[Signed release run 33](https://github.com/icode100/iNotes/actions/runs/47660365051) ·
+[Validation](TESTING.md#inotes-160--build-2035--object-locks)
+
 **1.6.0 / build 2034** was published on 6 December 2026. With Auto Save off,
 a dot marks an unsaved page and its containing folders. Native run 78 passed
 the Mac checks and compiled the iPad simulator app. Signed release run 32
@@ -253,7 +264,7 @@ Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and
 viewport-height assertion and reserved v1.4.1/build 2023.
 Run 22 published 2024 and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033, and run 32 published build 2034 on the same release.
+v1.6.0 build 2033. Runs 32 and 33 published builds 2034 and 2035 on the same release.
 Recheck the public feed and workflow counter before tagging. Failed builds
 2014, 2018, 2019 and 2023 remain reserved alongside
 original installers and QA slots.
@@ -291,7 +302,7 @@ Keep unpublished `v1.4.1` at `164868ff` with build 2023 reserved. Published
 Its rebuilds use `9e0337d6` for build 2029, `2ec83dd2` for build 2030,
 `c02410a5` for build 2031 and `50e0d907` for build 2032. The `v1.6.0` tag
 identifies `9f8073cf` and build 2033. Build 2034 came from rebuild source
-`a4f0cc12`. Preserve each release
+`a4f0cc12` and build 2035 from `61e50097`. Preserve each release
 tag and installer, and use a higher build number for a new binary.
 `.github/workflows/release.yml` runs unit/integration tests, builds the
 ARM64 DMG, verifies the mounted bundle, signs and independently verifies the
