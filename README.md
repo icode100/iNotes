@@ -1,6 +1,13 @@
 # iNotes
 
-**iNotes 1.6.0, build 2033** adds reusable page templates. Choose
+**iNotes 1.6.0, build 2034** shows which pages have unsaved changes when Auto Save
+is off. A dot marks each edited page and its containing topics, chapter and
+workbook. It clears when those edits finish saving.
+
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2034-arm64.dmg) ·
+[1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
+
+Build 2033 introduced reusable page templates. Choose
 **Paper and appearance → Page template → Save page as template…** to save the current page.
 The template includes its text, handwriting, images, diagrams, tables, equations,
 attachments and paper guides. Choose its name under **Create a new page** to get
@@ -12,8 +19,6 @@ Auto Save is on by default. It waits for a pause in editing and spaces saves
 further apart for larger libraries. Turn it off in **Notebook defaults** or the
 Mac **File** menu to save manually. Use the toolbar's **Save** button or **⌘S**
 to start a background save immediately.
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-arm64.dmg) ·
-[1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
 
 **iNotes 1.5.1, build 2032** keeps five recent copies during a burst of
 same-day backups. Daily and weekly recovery points use the device's backup
@@ -216,7 +221,12 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use **1.6.0, build 2033**.
+The public installer and local packaging defaults use **1.6.0, build 2034**.
+[Rebuild source](https://github.com/icode100/iNotes/commit/a4f0cc121688140ff82e6f4fcd27ff139391741e) ·
+[Native run 78](https://github.com/icode100/iNotes/actions/runs/47636827031) ·
+[Signed release run 32](https://github.com/icode100/iNotes/actions/runs/47639228053)
+
+The original 1.6.0 release is available as [build 2033](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-arm64.dmg).
 [Release source](https://github.com/icode100/iNotes/commit/9f8073cf336b38df9f56453566450cb0bd37b926) ·
 [Native checks](https://github.com/icode100/iNotes/actions/runs/47621422475) ·
 [Signed release build](https://github.com/icode100/iNotes/actions/runs/47624359106)

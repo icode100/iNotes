@@ -219,6 +219,15 @@ Sparkle feed. Independent downloads passed checksum, signature, mounted
 template, backup and PDF/ZIP checks. See the [release verification record](docs/TESTING.md#inotes-160--build-2033--6-december-2026)
 and the [QA 3 measurements](docs/TESTING.md#local-qa-build-3--auto-save-manual-only-mode-and-ssd-writes).
 
+**v1.6.0 / build 2034** was published on **6 December 2026**. With Auto Save
+off, an unsaved dot marks edited pages and their containing topics, chapters
+and workbooks. The user tested the isolated Unsaved Indicators QA app and
+approved this same-version rebuild. Native run 78 passed on rebuild source
+`a4f0cc121688140ff82e6f4fcd27ff139391741e`, including iPad simulator
+compilation. Signed run 32 published the build-specific DMG and signed feed.
+The original `v1.6.0` tag and build 2033 installer are preserved.
+[Build 2034 verification](docs/TESTING.md#inotes-160--build-2034--unsaved-page-indicators)
+
 ## Priorities
 
 - Version 1.6 adds a library-wide saved page template catalog and an optional
@@ -828,6 +837,8 @@ Run 30 published the v1.5.1 backup-rotation rebuild 2032 from `50e0d907` after
 exact-source Native checks and local verification of the downloaded CI installer.
 Run 31 published v1.6.0/build 2033 from `9f8073cf` after the user approved
 QA 3 and Native run 76 passed on the tagged source.
+Run 32 published the unsaved indicators rebuild 2034 on the same v1.6.0
+release after Native run 78 passed on `a4f0cc12`.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -835,7 +846,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (32) should produce build 2034. Recheck the feed and counter
+signed-release run (33) should produce build 2035. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

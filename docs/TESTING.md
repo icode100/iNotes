@@ -16,6 +16,83 @@ out in a provider bookmark check. The same binary passed with native folder
 access. The 26 iPad app sources passed Debug and Release type checks via
 Mac Catalyst.
 
+The isolated ARM64 app was version 1.6.0, QA build 1, bundle ID
+`io.inotes.qa.v160.unsaved1`, with its own notes and a disconnected updater.
+Its executable SHA-256 was
+`cf1fd94a979d0d37f0d4935e22e75138191404531b7a83adce7d2082bb635382`.
+All 89 frozen source, test, project and manifest files matched rebuild commit
+`a4f0cc121688140ff82e6f4fcd27ff139391741e`.
+
+The mounted page strip, current-page badge, Browse pages row, chapter and
+workbook displayed a dot for the manual edit, kept the number button's hit
+target, and cleared when the save completed. The first full run passed
+these checks, then exceeded the five-second native Full Page transition
+limit in the pen fixture. A full repeat of the same executable passed in
+181.6 seconds with 1,384 editor, 2,399 workspace and 33 PDF/ZIP checks.
+
+Eight manual-mode edits over 15 seconds produced zero primary or recovery
+replacements and zero process-accounted write bytes. A mounted manual-mode
+replay added 20 characters and 20 pen lifts to a 500-stroke page. It retained
+the 520 strokes and accepted text and cleared the indicators on Save. Across
+two runs of each version, pen-lift p95 was 0.222–0.227 ms on the 2033 source
+and 0.227–0.232 ms on the candidate. This was synthetic AppKit input.
+In a separate Auto Save overlap replay, the first attempts on both versions
+reopened the earlier 500-stroke checkpoint before the third save. During
+those attempts, wall time advanced hundreds of seconds in about seven seconds
+of uptime. An instrumented repeat observed all 520 strokes in the editor and
+store when its wall-clock timeout expired after two saves. Two runs on each
+unchanged binary observed all three automatic replacements and reopened all
+520 strokes and their expected endpoints. The manual-mode results above come
+from the separate runs with the indicators visible.
+
+The user tested the isolated Unsaved Indicators QA app, confirmed it worked
+and reiterated permission to publish the same-version rebuild.
+[Native run 78](https://github.com/icode100/iNotes/actions/runs/47636827031)
+passed on the exact rebuild commit with macOS 26.7.2, Swift 6.3.3 and
+Xcode 26.6. It passed 156 core tests, 1,382 Mac editor checks, 2,399
+workspace checks, 33 PDF/ZIP checks, mounted DMG verification and iPad
+simulator compilation with SDK 26.5.
+
+The independently downloaded development ZIP matched GitHub's SHA-256
+`f3efc9cf5e57602fcd4bd50c7799646087ecfffdfacf901dae204bf510591a30`.
+The enclosed 37,267,970-byte DMG matched its checksum
+`16845a6a438d4cb4ee1bce6a6f83c13097379e49689ebae796a0865d638e2df2`.
+Its read-only build 2034 mount passed strict signing, templates, persistence,
+backup rotation and all 33 PDF/ZIP checks on macOS 27.2.1.
+
+[Signed run 32](https://github.com/icode100/iNotes/actions/runs/47639228053)
+verified the existing v1.6.0 release, built the reviewed commit, checked the
+installer and signed feed, and published build 2034 on the existing release.
+It passed all 156 core tests, 1,382 editor checks, 2,399 workspace checks,
+33 PDF/ZIP checks and five Ed25519 checks. Its post-publication byte
+comparisons passed for both public feed URLs.
+
+| Build 2034 public asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Apple silicon DMG | 37,267,972 | `98b48deb447ffe69c913c190c586f4e373c426ab3188f052722bdca1762d4624` |
+| DMG checksum file | 99 | `2f2205e07594a9f6ded20865f6c36a479789a18736f1c4ff79a1fed1b5e1938b` |
+| Signed Sparkle feed | 1,278 | `08acbf3fda4cf1b7d4f13f52b72b808635cbdaecc91de9d15f342c1367abb755` |
+
+Independent downloads matched these sizes and SHA-256 digests. The two
+public feed URLs returned identical build 2034 bytes. The original build
+2033 installer and checksum retained their GitHub asset IDs and file bytes,
+and the original annotated `v1.6.0` tag still points to `9f8073cf`.
+All five independent Ed25519 acceptance and rejection checks passed. On
+macOS 27.2.1 the read-only public mount passed disk integrity, strict
+app and nested code signatures, ARM64 and resource checks. It contained
+version 1.6.0/build 2034 and the expected production feed and key.
+Persistence, template, backup and all 33 PDF/ZIP checks passed using
+temporary libraries.
+
+The first additional full diagnostic on the public mount passed all 1,382
+editor checks and the new store-level page and ancestor indicator tests.
+It then timed out waiting for the default docked toolbar in a fresh Full
+Page window, before reaching the mounted visual indicators fixture.
+An isolated workspace repeat on the unchanged read-only public app passed
+the docked-toolbar assertion and all 2,399 workspace checks. It verified the
+dots on the numbered and current page controls, Browse pages row, chapter
+and workbook, the unchanged page-button hit target and clearing after Save.
+
 ## iNotes 1.6.0 / build 2033 — 6 December 2026
 
 The user tested page templates, manual Save and Auto Save in the isolated

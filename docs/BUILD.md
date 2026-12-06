@@ -48,7 +48,16 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public release and local packaging defaults are **v1.6.0 / build 2033**.
+The public release and local packaging defaults are **v1.6.0 / build 2034**.
+Native run 78 passed the Mac checks and compiled the iPad simulator app.
+Signed release run 32 published the build-specific installer, checksum and
+signed feed on 6 December 2026.
+[Build 2034 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2034-arm64.dmg) ·
+[Rebuild source](https://github.com/icode100/iNotes/commit/a4f0cc121688140ff82e6f4fcd27ff139391741e) ·
+[Native run 78](https://github.com/icode100/iNotes/actions/runs/47636827031) ·
+[Signed release run 32](https://github.com/icode100/iNotes/actions/runs/47639228053)
+
+The original v1.6.0 tag identifies build 2033.
 Native run 76 passed the Mac checks and compiled the iPad simulator app.
 Signed release run 31 verified the mounted ARM64 app and published the installer,
 checksum and signed update feed on 6 December 2026.
@@ -226,7 +235,7 @@ before publishing; runs 13/14/15 published 2015/2016/2017. Runs 16 and 17 built
 published 2021. Run 20 published 2022. Run 21 reserved 2023 before publication. Run 22
 published 2024, and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033. Recheck the public feed and workflow counter before tagging. A rerun does not
+v1.6.0 build 2033, and run 32 published its build 2034 rebuild. Recheck the public feed and workflow counter before tagging. A rerun does not
 increase its build number. The local v1.1.0 QA apps use separate
 identities, QA builds 1 and 2, temporary libraries and
 disconnected updaters. User QA passed the initial candidate; the final Pen-only
