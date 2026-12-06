@@ -8,6 +8,29 @@ import AppKit
 // Disambiguate the classic property wrapper from newer SDK State macros.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+struct UnsavedDot: View {
+    let nodeID: UUID
+    let location: String
+    #if os(macOS)
+    @Environment(\.workspaceDiagnosticControls) private var diagnostics
+    #endif
+
+    var body: some View {
+        Circle().fill(.orange)
+            .overlay { Circle().strokeBorder(.primary.opacity(0.5), lineWidth: 0.75) }
+            .frame(width: 7, height: 7)
+            #if os(macOS)
+            .background {
+                if let diagnostics {
+                    WorkspaceDiagnosticControlProbe(controls: diagnostics, identifier: "unsaved-\(location)-\(nodeID)")
+                }
+            }
+            #endif
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct LibrarySaveButton: View {
     enum Placement: String { case workspace, docked, floating }
     @ObservedObject var store: NotesStore
@@ -525,6 +548,7 @@ struct ContentView: View {
                 if !store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.filter != .all {
                     Section {
                         ForEach(store.visibleSheets) { sheet in
+                            let unsaved = store.showsUnsavedIndicator(for: sheet.id)
                             Button {
                                 store.sheetID = sheet.id
                                 showPageBrowser = false
@@ -536,8 +560,15 @@ struct ContentView: View {
                                         if store.sheetID == sheet.id { Image(systemName: "checkmark").font(.caption.weight(.semibold)) }
                                     }
                                     Text(store.breadcrumb(sheet.parentID)).font(.caption2).foregroundStyle(sidebarSecondary).lineLimit(2)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).contextMenu { pageActions(sheet) }
+                                }
+                                .padding(.trailing, 11)
+                                .overlay(alignment: .trailing) {
+                                    if unsaved { UnsavedDot(nodeID: sheet.id, location: "result") }
+                                }
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityValue(unsaved ? "Unsaved changes" : "")
+                                .contextMenu { pageActions(sheet) }
                         }
                         if store.visibleSheets.isEmpty {
                             Text(store.filter == .trash ? "Trash is empty" : "No matching pages")
@@ -557,8 +588,16 @@ struct ContentView: View {
                 if store.filter == .trash {
                     Section {
                         ForEach(store.library.nodes.filter { $0.isTrashed && $0.kind != .sheet && (parentIsVisible($0)) }) { node in
+                            let unsaved = store.showsUnsavedIndicator(for: node.id)
                             HStack {
-                                Label(node.title, systemImage: node.kind.symbol)
+                                Label {
+                                    Text(node.title)
+                                } icon: {
+                                    Image(systemName: node.kind.symbol).overlay(alignment: .topTrailing) {
+                                        if unsaved { UnsavedDot(nodeID: node.id, location: "trash-folder").offset(x: 3, y: -2) }
+                                    }
+                                }
+                                .accessibilityValue(unsaved ? "Unsaved changes" : "")
                                 Spacer()
                                 Button("Restore") { store.restore(node.id) }.buttonStyle(.borderless)
                             }
@@ -722,12 +761,20 @@ struct ContentView: View {
             let pageWidth = geometry.size.width - (usesHoverNavigation ? 168 : 128) - zoomWidth - (zoom == nil ? 0 : 4)
             let strip = PageStripLayout(count: sheets.count, selectedIndex: sheets.firstIndex { $0.id == store.sheetID } ?? 0,
                                        availableWidth: pageWidth, largestNumber: sheets.lazy.compactMap(\.sheetNumber).max() ?? 1)
+            let browserShowsUnsaved = strip.visibleRange.isEmpty && store.sheetID.map { store.showsUnsavedIndicator(for: $0) } == true
             HStack(spacing: 4) {
                 Button(action: togglePageBrowser) {
-                    Image(systemName: "square.grid.2x2").frame(width: 36, height: 44)
+                    Image(systemName: "square.grid.2x2")
+                        .overlay(alignment: .topTrailing) {
+                            if browserShowsUnsaved, let id = store.sheetID {
+                                UnsavedDot(nodeID: id, location: "browser-button").offset(x: 3, y: -2)
+                            }
+                        }
+                        .frame(width: 36, height: 44)
                 }.buttonStyle(.plain)
                     .help("Browse and organize pages")
                     .accessibilityLabel("Browse and organize pages")
+                    .accessibilityValue(browserShowsUnsaved ? "Current page has unsaved changes" : "")
                     .accessibilityIdentifier("page-browser-button")
                     #if os(macOS)
                     .background {
@@ -862,6 +909,9 @@ struct ContentView: View {
 
     private func pageDot(_ sheet: NoteNode, layout: PageStripLayout) -> some View {
         let selected = store.sheetID == sheet.id
+        let unsaved = store.showsUnsavedIndicator(for: sheet.id)
+        let selection = selected ? "Current page" : "Not selected"
+        let status = unsaved ? selection + ", unsaved changes" : selection
         let pageNumber = sheet.numberedPageTitle ?? "Page"
         let opensBrowser = selected && layout.usesBrowserShortcut
         let choosePage = {
@@ -882,6 +932,9 @@ struct ContentView: View {
                     Capsule().fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
                         .overlay { if selected { Capsule().strokeBorder(Color.accentColor, lineWidth: 1.5) } }
                 }
+                .overlay(alignment: .topTrailing) {
+                    if unsaved { UnsavedDot(nodeID: sheet.id, location: "strip").offset(x: 2, y: -1) }
+                }
                 .frame(width: layout.pageWidth, height: PageStripLayout.targetSize)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -889,7 +942,7 @@ struct ContentView: View {
             .help(opensBrowser ? "Browse pages" : sheet.displayTitle + " · " + store.breadcrumb(sheet.parentID))
             .accessibilityLabel(label)
             .accessibilityHint(opensBrowser ? "Browse pages" : "")
-            .accessibilityValue(selected ? "Current page" : "Not selected")
+            .accessibilityValue(status)
             .accessibilityAddTraits(selected ? [.isSelected] : [])
             .accessibilityIdentifier("page-carousel-\(sheet.id.uuidString)")
             .contextMenu { pageActions(sheet) }
@@ -898,7 +951,7 @@ struct ContentView: View {
                 if let diagnosticControls {
                     WorkspaceDiagnosticControlProbe(controls: diagnosticControls,
                         identifier: "page-carousel-\(sheet.id.uuidString)", enabled: true,
-                        value: selected ? "Current page" : "Not selected", action: choosePage)
+                        value: status, action: choosePage)
                 }
                 #endif
             }
@@ -1000,9 +1053,11 @@ struct ContentView: View {
             })) {
                 ForEach(store.visibleSheets) { sheet in
                     let pageNumber = sheet.numberedPageTitle ?? "Page"
+                    let unsaved = store.showsUnsavedIndicator(for: sheet.id)
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 6) {
                             Text(sheet.displayTitle).font(.headline).lineLimit(2)
+                                .accessibilityLabel(unsaved ? sheet.displayTitle + ", unsaved changes" : sheet.displayTitle)
                             if sheet.isFavorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange) }
                         }
                         ViewThatFits(in: .horizontal) {
@@ -1026,6 +1081,9 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
+                    .overlay(alignment: .topTrailing) {
+                        if unsaved { UnsavedDot(nodeID: sheet.id, location: "browser-row").padding(.top, 11) }
+                    }
                     .background {
                         if workspaceTheme != "classic", store.sheetID != sheet.id {
                             RoundedRectangle(cornerRadius: 10)
@@ -1092,6 +1150,7 @@ struct FolderTreeRow: View {
     }
 
     var body: some View {
+        let unsaved = store.showsUnsavedIndicator(for: node.id)
         DisclosureGroup(isExpanded: $expanded) {
             ForEach(store.children(node.id)) { child in
                 FolderTreeRow(node: child, choose: choose, request: request)
@@ -1101,6 +1160,9 @@ struct FolderTreeRow: View {
                 Button { choose(node.id) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: node.kind.symbol).frame(width: 18)
+                            .overlay(alignment: .topTrailing) {
+                                if unsaved { UnsavedDot(nodeID: node.id, location: "folder").offset(x: 3, y: -2) }
+                            }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(node.title).lineLimit(1).fontWeight(store.folderID == node.id ? .semibold : .regular)
                             Text(node.kind.displayName).font(.caption2).foregroundStyle(sidebarSecondary)
@@ -1110,6 +1172,7 @@ struct FolderTreeRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).padding(.vertical, 4)
                     .accessibilityLabel("\(node.kind.displayName): \(node.title)")
+                    .accessibilityValue(unsaved ? "Unsaved changes" : "")
                     .contextMenu {
                         Button(node.kind == .workbook ? "New chapter…" : "New topic…") { request(NameRequest(kind: childKind, parent: node.id)) }
                         if node.kind == .workbook {

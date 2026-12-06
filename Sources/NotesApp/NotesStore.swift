@@ -70,6 +70,72 @@ final class NotesStore: ObservableObject {
     private var scheduledSave: ContinuousClock.Instant?
     private var lastBackgroundSave: ContinuousClock.Instant?
     private var editRevision: UInt64 = 0
+    // Only structural transactions rebuild this small-field index. A text or ink edit
+    // marks its page and parents without looking at any other page's contents.
+    private struct NodePosition: Equatable {
+        let parentID: UUID?
+        let order: Int
+        let sheetNumber: Int?
+        let lastSheetNumber: Int
+        let isTrashed: Bool
+        let defaultPageTemplateID: UUID?
+
+        init(_ node: NoteNode) {
+            parentID = node.parentID
+            order = node.order
+            sheetNumber = node.sheetNumber
+            lastSheetNumber = node.lastSheetNumber
+            isTrashed = node.isTrashed
+            defaultPageTemplateID = node.defaultPageTemplateID
+        }
+    }
+    private var nodePositions: [UUID: NodePosition] = [:]
+    private var unsavedNodeRevisions: [UUID: UInt64] = [:]
+    private var tagIndicatorIDs: Set<UUID> = []
+
+    func showsUnsavedIndicator(for id: UUID) -> Bool {
+        !autoSaveEnabled && (unsavedNodeRevisions[id] != nil || tagIndicatorIDs.contains(id))
+    }
+
+    private static func positions(in library: NoteLibrary) -> [UUID: NodePosition] {
+        Dictionary(uniqueKeysWithValues: library.nodes.lazy.map { ($0.id, NodePosition($0)) })
+    }
+
+    private static func includePath(from id: UUID, in positions: [UUID: NodePosition], addingTo result: inout Set<UUID>) {
+        var next: UUID? = id
+        while let current = next, let position = positions[current], result.insert(current).inserted {
+            next = position.parentID
+        }
+    }
+
+    private func recordNodeEdits(_ editedIDs: [UUID]?, in candidate: NoteLibrary) {
+        if let editedIDs {
+            for id in editedIDs {
+                var next: UUID? = id
+                while let current = next, unsavedNodeRevisions[current] != editRevision {
+                    unsavedNodeRevisions[current] = editRevision
+                    next = nodePositions[current]?.parentID
+                }
+            }
+            return
+        }
+
+        let positions = Self.positions(in: candidate)
+        var oldPaths = Set<UUID>()
+        var newPaths = Set<UUID>()
+        for (id, old) in nodePositions where positions[id] != old {
+            Self.includePath(from: id, in: nodePositions, addingTo: &oldPaths)
+            if positions[id] == nil { unsavedNodeRevisions.removeValue(forKey: id) }
+        }
+        for (id, new) in positions where nodePositions[id] != new {
+            Self.includePath(from: id, in: positions, addingTo: &newPaths)
+        }
+        for id in oldPaths where positions[id] != nil { unsavedNodeRevisions[id] = editRevision }
+        for id in newPaths { unsavedNodeRevisions[id] = editRevision }
+        nodePositions = positions
+        if !tagDrafts.isEmpty { refreshTagDraftStatus() }
+    }
+
     private struct SaveRequest {
         let revision: UInt64
         let snapshot: NoteLibrary
@@ -118,11 +184,13 @@ final class NotesStore: ObservableObject {
         do {
             if let saved = try writer.load() {
                 library = saved
+                nodePositions = Self.positions(in: saved)
                 lastSaved = SaveRequest(revision: editRevision, snapshot: saved)
                 serializedBytes = try LibraryArchive.encode(saved).count
                 saveStatus = "Saved on this device"
             } else {
                 try makeWelcome()
+                recordNodeEdits(nil, in: library)
                 serializedBytes = try LibraryArchive.encode(library).count
                 dirty = true
                 if autoSaveEnabled { _ = flush() } else { saveStatus = "Unsaved changes" }
@@ -237,7 +305,7 @@ final class NotesStore: ObservableObject {
 
     @discardableResult
     func savePageTemplate(from pageID: UUID, name: String) -> Bool {
-        mutate { try $0.savePageTemplate(from: pageID, name: name) }
+        mutate({ try $0.savePageTemplate(from: pageID, name: name) }, editedIDs: [])
     }
 
     func setDefaultPageTemplate(_ templateID: UUID?, for workbookID: UUID) {
@@ -280,7 +348,8 @@ final class NotesStore: ObservableObject {
             try updatedLibrary.update(node)
             let size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: library, to: updatedLibrary,
                                                                previousSize: serializedBytes)
-            return mutate({ $0 = updatedLibrary }, knownSize: size)
+            let samePosition = NodePosition(library.nodes[index]) == NodePosition(node)
+            return mutate({ $0 = updatedLibrary }, knownSize: size, editedIDs: samePosition ? [id] : nil)
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
@@ -294,12 +363,19 @@ final class NotesStore: ObservableObject {
     func stageTags(_ raw: String, for pageID: UUID, owner: UUID) {
         guard let page = library.node(id: pageID), !page.isTrashed else { return }
         let tags = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let priorCount = tagDrafts.count
         tagDrafts[pageID] = tags == page.tags ? nil : (owner: owner, tags: tags)
-        refreshTagDraftStatus()
+        if priorCount != tagDrafts.count { refreshTagDraftStatus() }
     }
 
     private func refreshTagDraftStatus() {
         let pending = !tagDrafts.isEmpty
+        var indicators = Set<UUID>()
+        for id in tagDrafts.keys { Self.includePath(from: id, in: nodePositions, addingTo: &indicators) }
+        if indicators != tagIndicatorIDs {
+            if !autoSaveEnabled && hasPendingTagEdits == pending { objectWillChange.send() }
+            tagIndicatorIDs = indicators
+        }
         if hasPendingTagEdits != pending { hasPendingTagEdits = pending }
     }
 
@@ -319,7 +395,7 @@ final class NotesStore: ObservableObject {
         guard !ids.isEmpty else { return true }
         var candidate = library
         var size = serializedBytes
-        var changed = false
+        var changed: [UUID] = []
         do {
             for id in ids {
                 guard let tags = tagDrafts[id]?.tags,
@@ -330,9 +406,9 @@ final class NotesStore: ObservableObject {
                 let previous = candidate
                 try candidate.update(page)
                 size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: previous, to: candidate, previousSize: size)
-                changed = true
+                changed.append(id)
             }
-            if changed && !mutate({ $0 = candidate }, knownSize: size) { return false }
+            if !changed.isEmpty && !mutate({ $0 = candidate }, knownSize: size, editedIDs: changed) { return false }
             for id in ids { tagDrafts.removeValue(forKey: id) }
             refreshTagDraftStatus()
             return true
@@ -406,14 +482,16 @@ final class NotesStore: ObservableObject {
         return mutate { try $0.move(id: moving.id, to: parent, at: targetPosition + (insertAfter ? 1 : 0)) }
     }
 
-    @discardableResult private func mutate(_ work: (inout NoteLibrary) throws -> Void, knownSize: Int? = nil) -> Bool {
+    @discardableResult private func mutate(_ work: (inout NoteLibrary) throws -> Void, knownSize: Int? = nil,
+                                           editedIDs: [UUID]? = nil) -> Bool {
         guard canSave else { errorMessage = "The library is in recovery mode. Restart after repairing the original library."; return false }
         do {
             var candidate = library
             try work(&candidate)
             serializedBytes = try knownSize ?? LibraryArchive.encode(candidate).count
-            library = candidate
             editRevision &+= 1
+            recordNodeEdits(editedIDs, in: candidate)
+            library = candidate
             dirty = true
             lastEditTime = .now
             saveStatus = autoSaveEnabled ? "Saving…" : "Unsaved changes"
@@ -510,9 +588,15 @@ final class NotesStore: ObservableObject {
         if case .failure = result, let inFlight, case .success = writer.completedResult(for: inFlight.id) {
             // The queued snapshot did reach disk. Keep it eligible for backup
             // without treating the subsequent failed flush as a clean save.
+            if inFlight.revision < request.revision { clearSavedIndicators(through: inFlight.revision) }
             recordDurable(inFlight)
         }
         return finishSave(result, request: request)
+    }
+
+    private func clearSavedIndicators(through revision: UInt64) {
+        if revision == editRevision { unsavedNodeRevisions.removeAll() }
+        else { unsavedNodeRevisions = unsavedNodeRevisions.filter { $0.value > revision } }
     }
 
     private func recordDurable(_ request: SaveRequest) {
@@ -526,6 +610,7 @@ final class NotesStore: ObservableObject {
     private func finishSave(_ result: Result<Void, Error>, request: SaveRequest) -> Bool {
         do {
             try result.get()
+            clearSavedIndicators(through: request.revision)
             dirty = editRevision != request.revision
             saveStatus = dirty ? (autoSaveEnabled ? "Saving…" : "Unsaved changes") : "Saved on this device"
             recordDurable(request)
@@ -545,6 +630,8 @@ final class NotesStore: ObservableObject {
     func recoverPreviousVersion() {
         do {
             library = try writer.restore()
+            nodePositions = Self.positions(in: library)
+            unsavedNodeRevisions.removeAll()
             tagDrafts.removeAll()
             refreshTagDraftStatus()
             cancelPendingAutosave()
@@ -989,7 +1076,9 @@ extension NotesStore {
         var changed = try reader.load()!
         try changed.rename(id: id, title: "External after manual save")
         try reader.save(changed)
+        retryStore.setAutoSaveEnabled(false)
         try check(!retryStore.flush() && retryStore.dirty, "A later external edit blocks explicit flush")
+        try check(retryStore.showsUnsavedIndicator(for: id), "A failed current flush keeps its page marked despite an older callback for the same revision")
         try check(retryStore.lastSaved?.snapshot.node(id: id)?.title == "Manual revision"
                   && retryStore.backupNeedsWrite.contains(.googleDrive),
                   "A failed flush retains its preceding successful snapshot for folder backup")
@@ -1103,6 +1192,81 @@ extension NotesStore {
                   "Transient inactivity preserves the size-aware schedule")
         try check(store.prepareForQuit() && !store.dirty, "Quitting with Auto Save on flushes a large pending edit")
         try verifyProviderSnapshotOrdering(in: root)
+        try verifyUnsavedIndicators(in: root)
+    }
+
+    private static func verifyUnsavedIndicators(in root: URL) throws {
+        let suite = "io.inotes.unsaved-indicators.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(false, forKey: "autoSaveEnabled")
+        let directory = root.appendingPathComponent("indicators")
+        let store = NotesStore(directory: directory, preferences: preferences)
+        func expect(_ expected: Set<UUID>, _ description: String) throws {
+            let actual = Set(store.library.nodes.map(\.id).filter { store.showsUnsavedIndicator(for: $0) })
+            try check(actual == expected, description)
+        }
+        guard let pageA = store.selectedSheet, let chapter = pageA.parentID,
+              let workbook = store.library.node(id: chapter)?.parentID else { throw LibraryError.nodeNotFound }
+        let a = pageA.id
+        try expect([workbook, chapter, a], "The initial manual-only notebook is unsaved")
+        store.create(.topic, title: "Nested topic", parent: chapter)
+        guard let topic = store.folderID else { throw LibraryError.nodeNotFound }
+        store.create(.sheet, parent: topic)
+        guard let b = store.sheetID else { throw LibraryError.nodeNotFound }
+        try check(store.flush(), "Save both initial pages")
+        try expect([], "The saved outline starts clean")
+
+        let first = hold(store.writer.queue)
+        defer { first.signal() }
+        store.setAutoSaveEnabled(true)
+        store.rename(a, to: "First request")
+        try expect([], "Auto Save hides indicators during debounce")
+        store.setAutoSaveEnabled(false)
+        try expect([workbook, chapter, a], "Switching off immediately reveals the existing dirty page and ancestors")
+        store.saveNow()
+        let firstRevision = store.editRevision
+        let second = hold(store.writer.queue)
+        defer { second.signal() }
+        store.rename(b, to: "Second request")
+        store.saveNow()
+        try expect([workbook, chapter, topic, a, b], "In-flight and queued requests keep both paths marked")
+        first.signal()
+        try wait("The first page receives its local save receipt") { store.lastSaved?.revision == firstRevision }
+        try expect([workbook, chapter, topic, b], "An older success clears just its page while its sibling is pending")
+        store.rename(a, to: "Typed after both requests")
+        second.signal()
+        try wait("The explicitly requested second page becomes durable") { store.savingRequest == nil }
+        try expect([workbook, chapter, a], "A newer edit to the first page outlives the second page's save")
+
+        let owner = UUID()
+        store.stageTags("draft", for: b, owner: owner)
+        try expect([workbook, chapter, topic, a, b], "A pending tag draft adds its page and ancestor path")
+        store.stageTags("", for: b, owner: owner)
+        try expect([workbook, chapter, a], "Reverting the tag draft immediately clears just that path")
+        store.stageTags("saved tag", for: b, owner: owner)
+        store.saveNow()
+        try wait("Manual Save accepts and persists the tag draft") { !store.hasUnsavedChanges }
+        try expect([], "Saving clears committed edits and pending tag indicators")
+        let reopened = NotesStore(directory: directory, preferences: preferences)
+        try check(!reopened.showsUnsavedIndicator(for: b) && reopened.library.node(id: b)?.tags == ["saved tag"],
+                  "Reopen starts clean with the saved tag bytes")
+
+        store.create(.chapter, title: "Destination", parent: workbook)
+        guard let destination = store.folderID else { throw LibraryError.nodeNotFound }
+        try expect([workbook, destination], "A new chapter marks itself and its workbook")
+        try check(store.flush(), "Save the destination chapter")
+        store.move(b, to: destination)
+        try expect([workbook, chapter, topic, destination, b], "Moving a page marks its old and new ancestor paths")
+        try check(store.flush(), "Save the moved page")
+        store.trash(b)
+        try expect([workbook, destination, b], "Trash marks only the removed page and its current ancestors")
+        try check(store.flush(), "Save the trashed page")
+        store.emptyTrash()
+        try expect([workbook, destination], "Permanent removal marks its surviving ancestors")
+        try check(!store.showsUnsavedIndicator(for: b) && store.flush(), "A deleted page cannot retain an indicator")
+        try expect([], "Saving the deletion clears the surviving folder indicators")
+        print("Per-page and ancestor unsaved indicators passed, including gated save receipts, tag drafts and hierarchy changes.")
     }
 
     private static func verifyProviderSnapshotOrdering(in root: URL) throws {

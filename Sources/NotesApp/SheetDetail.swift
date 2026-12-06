@@ -441,13 +441,18 @@ struct SheetDetail: View {
                                     .padding(10).background(.regularMaterial, in: Capsule())
                             }
                             let number = sheet.numberedPageTitle ?? "Page"
+                            let unsaved = store.showsUnsavedIndicator(for: sheet.id)
                             Text(number)
                                 .font(.system(.caption, design: .monospaced)).fontWeight(.medium)
                                 .foregroundStyle(.primary).fixedSize()
                                 .padding(.horizontal, 12).padding(.vertical, 8)
                                 .background(.regularMaterial, in: Capsule())
+                                .overlay(alignment: .topTrailing) {
+                                    if unsaved { UnsavedDot(nodeID: sheet.id, location: "current").padding(2) }
+                                }
                                 .allowsHitTesting(false)
                                 .accessibilityLabel("Current page, \(number)")
+                                .accessibilityValue(unsaved ? "Unsaved changes" : "")
                         }.padding(12)
                     }
                     .overlay {

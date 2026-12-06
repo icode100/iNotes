@@ -558,14 +558,38 @@ enum FloatingToolbarDiagnostics {
             try wait("\(mode) keeps the controls accessible when moving from the edge into the footer") { visible(dotID) }
             if mode == "windowed" {
                 let beforeBrowse = reference()
+                guard let chapterID = store.selectedSheet?.parentID,
+                      let workbookID = store.library.node(id: chapterID)?.parentID,
+                      let originalButton = frame(dotID) else {
+                    throw WorkspaceDiagnostics.Failure(description: "Missing manual-save page navigation fixture")
+                }
+                let indicators = ["unsaved-strip-\(pageID)", "unsaved-current-\(pageID)",
+                                  "unsaved-folder-\(chapterID)", "unsaved-folder-\(workbookID)"]
+                try check(store.flush(), "manual-save navigation starts from a durable revision")
+                store.setAutoSaveEnabled(false)
+                try check(indicators.allSatisfy { !visible($0) }, "a clean page and its ancestors have no unsaved dots")
+                try check(store.update(pageID) { $0.isFavorite.toggle() }, "the mounted page accepts an unsaved favorite change")
+                try wait("the page number, current badge, chapter and workbook show the manual edit") {
+                    indicators.allSatisfy(visible) && button(dotID)?.value == "Current page, unsaved changes"
+                }
+                try check(frame(dotID) == originalButton, "the dirty dot preserves the page button's complete hit target")
                 try press("page-browser-button")
                 try wait("the hover footer opens the page browser") { button("page-browser-button")?.value == "open" }
+                try wait("the presented Browse pages row has its own unsaved dot") {
+                    button("unsaved-browser-row-\(pageID)") != nil
+                }
                 try hoverNavigation(.mouseExited, bottomOffset: bar.height + 110)
                 try wait("the browser and its footer remain open while using the popover") {
                     button("page-browser-button")?.value == "open" && visible(dotID)
                 }
                 try check(sameViewport(beforeBrowse.available(in: host.view.bounds), navigationViewport()),
                           "opening the page browser preserves the viewport: before=\(beforeBrowse) \(layoutContext())")
+                store.saveNow()
+                try wait("saving clears the mounted page, folder and browser dots") {
+                    !store.dirty && indicators.allSatisfy { !visible($0) } && button("unsaved-browser-row-\(pageID)") == nil &&
+                        button(dotID)?.value == "Current page"
+                }
+                store.setAutoSaveEnabled(true)
                 try press("page-browser-button")
                 try wait("closing the page browser retracts the hover footer") { !visible(dotID) && visible(handleID) }
                 try check(sameViewport(beforeBrowse.available(in: host.view.bounds), navigationViewport()),

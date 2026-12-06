@@ -683,7 +683,10 @@ The Save toolbar button and Command-S bypass the timer and submit the latest
 accepted changes to the serial writer. Keep the editor interactive while the
 writer is busy. Coalesce repeated requests. Auto Save defaults on. With it
 off, cancel pending automatic work, preserve unsaved edits in memory and let
-already requested writes finish. Automatic provider backups may use only
+already requested writes finish. Mark each affected page and its containing
+folders with an unsaved dot. A save clears only the changes it covers.
+Keep this state in memory. Avoid traversing the library on each keystroke
+or stroke to display the dots. Automatic provider backups may use only
 durable local revisions. Mac quit offers Save, Discard and Cancel, and an
 update must wait for unsaved manual changes. With Auto Save on, flush on
 actual backgrounding, quit or update. Losing focus alone keeps the timer.

@@ -284,6 +284,9 @@ leave the archive and its recovery copy untouched.
 
 Turn off **Auto Save** in **Notebook defaults** or the Mac **File** menu to
 choose when to save. Unsaved edits then stay in memory when you switch apps.
+Starting in build 2034, a dot marks each unsaved page in page navigation and
+its containing topic, chapter and workbook in the sidebar. The dot clears
+when those changes finish saving.
 On Mac, quitting with unsaved changes offers a choice to save, discard or
 cancel. On iPad, tap **Save** before closing the app to keep your work.
 

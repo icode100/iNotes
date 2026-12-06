@@ -1,5 +1,21 @@
 # Validation
 
+## iNotes 1.6.0 / build 2034 — unsaved page indicators
+
+On 6 December 2026 the user requested a same-version rebuild showing which
+pages and chapters have unsaved changes with Auto Save off. The indicator
+uses in-memory edit revisions and tag drafts. The archive format and local
+save schedule are the same as in build 2033. The standalone core suite
+passed 156 tests on macOS 27.2.1.
+
+A focused native store run passed on temporary libraries. It tested two
+queued save requests across pages, edits made after Save, pending and
+reverted tags, a failed save after an external change, toggling Auto Save,
+reopening, and moving and removing pages. The initial sandboxed run timed
+out in a provider bookmark check. The same binary passed with native folder
+access. The 26 iPad app sources passed Debug and Release type checks via
+Mac Catalyst.
+
 ## iNotes 1.6.0 / build 2033 — 6 December 2026
 
 The user tested page templates, manual Save and Auto Save in the isolated
