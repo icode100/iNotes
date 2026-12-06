@@ -48,10 +48,17 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The development packaging defaults are **v1.6.0 / build 2033**. The current
-public release is **v1.5.1 / build 2032**. The release workflow
-gives each same-version rebuild a build-specific filename so earlier
-installers keep their addresses.
+The public release and local packaging defaults are **v1.6.0 / build 2033**.
+Native run 76 passed the Mac checks and compiled the iPad simulator app.
+Signed release run 31 verified the mounted ARM64 app and published the installer,
+checksum and signed update feed on 6 December 2026.
+[Build 2033 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-arm64.dmg) ·
+[Release source](https://github.com/icode100/iNotes/commit/9f8073cf336b38df9f56453566450cb0bd37b926) ·
+[Native run 76](https://github.com/icode100/iNotes/actions/runs/47621422475) ·
+[Signed release run 31](https://github.com/icode100/iNotes/actions/runs/47624359106)
+
+The release workflow gives each same-version rebuild a build-specific filename
+so earlier installers keep their addresses.
 
 Build 2032 was published from `50e0d907b03a0092e84496517fbe623ba953961e`.
 Native run 74 passed the Mac checks and compiled the iPad simulator app. The
@@ -218,8 +225,8 @@ before publishing; runs 13/14/15 published 2015/2016/2017. Runs 16 and 17 built
 2018 and 2019 but failed before publication; run 18 published 2020 and run 19
 published 2021. Run 20 published 2022. Run 21 reserved 2023 before publication. Run 22
 published 2024, and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
-Runs 26 through 30 published v1.5.1 builds 2028 through 2032. The next new run,
-31, should produce **2033**. Recheck the public feed and workflow counter before tagging. A rerun does not
+Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
+v1.6.0 build 2033. Recheck the public feed and workflow counter before tagging. A rerun does not
 increase its build number. The local v1.1.0 QA apps use separate
 identities, QA builds 1 and 2, temporary libraries and
 disconnected updaters. User QA passed the initial candidate; the final Pen-only

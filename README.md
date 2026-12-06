@@ -1,11 +1,19 @@
 # iNotes
 
-In the **1.6.0 local candidate**, choose **Paper and appearance → Page template → Save page as template…**.
+**iNotes 1.6.0, build 2033** adds reusable page templates. Choose
+**Paper and appearance → Page template → Save page as template…** to save the current page.
 The template includes its text, handwriting, images, diagrams, tables, equations,
 attachments and paper guides. Choose its name under **Create a new page** to get
 an independent copy. Choose **Workbook page template…** to use it for every new
 page in that workbook, including pages in nested topics. Other workbooks keep
 their own defaults. Saved templates travel with a library backup.
+
+Auto Save is on by default. It waits for a pause in editing and spaces saves
+further apart for larger libraries. Turn it off in **Notebook defaults** or the
+Mac **File** menu to save manually. Use the toolbar's **Save** button or **⌘S**
+to start a background save immediately.
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-arm64.dmg) ·
+[1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
 
 **iNotes 1.5.1, build 2032** keeps five recent copies during a burst of
 same-day backups. Daily and weekly recovery points use the device's backup
@@ -19,8 +27,7 @@ Version 1.5.1 also lets you choose the buttons on the floating toolbar,
 including shape fill and arrow style on Mac. Choose a palette color
 before typing, highlight words to recolor them, or pick from 13 text sizes.
 Select several page objects to change their colors together in one undo step.
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2032-arm64.dmg)
-or [read the release notes](https://github.com/icode100/iNotes/releases/tag/v1.5.1).
+[1.5.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.5.1)
 
 **iNotes 1.5.0, build 2027** added grouped page buttons for long topics,
 zoom step buttons, horizontal scrolling with hover navigation, and themed
@@ -209,9 +216,13 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer is version 1.5.1, build 2032. Local packaging defaults
-target the 1.6.0 candidate, build 2033.
-Earlier 1.5.1 installers are available for [build 2031](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2031-arm64.dmg),
+The public installer and local packaging defaults use **1.6.0, build 2033**.
+[Release source](https://github.com/icode100/iNotes/commit/9f8073cf336b38df9f56453566450cb0bd37b926) ·
+[Native checks](https://github.com/icode100/iNotes/actions/runs/47621422475) ·
+[Signed release build](https://github.com/icode100/iNotes/actions/runs/47624359106)
+
+Earlier 1.5.1 installers are available for [build 2032](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2032-arm64.dmg),
+[build 2031](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2031-arm64.dmg),
 [build 2030](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2030-arm64.dmg),
 [build 2029](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2029-arm64.dmg) and
 [build 2028](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-arm64.dmg).

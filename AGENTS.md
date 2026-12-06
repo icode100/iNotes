@@ -209,14 +209,15 @@ rotation, persistence and all 33 PDF/ZIP checks. The original tag and earlier
 installers retain their identities and digests. See the
 [build 2032 verification record](docs/TESTING.md#inotes-151--build-2032--5-december-2026).
 
-**v1.6.0 local QA 3**, prepared on **6 December 2026**, adds saved page
-templates, manual Save and optional size-aware Auto Save. The isolated app
-uses its own library. On 6 December 2026 the user confirmed templates, manual
-Save and Auto Save worked in QA 3 and authorized the source push and v1.6.0
-publication.
-See the [local QA record](docs/TESTING.md#local-qa-build-3--auto-save-manual-only-mode-and-ssd-writes)
-for the executable identity, measured save counts and bytes, and native
-test results.
+**v1.6.0 / build 2033** was published on **6 December 2026** from
+`9f8073cf336b38df9f56453566450cb0bd37b926`. The user tested saved page templates,
+manual Save and Auto Save in the isolated QA 3 app and authorized the source
+push and release. Native run 76 passed on the pushed commit, including Mac
+checks and iPad simulator compilation. The annotated `v1.6.0` tag identifies
+that commit. Signed release run 31 published the installer, checksum and
+Sparkle feed. Independent downloads passed checksum, signature, mounted
+template, backup and PDF/ZIP checks. See the [release verification record](docs/TESTING.md#inotes-160--build-2033--6-december-2026)
+and the [QA 3 measurements](docs/TESTING.md#local-qa-build-3--auto-save-manual-only-mode-and-ssd-writes).
 
 ## Priorities
 
@@ -822,6 +823,8 @@ Run 29 published the v1.5.1 backup-retention rebuild 2031 from `c02410a5` after
 the source push to `main` and exact-source Native build and test checks.
 Run 30 published the v1.5.1 backup-rotation rebuild 2032 from `50e0d907` after
 exact-source Native checks and local verification of the downloaded CI installer.
+Run 31 published v1.6.0/build 2033 from `9f8073cf` after the user approved
+QA 3 and Native run 76 passed on the tagged source.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -829,7 +832,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (31) should produce build 2033. Recheck the feed and counter
+signed-release run (32) should produce build 2034. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

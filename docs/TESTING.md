@@ -1,5 +1,54 @@
 # Validation
 
+## iNotes 1.6.0 / build 2033 — 6 December 2026
+
+The user tested page templates, manual Save and Auto Save in the isolated
+QA 3 app and approved pushing the source and publishing v1.6.0. The source
+commit is `9f8073cf336b38df9f56453566450cb0bd37b926`.
+
+[Native run 76](https://github.com/icode100/iNotes/actions/runs/47621422475)
+passed on that commit on an ARM64 macOS 26.7.2 runner with Xcode 26.6 and
+Swift 6.3.3. All 156 core tests passed. The Mac app passed 1,382 editor
+checks (429 diagram), 2,392 workspace checks, 33 PDF/ZIP checks and the
+template, persistence and backup suites. The workflow verified the mounted
+development DMG and compiled the iPad app against the 26.5 simulator SDK.
+
+An independent download of the Native run 76 development artifact matched
+GitHub's ZIP digest `6e369100e05979fc47621c3f852196817de3a1fc698dcb58c38679d945d27ef2`.
+Its enclosed 37,247,924-byte DMG matched its own checksum
+`bba6308ba05e58b15c22dfcb6a8cb524d707f7338020e920b996357b6e5717c7`.
+On macOS 27.2.1 the read-only development mount passed strict signing,
+template, persistence, backup and all 33 PDF/ZIP checks.
+
+After those checks, the remote main commit, unused release tag, public
+1.5.1/build 2032 appcast and signed-release counter 30 were verified.
+The annotated `v1.6.0` tag on the same commit started signed release run 31.
+
+[Signed release run 31](https://github.com/icode100/iNotes/actions/runs/47624359106)
+repeated all 156 core tests and the Mac editor, workspace and export suites.
+It verified the mounted ARM64 installer and passed five Ed25519 checks on
+the signed feed and installer, including tampering and wrong-key tests.
+GitHub published the three assets as the latest stable release. [v1.6.0 release](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
+
+| Build 2033 public asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Apple silicon DMG | 37,247,955 | `f2e3f67abb301a33e6664dcdbef9c55baa54be399e249335ac7464dafc7c63a5` |
+| DMG checksum file | 89 | `763aaa9c445b7b28edaa98c424a50fdbc4ee7584f0f1ee1d8e35990ce262fb49` |
+| Signed Sparkle feed | 1,268 | `c77878ad4a72719c23492a6d692a1fb5fcd87f05e43083b1ee4f936d6f0af043` |
+
+Independent public downloads matched all three GitHub asset digests and the
+published installer checksum. The latest and versioned feed URLs returned
+identical bytes pointing to version 1.6.0/build 2033.
+
+All five independent Ed25519 checks passed against the committed public key.
+The public DMG passed disk integrity verification and mounted read-only.
+The app and nested components passed strict code signature verification.
+Its ARM64 executable, resources, version 1.6.0/build 2033, macOS 14 minimum,
+production feed URL and embedded key matched the release settings.
+On macOS 27.2.1 (26B131) the mounted public app passed persistence, updater,
+template and workbook-default checks, all 62 numbering checks, backup
+rotation and all 33 PDF/ZIP checks using temporary libraries.
+
 ## iNotes 1.6.0 local QA — 6 December 2026
 
 The working tree based on `5600fa9` adds saved page templates, per-workbook
