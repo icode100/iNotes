@@ -65,7 +65,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     private func showSaveFailure() {
         showAlert(title: "Save your notes before updating",
-                  message: "iNotes could not save your latest changes. The update is waiting. Save your notes or export a backup, then choose Check for Updates again.")
+                  message: "The update will wait for your changes. Choose Save or press ⌘S, then choose Check for Updates again after the save finishes. If saving fails, keep iNotes open and export a library backup from the File menu.")
     }
 
     private func showAlert(title: String, message: String) {

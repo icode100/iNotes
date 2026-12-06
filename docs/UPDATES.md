@@ -3,9 +3,10 @@
 iNotes uses [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1),
 an open-source native Mac updater. It checks daily, downloads verified updates in
 the background, and installs on normal quit. **iNotes → Check for Updates…** runs
-a manual check. The app saves its notes before an updater-requested restart; a
-failed save postpones that restart and leaves the app open. After saving or
-exporting a backup, Check for Updates retries a postponed installation.
+a manual check. With Auto Save on, the app saves its notes before an
+updater-requested restart. With Auto Save off, an update waits for the user
+to save pending edits. If saving fails, the app stays open. After a successful
+save, Check for Updates retries a postponed installation.
 
 The release feed is public and requires no account:
 `https://github.com/icode100/iNotes/releases/latest/download/appcast.xml`.
@@ -222,7 +223,8 @@ using Apple CryptoKit and the committed public key. It does not upload anything.
 For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
-Packaging defaults to `1.5.1`, build 2032. Hosted releases use the workflow's
+Candidate packaging defaults to `1.6.0`, build 2033. The published feed remains
+on 1.5.1/build 2032 at the start of local candidate testing. Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.
 Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and

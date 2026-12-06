@@ -201,27 +201,130 @@ public final class LibraryRepository {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try coordinateWrite { coordinatedURL in
             let exists = FileManager.default.fileExists(atPath: coordinatedURL.path)
-            let previous: Data?
             switch state {
             case .loaded(let expected):
                 guard exists else { throw RepositoryError.externalModification }
                 let size = try coordinatedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard size <= LibraryArchive.maximumBytes else { throw RepositoryError.externalModification }
-                let actual = try LibraryArchive.read(from: coordinatedURL)
-                guard expected == actual else { throw RepositoryError.externalModification }
-                previous = actual
+                if expected == data {
+                    guard try LibraryArchive.read(from: coordinatedURL) == expected else {
+                        throw RepositoryError.externalModification
+                    }
+                    return
+                }
+                if try clonePreviousIfSupported(from: coordinatedURL, expected: expected) {
+                    #if canImport(Darwin)
+                    if try replaceChangedBlocks(from: expected, with: data, at: coordinatedURL) {
+                        state = .loaded(data)
+                        return
+                    }
+                    #endif
+                } else {
+                    guard try LibraryArchive.read(from: coordinatedURL) == expected else {
+                        throw RepositoryError.externalModification
+                    }
+                    try expected.write(to: backupURL, options: .atomic)
+                }
             case .unopened, .missing:
                 guard !exists else { throw RepositoryError.externalModification }
-                previous = nil
             case .damaged: throw RepositoryError.recoveryRequired
             }
-            if let previous, previous != data {
-                // Commit the known-good previous version first. A failed backup never replaces primary data.
-                try previous.write(to: backupURL, options: .atomic)
-            }
-            if previous != data { try data.write(to: coordinatedURL, options: .atomic) }
+            // Commit the known-good recovery version before replacing the primary.
+            try data.write(to: coordinatedURL, options: .atomic)
             state = .loaded(data)
         }
+    }
+
+    #if canImport(Darwin)
+    /// Publish a new primary with its own inode while retaining unchanged APFS blocks.
+    /// Fall back to an ordinary atomic write for small or substantially changed archives.
+    private func replaceChangedBlocks(from previous: Data, with next: Data, at primary: URL) throws -> Bool {
+        let blockSize = 16 * 1024
+        guard next.count >= 256 * 1024 else { return false }
+        var changed: [Range<Int>] = []
+        var changedBytes = 0
+        next.withUnsafeBytes { (new: UnsafeRawBufferPointer) in
+            previous.withUnsafeBytes { (old: UnsafeRawBufferPointer) in
+                for offset in stride(from: 0, to: new.count, by: blockSize) {
+                    let end = min(offset + blockSize, new.count)
+                    if end <= old.count,
+                       memcmp(old.baseAddress! + offset, new.baseAddress! + offset, end - offset) == 0 {
+                        continue
+                    }
+                    changedBytes += end - offset
+                    if changed.last?.upperBound == offset {
+                        changed[changed.count - 1] = changed[changed.count - 1].lowerBound..<end
+                    } else {
+                        changed.append(offset..<end)
+                    }
+                }
+            }
+        }
+        guard changedBytes <= next.count / 2 else { return false }
+
+        let staging = primary.deletingLastPathComponent().appendingPathComponent(".primary-\(UUID().uuidString)")
+        guard try cloneRegularFile(backupURL, to: staging) else { return false }
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let descriptor = open(staging.path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            // A read-only primary can still be atomically replaced in a writable
+            // directory. Its clone inherits the same read-only permissions.
+            if errno == EACCES || errno == EPERM { return false }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+            throw RepositoryError.externalModification
+        }
+        do {
+            for range in changed {
+                try handle.seek(toOffset: UInt64(range.lowerBound))
+                try handle.write(contentsOf: next[range])
+            }
+            if previous.count != next.count { try handle.truncate(atOffset: UInt64(next.count)) }
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        // The old recovery file could have been changed externally after rotation.
+        // Validate every byte before installing the independently patched file.
+        guard try LibraryArchive.read(from: staging) == next else { throw RepositoryError.externalModification }
+        guard rename(staging.path, primary.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return true
+    }
+
+    private func cloneRegularFile(_ source: URL, to staging: URL) throws -> Bool {
+        let file = open(source.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw RepositoryError.externalModification
+        }
+        return fclonefileat(file, AT_FDCWD, staging.path, 0) == 0
+    }
+    #endif
+
+    /// APFS can preserve the old file's blocks without writing its payload
+    /// again. Verify the independent clone before publishing it as recovery.
+    private func clonePreviousIfSupported(from primary: URL, expected: Data) throws -> Bool {
+        #if canImport(Darwin)
+        let staging = backupURL.deletingLastPathComponent().appendingPathComponent(".previous-\(UUID().uuidString)")
+        guard try cloneRegularFile(primary, to: staging) else { return false }
+        defer { try? FileManager.default.removeItem(at: staging) }
+        guard try LibraryArchive.read(from: staging) == expected else { throw RepositoryError.externalModification }
+        guard rename(staging.path, backupURL.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return true
+        #else
+        return false
+        #endif
     }
 
     /// Inspects the backup without replacing the damaged primary file or unlocking saves.

@@ -57,6 +57,70 @@ final class LibraryRepositoryTests: XCTestCase {
         XCTAssertEqual(library.roots[0].title, "My pending edit")
     }
 
+    func testRecoveryCopyIsIndependentAndFailedRotationKeepsPrimary() throws {
+        let repository = LibraryRepository(url: url)
+        var library = NoteLibrary.sample()
+        try repository.save(library)
+        let firstBytes = try LibraryArchive.read(from: url)
+        // Keep the prior inode open through the save to cover clone and copy paths.
+        let oldHandle = try FileHandle(forWritingTo: url)
+        defer { try? oldHandle.close() }
+        try library.rename(id: library.roots[0].id, title: "Revision two")
+        try repository.save(library)
+        try oldHandle.write(contentsOf: Data("changed".utf8))
+        XCTAssertEqual(try LibraryArchive.read(from: repository.backupURL), firstBytes)
+        let secondBytes = try LibraryArchive.read(from: url)
+        try FileManager.default.removeItem(at: repository.backupURL)
+        try FileManager.default.createDirectory(at: repository.backupURL, withIntermediateDirectories: false)
+        try library.rename(id: library.roots[0].id, title: "Revision three")
+        XCTAssertThrowsError(try repository.save(library))
+        XCTAssertEqual(try LibraryArchive.read(from: url), secondBytes)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains { $0.hasPrefix(".previous-") })
+    }
+
+    func testLargeArchiveReplacementsPreserveExactPrimaryAndPreviousBytes() throws {
+        let repository = LibraryRepository(url: url)
+        var library = NoteLibrary.sample()
+        var page = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
+        // Three separated edits exercise disjoint blocks and the short final block.
+        var contents = Data(repeating: 73, count: 650_031)
+        page.attachments = [NoteAttachment(filename: "large.bin", data: contents)]
+        page.body = "Before"
+        try library.update(page)
+        try repository.save(library)
+        var previousBytes = try LibraryArchive.read(from: url)
+        for revision in 1...5 {
+            switch revision {
+            case 1:
+                contents[19] = 9
+                contents[120_000] = 7
+                contents[contents.count - 1] = 5
+            case 2: contents.append(Data(repeating: 42, count: 33_017))
+            case 3: contents.removeLast(60_041)
+            case 4: contents = Data(repeating: 99, count: contents.count)
+            default:
+                // The primary can be read-only in an otherwise writable directory.
+                // Its clone also inherits those permissions.
+                try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+                page.body += " and after"
+            }
+            page.attachments[0].data = contents
+            try library.update(page)
+            let expected = try LibraryArchive.encode(library)
+            let oldHandle = try FileHandle(forReadingFrom: url)
+            try repository.save(library)
+            let oldPrimary = try oldHandle.readToEnd()
+            try oldHandle.close()
+            XCTAssertEqual(oldPrimary, previousBytes)
+            XCTAssertEqual(try LibraryArchive.read(from: url), expected)
+            XCTAssertEqual(try LibraryArchive.read(from: repository.backupURL), previousBytes)
+            previousBytes = expected
+        }
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains { $0.hasPrefix(".previous-") || $0.hasPrefix(".primary-") })
+    }
+
     func testExternalDeletionAndUnexpectedExistingFileRefuseOverwrite() throws {
         let repository = LibraryRepository(url: url)
         let library = NoteLibrary.sample()

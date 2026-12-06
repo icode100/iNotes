@@ -208,6 +208,7 @@ final class PageToolbarHistory: ObservableObject {
 
 struct SheetDetail: View {
     @Environment(\.openNotebookDefaults) private var openNotebookDefaults
+    @Environment(\.showPageTemplates) private var showPageTemplates
     @EnvironmentObject private var store: NotesStore
     #if os(macOS)
     @Environment(\.workspaceDiagnosticControls) private var diagnosticControls
@@ -320,6 +321,7 @@ struct SheetDetail: View {
                                     Button("Rename page…") {
                                         renameRequest = NameRequest(kind: .sheet, renameID: sheet.id, title: sheet.title)
                                     }
+                                    Button("Save page as template…") { showPageTemplates(.save(pageID: sheet.id)) }
                                     Divider()
                                 }
                                 Button("Export text…") { exportText(sheet) }
@@ -353,7 +355,7 @@ struct SheetDetail: View {
                             .help("More page actions").accessibilityLabel("More page actions")
                         }.font(.system(size: 18)).frame(height: 30)
                     }
-                    TagsField(tags: store.binding(sheet.id, \.tags, fallback: [])).disabled(sheet.isTrashed)
+                    TagsField(store: store, pageID: sheet.id).disabled(sheet.isTrashed)
                 }.padding(.horizontal, 30).padding(.top, 25).padding(.bottom, 18)
                     .background { WorkspaceScenery() }
                 Divider()
@@ -383,6 +385,9 @@ struct SheetDetail: View {
                             #endif
                         }.fixedSize(horizontal: true, vertical: false)
                     }.frame(height: 34).disabled(isPageReadOnly(sheet))
+                    if presentation.isFullScreenWorkspace {
+                        LibrarySaveButton(store: store, placement: .docked).buttonStyle(.borderless)
+                    }
                     attachmentButton(sheet).disabled(isPageReadOnly(sheet))
                     sheetsButton
                     headingButton
@@ -965,8 +970,10 @@ struct SheetDetail: View {
                         store.update(sheetID) { $0.paperStyle = style }
                     }
                 }
-                Divider()
-                Menu("Page template") {
+            }.disabled(readOnly)
+            Divider()
+            Menu("Page template") {
+                Section("Guides for this page") {
                     ForEach(PageTemplate.allCases, id: \.self) { template in
                         CheckedMenuButton(title: templateTitle(template), isSelected: sheet?.pageTemplate == template) {
                             store.update(sheetID) { $0.pageTemplate = template }
@@ -980,7 +987,16 @@ struct SheetDetail: View {
                         }
                     }
                 }
-            }.disabled(readOnly)
+                .disabled(readOnly)
+                if let sheet, !sheet.isTrashed, let parent = sheet.parentID {
+                    Section("Create a new page") { NewPageTemplateButtons(parentID: parent) }
+                    Divider()
+                    Button("Save page as template…") { showPageTemplates(.save(pageID: sheet.id)) }
+                    Button("Workbook page template…") {
+                        showPageTemplates(.manage(workbookID: store.library.path(to: parent).first?.id))
+                    }
+                }
+            }
             Divider()
             Button("Notebook defaults…", action: openNotebookDefaults)
             AppearanceMenu(showPageNavigation: { presentation.sheetsVisible = true })
@@ -1172,6 +1188,8 @@ extension SheetDetail {
             floatingButton("Hide drawing toolbar", "rectangle.topthird.inset.filled") { presentation.toolsVisible = false }
         case .command(.colors):
             inkPaletteButton(compact: true).disabled(readOnly)
+        case .command(.save):
+            LibrarySaveButton(store: store, placement: .floating).buttonStyle(.plain)
         case .command(.undo):
             historyButton("Undo", symbol: "arrow.uturn.backward", enabled: !readOnly && pageHistory.canUndo,
                           action: pageHistory.undo, floating: true)
@@ -1247,37 +1265,41 @@ extension SheetDetail {
 
 
 struct TagsField: View {
-    @Binding var tags: [String]
+    @ObservedObject var store: NotesStore
+    let pageID: UUID
+    @ViewState private var owner = UUID()
     @ViewState private var draft = ""
-    #if os(macOS)
-    @ViewState private var nativeDraft = MacHeadingFieldDraft()
-    #else
+    #if !os(macOS)
     @FocusState private var focused: Bool
     #endif
 
+    private var savedText: String { store.library.node(id: pageID)?.tags.joined(separator: ", ") ?? "" }
+
+    private var editingText: Binding<String> {
+        Binding(get: { draft }, set: { raw in
+            draft = raw
+            store.stageTags(raw, for: pageID, owner: owner)
+        })
+    }
+
     var body: some View {
         #if os(macOS)
-        MacHeadingField(text: $draft, role: .tags, nativeDraft: nativeDraft, onCommit: commit)
+        MacHeadingField(text: editingText, role: .tags, onCommit: { _ in commit() })
             .id(MacHeadingFieldRole.tags)
-            .onAppear {
-                let value = tags.joined(separator: ", ")
-                nativeDraft.text = value
-                draft = value
-            }
-            .onDisappear { commit(nativeDraft.text) }
+            .onAppear { draft = savedText }
+            .onDisappear { commit() }
         #else
-        TextField("Add tags, separated by commas", text: $draft)
+        TextField("Add tags, separated by commas", text: editingText)
             .font(.caption).textFieldStyle(.plain).foregroundStyle(.secondary)
-            .focused($focused).onSubmit { commit(draft) }
-            .onAppear { draft = tags.joined(separator: ", ") }
-            .onDisappear { commit(draft) }
-            .onChange(of: focused) { _, value in if !value { commit(draft) } }
+            .focused($focused).onSubmit { commit() }
+            .onAppear { draft = savedText }
+            .onDisappear { commit() }
+            .onChange(of: focused) { _, value in if !value { commit() } }
         #endif
     }
 
-    private func commit(_ raw: String) {
-        let result = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if tags != result { tags = result }
+    private func commit() {
+        if !store.finishTagEditing(for: pageID, owner: owner) { draft = savedText }
     }
 }
 

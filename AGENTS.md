@@ -209,7 +209,22 @@ rotation, persistence and all 33 PDF/ZIP checks. The original tag and earlier
 installers retain their identities and digests. See the
 [build 2032 verification record](docs/TESTING.md#inotes-151--build-2032--5-december-2026).
 
+**v1.6.0 local QA 3**, prepared on **6 December 2026**, adds saved page
+templates, manual Save and optional size-aware Auto Save. The isolated app
+uses its own library. On 6 December 2026 the user confirmed templates, manual
+Save and Auto Save worked in QA 3 and authorized the source push and v1.6.0
+publication.
+See the [local QA record](docs/TESTING.md#local-qa-build-3--auto-save-manual-only-mode-and-ssd-writes)
+for the executable identity, measured save counts and bytes, and native
+test results.
+
 ## Priorities
+
+- Version 1.6 adds a library-wide saved page template catalog and an optional
+  default per workbook. Keep copied page contents, file attachments, paper
+  and guides independent of the source, with fresh page metadata and numbering.
+  Imports remap the catalog and workbook references together. Creating the
+  first saved template promotes the library to archive format 7.
 
 - In 1.5.1 the floating toolbar has a device-local button list. Keep customization
   reachable through Appearance and the bubble even after every button is removed.
@@ -654,10 +669,31 @@ Production data is `~/Library/Application Support/iNotes/Library.json`, with
 `Library.previous.json` for the previous save. Preserve damaged originals and
 external-change detection; failed saves must not permit an updater restart.
 Debounced autosaves use a serial writer off the main thread. A completion can
-mark only its own revision saved. Explicit save and quit must drain older
-writes and persist the latest edits. Scheduled provider backups run separately
+acknowledge only its own request and revision. Manual Save must persist the
+latest requested edits in order. Quit must drain older writes before returning.
+Scheduled provider backups run separately
 so a slow folder leaves the local writer available. Keep the full archive
 size check near the byte limit and after structural edits.
+Version 1.6 spaces recurring automatic saves by the larger of four seconds
+and one second per MiB of estimated serialized library size.
+Retain the 650 ms quiet period after the latest edit, including continuous
+typing. An isolated edit after idle can still save after that quiet period.
+The Save toolbar button and Command-S bypass the timer and submit the latest
+accepted changes to the serial writer. Keep the editor interactive while the
+writer is busy. Coalesce repeated requests. Auto Save defaults on. With it
+off, cancel pending automatic work, preserve unsaved edits in memory and let
+already requested writes finish. Automatic provider backups may use only
+durable local revisions. Mac quit offers Save, Discard and Cancel, and an
+update must wait for unsaved manual changes. With Auto Save on, flush on
+actual backgrounding, quit or update. Losing focus alone keeps the timer.
+Measure the number of
+completed saves, bytes written per second and handwriting latency separately.
+Verify a filesystem clone of the old primary before installing it as the
+previous version. For sparse changes to a larger archive, patch a separate
+clone and compare its complete bytes with the new archive before publishing
+it as the primary. Keep the checked atomic-copy path for other filesystems.
+When a managed destination exceeds its inspection limit, report the folder
+error before writing another archive or pruning.
 Use temporary libraries (`INOTES_DATA_DIR` or explicit test directories) and an
 isolated QA app identity for manual work. Never use real notes for destructive tests.
 Use a dedicated simulator; do not erase or alter unrelated simulators.
@@ -714,6 +750,13 @@ Treat imported archives, clipboard payloads, filenames, geometry, and equation s
 as untrusted. Keep bounded parsing/rendering and atomic rejection at those boundaries.
 
 ## Validation workflow
+
+For a release with features and performance fixes, complete the features first,
+then the performance fixes. Build the isolated local QA app and run its checks
+before asking the user to test that build. Give the user its path and the
+behaviors to try. Wait for the user's explicit permission to publish before
+tagging or dispatching a release. Record local QA, user testing, hosted checks
+and publication as separate events.
 
 Run from the repository root after relevant source changes:
 

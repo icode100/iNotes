@@ -205,7 +205,6 @@ struct NotesCommands: Commands {
         }
         CommandGroup(after: .newItem) {
             Divider()
-            Button("Save Now") { _ = store.flush() }.keyboardShortcut("s")
             Button("Export Library Backup…") { MacFileActions.exportLibrary(store) }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Import Library Backup…") { MacFileActions.importLibrary(store) }
             Divider()

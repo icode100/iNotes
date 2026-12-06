@@ -8,6 +8,37 @@ import AppKit
 // Disambiguate the classic property wrapper from newer SDK State macros.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+struct LibrarySaveButton: View {
+    enum Placement: String { case workspace, docked, floating }
+    @ObservedObject var store: NotesStore
+    let placement: Placement
+    #if os(macOS)
+    @Environment(\.workspaceDiagnosticControls) private var diagnostics
+    #endif
+
+    var body: some View {
+        Button(action: store.saveNow) {
+            switch placement {
+            case .workspace, .docked: Label("Save", systemImage: "square.and.arrow.down").labelStyle(.titleAndIcon)
+            case .floating: Image(systemName: "square.and.arrow.down").floatingHitArea(true)
+            }
+        }
+        .disabled(!store.hasUnsavedChanges)
+        .help("Save (⌘S) · \(store.displayedSaveStatus)")
+        .accessibilityLabel("Save")
+        .accessibilityValue(store.displayedSaveStatus)
+        .accessibilityIdentifier("library-save-" + placement.rawValue)
+        #if os(macOS)
+        .background {
+            if let diagnostics {
+                WorkspaceDiagnosticControlProbe(controls: diagnostics, identifier: "library-save-" + placement.rawValue,
+                    enabled: store.hasUnsavedChanges, value: store.displayedSaveStatus, action: store.saveNow)
+            }
+        }
+        #endif
+    }
+}
+
 extension NoteKind {
     var symbol: String {
         switch self { case .workbook: "books.vertical"; case .chapter: "rectangle.stack"; case .topic: "folder"; case .sheet: "doc.text" }
@@ -228,6 +259,7 @@ struct ContentView: View {
     @AppStorage("workspaceTheme") private var workspaceTheme = "classic"
     @AppStorage("pageNavigationMode") private var pageNavigationMode = PageNavigationMode.hover
     @ViewState private var nameRequest: NameRequest?
+    @ViewState private var templateRequest: PageTemplateRequest?
     @ViewState private var showImporter = false
     @ViewState private var backupFolderDestination: BackupDestination?
     @ViewState private var backupCleanupDestination: BackupDestination?
@@ -362,6 +394,7 @@ struct ContentView: View {
         .toolbar {
             if !presentation.fullPage {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    LibrarySaveButton(store: store, placement: .workspace)
                     Button { presentation.toggleSheets() } label: {
                         Label(presentation.sheetsVisible ? "Hide page navigation" : "Show page navigation", systemImage: "ellipsis.rectangle")
                     }.help(presentation.sheetsVisible ? "Hide page navigation" : "Show page navigation")
@@ -372,9 +405,15 @@ struct ContentView: View {
                             Button(folder.kind == .workbook ? "New chapter" : "New topic", systemImage: "folder.badge.plus") {
                                 nameRequest = NameRequest(kind: folder.kind == .workbook ? .chapter : .topic, parent: folder.id)
                             }
+                            if folder.kind == .workbook {
+                                Button("Workbook page template…") { templateRequest = .manage(workbookID: folder.id) }
+                            } else {
+                                Menu("New page from template") { NewPageTemplateButtons(parentID: folder.id) }
+                            }
                         }
-                    } label: { Label("Create folder", systemImage: "folder.badge.plus") }
-                    .help("Create a workbook, chapter or topic")
+                        Button("Manage saved templates…") { templateRequest = .manage(workbookID: nil) }
+                    } label: { Label("Folders and page templates", systemImage: "folder.badge.plus") }
+                    .help("Create a workbook, chapter or topic, or manage saved page templates")
                     Menu {
                         ForEach([BackupDestination.iCloudDrive, .googleDrive]) { destination in
                             Menu {
@@ -409,6 +448,15 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings) { StorageInfoView() }
         .sheet(isPresented: $showNotebookDefaults) { NotebookDefaultsView(store: store) }
+        .sheet(item: $templateRequest) { request in
+            switch request {
+            case let .save(pageID):
+                SavePageTemplateSheet(pageID: pageID, suggestedName: store.library.node(id: pageID)?.title ?? "")
+            case let .manage(workbookID):
+                SavedPageTemplatesSheet(workbookID: workbookID)
+            }
+        }
+        .environment(\.showPageTemplates, { templateRequest = $0 })
         .environment(\.openNotebookDefaults, { showNotebookDefaults = true })
         .sheet(isPresented: $showFloatingToolbarCustomization) { FloatingToolbarCustomization() }
         .environment(\.customizeFloatingToolbar, { showFloatingToolbarCustomization = true })
@@ -523,8 +571,8 @@ struct ContentView: View {
                 }
             }.listStyle(.sidebar).scrollContentBackground(workspaceTheme == "classic" ? .visible : .hidden)
             VStack(alignment: .leading, spacing: 5) {
-                Label(store.saveStatus, systemImage: store.dirty ? "circle.dotted" : "checkmark.circle")
-                    .font(.caption).foregroundStyle(store.dirty ? AnyShapeStyle(Color.orange) : sidebarSecondary)
+                Label(store.displayedSaveStatus, systemImage: store.hasUnsavedChanges ? "circle.dotted" : "checkmark.circle")
+                    .font(.caption).foregroundStyle(store.hasUnsavedChanges ? AnyShapeStyle(Color.orange) : sidebarSecondary)
                 ForEach(BackupDestination.allCases) { destination in
                     if store.backupFolder(for: destination) != nil {
                         VStack(alignment: .leading, spacing: 2) {
@@ -717,6 +765,9 @@ struct ContentView: View {
                 Button(action: addPage) {
                     Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).frame(width: 36, height: 44)
                 }.buttonStyle(.plain).disabled(!canAddPage)
+                    .contextMenu {
+                        if let parent = pageCreationParent { NewPageTemplateButtons(parentID: parent) }
+                    }
                     .help("Add page (⌘N)").accessibilityLabel("Add page")
                     .accessibilityIdentifier("page-carousel-add")
                     .background {
@@ -906,6 +957,10 @@ struct ContentView: View {
                 nameRequest = NameRequest(kind: .sheet, renameID: sheet.id, title: sheet.title)
             }
             Button("Duplicate") { store.duplicate(sheet.id) }
+            Button("Save page as template…") {
+                showPageBrowser = false
+                templateRequest = .save(pageID: sheet.id)
+            }
             MoveMenu(node: sheet)
             Button("Move earlier") { movePage(sheet, later: false) }.disabled(!canMovePage(sheet, later: false))
             Button("Move later") { movePage(sheet, later: true) }.disabled(!canMovePage(sheet, later: true))
@@ -1024,6 +1079,7 @@ struct ContentView: View {
 
 struct FolderTreeRow: View {
     @EnvironmentObject private var store: NotesStore
+    @Environment(\.showPageTemplates) private var showPageTemplates
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("workspaceTheme") private var workspaceTheme = "classic"
     var node: NoteNode
@@ -1056,6 +1112,11 @@ struct FolderTreeRow: View {
                     .accessibilityLabel("\(node.kind.displayName): \(node.title)")
                     .contextMenu {
                         Button(node.kind == .workbook ? "New chapter…" : "New topic…") { request(NameRequest(kind: childKind, parent: node.id)) }
+                        if node.kind == .workbook {
+                            Button("Workbook page template…") { showPageTemplates(.manage(workbookID: node.id)) }
+                        } else {
+                            Menu("New page from template") { NewPageTemplateButtons(parentID: node.id) }
+                        }
                         #if os(macOS)
                         Divider()
                         NotebookExportButtons(folder: node)
@@ -1192,10 +1253,12 @@ struct StorageInfoView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
             Label("Your notes, close to home", systemImage: "externaldrive.badge.checkmark").font(.title2.weight(.semibold))
-            Text("iNotes saves automatically on this device. Local saves keep a previous version for recovery. Export a library backup to keep an independent copy.")
+            Text(store.autoSaveEnabled ? "Auto Save is on for this device."
+                 : "Auto Save is off. Choose Save or press ⌘S before leaving iNotes.")
+            Text("Local saves keep a previous version for recovery. Connected folders automatically back up saved changes. Choose Back up now or export a library backup to copy your current edits.")
             ForEach([BackupDestination.iCloudDrive, .googleDrive]) { destination in
                 VStack(alignment: .leading, spacing: 5) {
-                    Label("Auto-save to \(destination.title)", systemImage: destination.symbol).font(.headline)
+                    Label("Backups to \(destination.title)", systemImage: destination.symbol).font(.headline)
                     Text("Connected folder: \(store.backupFolder(for: destination)?.lastPathComponent ?? "None")")
                     Text(store.backupStatus(for: destination)).foregroundStyle(.secondary)
                 }.font(.callout)

@@ -345,6 +345,44 @@ final class BackupRetentionTests: XCTestCase {
         XCTAssertEqual(try files(managedDirectory(cloud, owner: owner)).count, 2)
     }
 
+    func testOverfullManagedHistoryStopsRepeatedWritesBeforeChangingAnyFile() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = UUID()
+        let first = try archive(1), second = try archive(2), next = try archive(3)
+        let a = try ManagedBackupWriter.write(first, to: root, ownerID: owner, date: now)
+        let b = try ManagedBackupWriter.write(second, to: root, ownerID: owner, date: now.addingTimeInterval(1))
+        let folder = managedDirectory(root, owner: owner)
+        let foreign = folder.appendingPathComponent("keep.txt")
+        let foreignBytes = Data("Unmanaged file".utf8)
+        try foreignBytes.write(to: foreign)
+        let expected = [a.url: first, b.url: second, foreign: foreignBytes]
+        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 0)
+
+        // Include retries with identical and changed content. The two archives
+        // plus the unrelated file exceed the two-entry inspection budget.
+        for data in [second, next, next] {
+            XCTAssertThrowsError(try ManagedBackupWriter.write(data, to: root, ownerID: owner, date: now,
+                policy: policy, inspectionLimit: 2,
+                afterWriteBeforeVerification: { _ in XCTFail("An incomplete scan wrote an archive") },
+                beforeRemove: { _ in XCTFail("An incomplete scan started pruning") })) { error in
+                XCTAssertEqual(error as? ManagedBackupError, .historyInspectionLimit)
+            }
+        }
+        XCTAssertEqual(Set(try files(folder).map(\.lastPathComponent)), Set(expected.keys.map(\.lastPathComponent)))
+        for (url, bytes) in expected { XCTAssertEqual(try LibraryArchive.read(from: url), bytes) }
+
+        // All three entries fit a three-entry budget. Retry can now deduplicate.
+        let same = try ManagedBackupWriter.write(second, to: root, ownerID: owner, date: now,
+            policy: policy, inspectionLimit: 3, afterWriteBeforeVerification: nil, beforeRemove: nil)
+        XCTAssertFalse(same.didWrite)
+        let alternate = try directory()
+        defer { try? FileManager.default.removeItem(at: alternate) }
+        let saved = try ManagedBackupWriter.write(next, to: alternate, ownerID: owner, date: now,
+            policy: policy, inspectionLimit: 2, afterWriteBeforeVerification: nil, beforeRemove: nil)
+        XCTAssertEqual(try LibraryArchive.read(from: saved.url), next)
+    }
+
     func testUnverifiedNewBackupCannotPruneExistingHistory() throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

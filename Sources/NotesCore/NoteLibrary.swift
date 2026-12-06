@@ -1,10 +1,13 @@
 import Foundation
 
 public struct NoteLibrary: Codable, Equatable, Sendable {
-    public static let currentFormatVersion = 6
+    public static let currentFormatVersion = 7
     public var formatVersion: Int
     public private(set) var nodes: [NoteNode]
+    public private(set) var savedPageTemplates: [SavedPageTemplate] = []
     public private(set) var modifiedAt: Date
+    private static let maximumItems = 50_000
+    private var itemCount: Int { nodes.count + savedPageTemplates.count }
 
     // Keep new notebooks readable by previous releases until newer objects are added.
     public init(nodes: [NoteNode] = [], modifiedAt: Date = Date(), formatVersion: Int = 2) {
@@ -15,13 +18,22 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         if (try? migrated.migrateLegacySheetNumbers()) != nil { self = migrated }
     }
 
-    private enum CodingKeys: String, CodingKey { case formatVersion, nodes, modifiedAt }
+    private enum CodingKeys: String, CodingKey { case formatVersion, nodes, modifiedAt, savedPageTemplates }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(formatVersion, forKey: .formatVersion)
+        try values.encode(nodes, forKey: .nodes)
+        try values.encode(modifiedAt, forKey: .modifiedAt)
+        if !savedPageTemplates.isEmpty { try values.encode(savedPageTemplates, forKey: .savedPageTemplates) }
+    }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         formatVersion = try values.decode(Int.self, forKey: .formatVersion)
         nodes = try values.decode([NoteNode].self, forKey: .nodes)
         modifiedAt = try values.decode(Date.self, forKey: .modifiedAt)
+        savedPageTemplates = try values.decodeIfPresent([SavedPageTemplate].self, forKey: .savedPageTemplates) ?? []
         try migrateLegacySheetNumbers()
     }
 
@@ -73,20 +85,89 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
     }
 
     @discardableResult
-    public mutating func create(kind: NoteKind, title: String = "", parentID: UUID? = nil) throws -> UUID {
+    public mutating func create(kind: NoteKind, title: String = "", parentID: UUID? = nil,
+                                usingTemplate choice: NewPageTemplateChoice = .workbookDefault,
+                                blankPaper: (style: PaperStyle, template: PageTemplate, linePattern: LinePattern)? = nil) throws -> UUID {
         let clean = try Self.cleanTitle(title, kind: kind)
         try validateParent(kind: kind, parentID: parentID)
-        guard nodes.count < 50_000 else { throw LibraryError.invalidData("Too many items.") }
-        if let parentID, path(to: parentID).count >= 128 {
+        guard itemCount < Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
+        let ancestors = parentID.map { path(to: $0) } ?? []
+        if ancestors.count >= 128 {
             throw LibraryError.invalidData("Topics are nested more than 128 levels deep.")
         }
         let nextOrder = try nextOrder(in: parentID)
         let number = kind == .sheet ? 1 : nil
-        let node = NoteNode(parentID: parentID, kind: kind, title: clean, order: nextOrder, sheetNumber: number)
+        var node = NoteNode(parentID: parentID, kind: kind, title: clean, order: nextOrder, sheetNumber: number)
+        let savedID: UUID?
+        switch choice {
+        case .workbookDefault: savedID = kind == .sheet ? ancestors.first?.defaultPageTemplateID : nil
+        case .blank: savedID = nil
+        case .saved(let id): savedID = id
+        }
+        if let savedID {
+            guard kind == .sheet, let template = savedPageTemplates.first(where: { $0.id == savedID }) else {
+                throw LibraryError.invalidData("The selected page template is unavailable.")
+            }
+            template.apply(to: &node)
+        } else if kind == .sheet, let blankPaper {
+            node.paperStyle = blankPaper.style
+            node.pageTemplate = blankPaper.template
+            node.templateLinePattern = blankPaper.linePattern
+        }
         var candidate = self
         candidate.nodes.append(node)
         if kind == .sheet, let parentID { try candidate.resequenceSheets(in: [parentID]) }
-        candidate.touch(); self = candidate; return node.id
+        candidate.touch()
+        if savedID != nil { _ = try LibraryArchive.encode(candidate) }
+        self = candidate; return node.id
+    }
+
+    public func defaultPageTemplateID(for nodeID: UUID) -> UUID? {
+        guard !savedPageTemplates.isEmpty else { return nil }
+        return path(to: nodeID).first?.defaultPageTemplateID
+    }
+
+    @discardableResult
+    public mutating func savePageTemplate(from pageID: UUID, name: String) throws -> UUID {
+        guard let page = node(id: pageID), page.kind == .sheet, !page.isTrashed else { throw LibraryError.nodeNotFound }
+        guard itemCount < Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 256 else { throw LibraryError.invalidData("Use a template name of 1 to 256 characters.") }
+        let template = SavedPageTemplate(page: page, name: name)
+        var candidate = self
+        candidate.savedPageTemplates.append(template)
+        candidate.formatVersion = max(candidate.formatVersion, 7)
+        candidate.touch()
+        _ = try LibraryArchive.encode(candidate)
+        self = candidate
+        return template.id
+    }
+
+    public mutating func setDefaultPageTemplate(templateID: UUID?, for workbookID: UUID) throws {
+        guard let workbook = node(id: workbookID), workbook.kind == .workbook, !workbook.isTrashed else {
+            throw LibraryError.invalidParent
+        }
+        if let templateID, !savedPageTemplates.contains(where: { $0.id == templateID }) {
+            throw LibraryError.invalidData("The selected page template is unavailable.")
+        }
+        guard workbook.defaultPageTemplateID != templateID else { return }
+        var candidate = self
+        try candidate.mutate(workbookID) { $0.defaultPageTemplateID = templateID }
+        _ = try LibraryArchive.encode(candidate)
+        self = candidate
+    }
+
+    public mutating func removePageTemplate(id: UUID) throws {
+        guard let index = savedPageTemplates.firstIndex(where: { $0.id == id }) else {
+            throw LibraryError.invalidData("The selected page template is unavailable.")
+        }
+        savedPageTemplates.remove(at: index)
+        let now = Date()
+        for index in nodes.indices where nodes[index].defaultPageTemplateID == id {
+            nodes[index].defaultPageTemplateID = nil
+            nodes[index].updatedAt = now
+        }
+        touch()
     }
 
     public mutating func rename(id: UUID, title: String) throws {
@@ -102,8 +183,8 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         guard node.createdAt == previous.createdAt,
               node.sheetNumber == previous.sheetNumber,
               node.lastSheetNumber == previous.lastSheetNumber,
-              node.kind == previous.kind else {
-            throw LibraryError.invalidData("Creation dates and page numbering cannot be changed by a content edit.")
+              node.kind == previous.kind, node.defaultPageTemplateID == previous.defaultPageTemplateID else {
+            throw LibraryError.invalidData("Page content edits must preserve creation metadata, numbering and workbook defaults.")
         }
         var candidate = self
         var replacement = node
@@ -151,7 +232,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
     public mutating func duplicate(id: UUID) throws -> UUID {
         guard let original = node(id: id), !original.isTrashed else { throw LibraryError.nodeNotFound }
         let originals = [original] + descendants(of: id).filter { !$0.isTrashed }
-        guard nodes.count + originals.count <= 50_000 else { throw LibraryError.invalidData("Too many items.") }
+        guard itemCount + originals.count <= Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
         let mapping = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, UUID()) })
         let now = Date()
         var candidate = self
@@ -221,12 +302,14 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func merge(_ incoming: NoteLibrary) throws -> [UUID] {
         try incoming.validate()
-        guard nodes.count + incoming.nodes.count <= 50_000 else { throw LibraryError.invalidData("Too many items.") }
+        guard itemCount + incoming.itemCount <= Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
         let mapping = Dictionary(uniqueKeysWithValues: incoming.nodes.map { ($0.id, UUID()) })
+        let templateMapping = Dictionary(uniqueKeysWithValues: incoming.savedPageTemplates.map { ($0.id, UUID()) })
         let rootOffset = try nextOrder(in: nil)
         var imported: [NoteNode] = []
         for var item in incoming.nodes {
             item.id = mapping[item.id]!
+            item.defaultPageTemplateID = item.defaultPageTemplateID.flatMap { templateMapping[$0] }
             if let oldParent = item.parentID { item.parentID = mapping[oldParent]! }
             else {
                 let (order, overflow) = item.order.addingReportingOverflow(rootOffset)
@@ -238,6 +321,10 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         let roots = imported.filter { $0.parentID == nil }.map(\.id)
         var candidate = self
         candidate.formatVersion = max(formatVersion, incoming.formatVersion)
+        for var template in incoming.savedPageTemplates {
+            template.id = templateMapping[template.id]!
+            candidate.savedPageTemplates.append(template)
+        }
         candidate.nodes.append(contentsOf: imported); candidate.touch()
         _ = try LibraryArchive.encode(candidate)
         self = candidate
@@ -256,12 +343,30 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
 
     public func validate() throws {
         guard (1...Self.currentFormatVersion).contains(formatVersion) else { throw LibraryError.unsupportedVersion(formatVersion) }
-        guard nodes.count <= 50_000 else { throw LibraryError.invalidData("Too many items.") }
+        guard itemCount <= Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
+        guard formatVersion >= 7 || savedPageTemplates.isEmpty else {
+            throw LibraryError.invalidData("Saved page templates require archive format 7.")
+        }
+        let templateIDs = Set(savedPageTemplates.map(\.id))
+        guard templateIDs.count == savedPageTemplates.count else { throw LibraryError.duplicateID }
+        for template in savedPageTemplates {
+            guard !template.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, template.name.count <= 256 else {
+                throw LibraryError.invalidData("A saved page template has an invalid name.")
+            }
+            var page = NoteNode(id: template.id, kind: .sheet, title: "", sheetNumber: 1)
+            template.apply(to: &page)
+            try Self.validatePayload(page)
+        }
         guard Set(nodes.map(\.id)).count == nodes.count else { throw LibraryError.duplicateID }
         let lookup = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
         var ancestorDepths: [UUID: Int] = [:]
         var usedSheetNumbers: [UUID: Set<Int>] = [:]
         for node in nodes {
+            if let id = node.defaultPageTemplateID {
+                guard node.kind == .workbook, templateIDs.contains(id) else {
+                    throw LibraryError.invalidData("A workbook's default must reference a saved page template.")
+                }
+            }
             let required = node.minimumPageFormat
             guard required <= formatVersion else {
                 throw LibraryError.invalidData("This page contains objects that require archive format \(required).")
@@ -439,7 +544,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
     /// Older archives have neither field. Allocate in creation order, not array, edit, or
     /// display order; retained Trash entries participate so restoring never creates a collision.
     private mutating func migrateLegacySheetNumbers() throws {
-        guard nodes.count <= 50_000 else { throw LibraryError.invalidData("Too many items.") }
+        guard itemCount <= Self.maximumItems else { throw LibraryError.invalidData("Too many items.") }
         guard Set(nodes.map(\.id)).count == nodes.count else { throw LibraryError.duplicateID }
         guard nodes.allSatisfy({ $0.createdAt.timeIntervalSince1970.isFinite }) else {
             throw LibraryError.invalidData("Invalid note date.")

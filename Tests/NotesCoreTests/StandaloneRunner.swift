@@ -86,7 +86,12 @@ struct StandaloneTestRunner {
         let images = PageImageTests()
         let diagrams = PageDiagramTests()
         let exports = GroupedExportTests()
+        let templates = SavedPageTemplateTests()
         let tests: [(String, XCTestCase, () throws -> Void)] = [
+            ("mixed page template snapshots and independent copies", templates, templates.testMixedPageSnapshotSurvivesSourceDeletionAndCreatesIndependentCopies),
+            ("workbook template defaults and independent imports", templates, templates.testWorkbookDefaultsAreScopedAndImportsRemapCatalogReferences),
+            ("archive version and atomic template validation", templates, templates.testVersionValidationAndRejectedTemplateOperationsAreAtomic),
+            ("template capture and creation archive budget", templates, templates.testTemplateCaptureAndInstantiationRespectArchiveBudget),
             ("workbook PDF cover, chapters and first-page topic headings", exports, exports.testWorkbookPDFOrdersSectionsAndPlacesEachTopicHeadingOnce),
             ("empty workbook cover and chapter PDF", exports, exports.testEmptyWorkbookPDFHasCoverWhileEmptyTopicAndBundleRemainUnavailable),
             ("ordered topic PDF and nested bookmarks", exports, exports.testTopicPDFIncludesOrderedPagesAndNestedBookmarks),
@@ -160,6 +165,7 @@ struct StandaloneTestRunner {
             ("future-dated backup isolation", retention, retention.testFutureDatedBackupsStayOutsideManagedHistory),
             ("calendar retention across filename rollover", retention, retention.testCalendarRetentionUsesBackupTimeWhenFilenameCrossesMidnight),
             ("independent retention destinations", retention, retention.testDestinationsRetainAndDeduplicateIndependently),
+            ("overfull managed folder stops writes and pruning", retention, retention.testOverfullManagedHistoryStopsRepeatedWritesBeforeChangingAnyFile),
             ("backup readback verification before pruning", retention, retention.testUnverifiedNewBackupCannotPruneExistingHistory),
             ("backup directory replacement during write", retention, retention.testOwnerDirectoryReplacementDuringWritePreservesOriginalHistory),
             ("backup cleanup failure and retry", retention, retention.testCleanupFailureDoesNotMisreportVerifiedBackupAsFailed),
@@ -222,6 +228,8 @@ struct StandaloneTestRunner {
             ("ink and paper styles persist", library, library.testEveryInkAndPaperStylePersists),
             ("legacy v1 ink and paper defaults", library, library.testLegacyVersionOneDefaultsToPenAndDottedPaper),
             ("save reopen and previous backup", repository, repository.testNewRepositorySaveReopenAndBackupKeepsPreviousVersion),
+            ("independent recovery and rotation failure", repository, repository.testRecoveryCopyIsIndependentAndFailedRotationKeepsPrimary),
+            ("large archive partial-block and full replacements", repository, repository.testLargeArchiveReplacementsPreserveExactPrimaryAndPreviousBytes),
             ("attachment empty and exact limit", repository, repository.testAttachmentBoundedReaderAcceptsEmptyAndExactLimitFiles),
             ("attachment upfront oversize", repository, repository.testAttachmentBoundedReaderRejectsDenseAndSparseOversizeBeforeReading),
             ("attachment append growth", repository, repository.testAttachmentBoundedReaderStopsAtLimitPlusOneAfterAppend),

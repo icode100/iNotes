@@ -12,6 +12,7 @@ enum LibraryFilter: String, CaseIterable { case all = "All pages", favorites = "
 private final class LocalLibraryWriter: @unchecked Sendable {
     let queue = DispatchQueue(label: "io.inotes.local-save", qos: .utility)
     private let repository: LibraryRepository
+    private var lastResult: (id: UUID, value: Result<Void, Error>)?
 
     init(url: URL) { repository = LibraryRepository(url: url) }
 
@@ -20,10 +21,18 @@ private final class LocalLibraryWriter: @unchecked Sendable {
     func restore() throws -> NoteLibrary { try queue.sync { try repository.restoreFromBackup() } }
     func save(_ snapshot: NoteLibrary) throws { try queue.sync { try repository.save(snapshot) } }
 
-    func autosave(_ snapshot: NoteLibrary, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
+    func autosave(_ snapshot: NoteLibrary, id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         queue.async { [self] in
             let result = Result { try repository.save(snapshot) }
+            lastResult = (id, result)
             DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    func completedResult(for id: UUID) -> Result<Void, Error> {
+        queue.sync {
+            guard let lastResult, lastResult.id == id else { return .failure(CocoaError(.fileWriteUnknown)) }
+            return lastResult.value
         }
     }
 }
@@ -35,6 +44,7 @@ final class NotesStore: ObservableObject {
     @Published var sheetID: UUID?
     @Published var filter: LibraryFilter = .all
     @Published private(set) var notebookDefaults: NotebookDefaults
+    @Published private(set) var autoSaveEnabled: Bool
     @Published var search = ""
     @Published var errorMessage: String?
     @Published var saveStatus = "Opening library…"
@@ -46,6 +56,10 @@ final class NotesStore: ObservableObject {
         .googleDrive: "Not connected", .iCloudDrive: "Not connected"
     ]
     @Published var dirty = false
+    @Published private(set) var hasPendingTagEdits = false
+    private var tagDrafts: [UUID: (owner: UUID, tags: [String])] = [:]
+    var hasUnsavedChanges: Bool { dirty || hasPendingTagEdits }
+    var displayedSaveStatus: String { hasPendingTagEdits && !dirty ? "Unsaved tag edits" : saveStatus }
     @Published var recoveryAvailable = false
     private let writer: LocalLibraryWriter
     private let backupQueue = DispatchQueue(label: "io.inotes.folder-backup", qos: .utility)
@@ -53,10 +67,22 @@ final class NotesStore: ObservableObject {
     private let backupOwnerID: UUID
     let libraryURL: URL
     private var saveTask: Task<Void, Never>?
+    private var scheduledSave: ContinuousClock.Instant?
+    private var lastBackgroundSave: ContinuousClock.Instant?
     private var editRevision: UInt64 = 0
-    private var savingRevision: UInt64?
+    private struct SaveRequest {
+        let revision: UInt64
+        let snapshot: NoteLibrary
+        let id = UUID()
+    }
+    private var savingRequest: SaveRequest?
+    private var pendingManualRequest: SaveRequest?
+    private var lastSaved: SaveRequest?
+    private var lastEditTime: ContinuousClock.Instant?
     private var backupTasks: [BackupDestination: Task<Void, Never>] = [:]
     private var backupNeedsWrite: Set<BackupDestination> = []
+    // Back up now can verify a newer in-memory revision while an older local save completes.
+    private var verifiedBackupRevision: [BackupDestination: UInt64] = [:]
     private var backupRetryAfter: [BackupDestination: Date] = [:]
     private var backupAccesses: [BackupDestination: BackupFolderAccess] = [:]
     private var backupSessionOnly: Set<BackupDestination> = []
@@ -66,6 +92,7 @@ final class NotesStore: ObservableObject {
 
     init(directory: URL? = nil, preferences: UserDefaults = .standard) {
         self.preferences = preferences
+        self.autoSaveEnabled = (preferences.object(forKey: "autoSaveEnabled") as? Bool) ?? true
         self.notebookDefaults = NotebookDefaults.load(from: preferences)
         let base: URL
         if let directory {
@@ -91,13 +118,14 @@ final class NotesStore: ObservableObject {
         do {
             if let saved = try writer.load() {
                 library = saved
+                lastSaved = SaveRequest(revision: editRevision, snapshot: saved)
                 serializedBytes = try LibraryArchive.encode(saved).count
                 saveStatus = "Saved on this device"
             } else {
                 try makeWelcome()
                 serializedBytes = try LibraryArchive.encode(library).count
                 dirty = true
-                _ = flush()
+                if autoSaveEnabled { _ = flush() } else { saveStatus = "Unsaved changes" }
             }
             sheetID = library.nodes.first(where: { $0.kind == .sheet && !$0.isTrashed })?.id
         } catch {
@@ -193,24 +221,31 @@ final class NotesStore: ObservableObject {
         } else { sheetID = visibleSheets.first?.id }
     }
 
-    func create(_ kind: NoteKind, title: String = "", parent: UUID?) {
+    func create(_ kind: NoteKind, title: String = "", parent: UUID?,
+                usingTemplate choice: NewPageTemplateChoice = .workbookDefault) {
         var createdID: UUID?
         let defaults = notebookDefaults
         if mutate({ library in
-            let id = try library.create(kind: kind, title: title, parentID: parent)
-            if kind == .sheet, var node = library.node(id: id),
-               node.paperStyle != defaults.paper || node.pageTemplate != defaults.template || node.templateLinePattern != defaults.guideStyle {
-                node.paperStyle = defaults.paper
-                node.pageTemplate = defaults.template
-                node.templateLinePattern = defaults.guideStyle
-                try library.update(node)
-            }
-            createdID = id
+            createdID = try library.create(kind: kind, title: title, parentID: parent, usingTemplate: choice,
+                                           blankPaper: (defaults.paper, defaults.template, defaults.guideStyle))
         }), let id = createdID {
             filter = .all; search = ""
             if kind == .sheet { folderID = parent; sheetID = id }
             else { folderID = id; sheetID = nil }
         }
+    }
+
+    @discardableResult
+    func savePageTemplate(from pageID: UUID, name: String) -> Bool {
+        mutate { try $0.savePageTemplate(from: pageID, name: name) }
+    }
+
+    func setDefaultPageTemplate(_ templateID: UUID?, for workbookID: UUID) {
+        mutate { try $0.setDefaultPageTemplate(templateID: templateID, for: workbookID) }
+    }
+
+    func removePageTemplate(_ id: UUID) {
+        mutate { try $0.removePageTemplate(id: id) }
     }
 
     func saveNotebookDefaults(_ value: NotebookDefaults) {
@@ -245,9 +280,7 @@ final class NotesStore: ObservableObject {
             try updatedLibrary.update(node)
             let size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: library, to: updatedLibrary,
                                                                previousSize: serializedBytes)
-            guard mutate({ $0 = updatedLibrary }, checkSize: false) else { return false }
-            serializedBytes = size
-            return true
+            return mutate({ $0 = updatedLibrary }, knownSize: size)
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
@@ -257,8 +290,61 @@ final class NotesStore: ObservableObject {
     }
 
     func rename(_ id: UUID, to title: String) { update(id) { $0.title = title } }
+
+    func stageTags(_ raw: String, for pageID: UUID, owner: UUID) {
+        guard let page = library.node(id: pageID), !page.isTrashed else { return }
+        let tags = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        tagDrafts[pageID] = tags == page.tags ? nil : (owner: owner, tags: tags)
+        refreshTagDraftStatus()
+    }
+
+    private func refreshTagDraftStatus() {
+        let pending = !tagDrafts.isEmpty
+        if hasPendingTagEdits != pending { hasPendingTagEdits = pending }
+    }
+
+    @discardableResult
+    func finishTagEditing(for pageID: UUID, owner: UUID) -> Bool {
+        // A different window can still be editing this page when this field disappears.
+        guard tagDrafts[pageID]?.owner == owner else { return true }
+        let accepted = commitPendingTags(for: [pageID])
+        if !accepted {
+            tagDrafts.removeValue(forKey: pageID)
+            refreshTagDraftStatus()
+        }
+        return accepted
+    }
+
+    private func commitPendingTags(for ids: [UUID]) -> Bool {
+        guard !ids.isEmpty else { return true }
+        var candidate = library
+        var size = serializedBytes
+        var changed = false
+        do {
+            for id in ids {
+                guard let tags = tagDrafts[id]?.tags,
+                      let index = candidate.nodes.firstIndex(where: { $0.id == id }) else { continue }
+                var page = candidate.nodes[index]
+                guard !page.isTrashed, page.tags != tags else { continue }
+                page.tags = tags
+                let previous = candidate
+                try candidate.update(page)
+                size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: previous, to: candidate, previousSize: size)
+                changed = true
+            }
+            if changed && !mutate({ $0 = candidate }, knownSize: size) { return false }
+            for id in ids { tagDrafts.removeValue(forKey: id) }
+            refreshTagDraftStatus()
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
+    }
+
     func trash(_ id: UUID) {
-        mutate { try $0.trash(id: id) }
+        guard mutate({ try $0.trash(id: id) }) else { return }
+        if hasPendingTagEdits {
+            tagDrafts = tagDrafts.filter { library.node(id: $0.key)?.isTrashed == false }
+            refreshTagDraftStatus()
+        }
         if let folderID, isDescendant(folderID, of: id) { self.folderID = nil }
         if let sheetID, isDescendant(sheetID, of: id) { self.sheetID = visibleSheets.first?.id }
     }
@@ -320,67 +406,129 @@ final class NotesStore: ObservableObject {
         return mutate { try $0.move(id: moving.id, to: parent, at: targetPosition + (insertAfter ? 1 : 0)) }
     }
 
-    @discardableResult private func mutate(_ work: (inout NoteLibrary) throws -> Void, checkSize: Bool = true) -> Bool {
+    @discardableResult private func mutate(_ work: (inout NoteLibrary) throws -> Void, knownSize: Int? = nil) -> Bool {
         guard canSave else { errorMessage = "The library is in recovery mode. Restart after repairing the original library."; return false }
         do {
             var candidate = library
             try work(&candidate)
-            if checkSize { serializedBytes = try LibraryArchive.encode(candidate).count }
+            serializedBytes = try knownSize ?? LibraryArchive.encode(candidate).count
             library = candidate
             editRevision &+= 1
             dirty = true
-            backupNeedsWrite.formUnion(BackupDestination.allCases)
-            for destination in BackupDestination.allCases where backupFolder(for: destination) != nil && backupRetryAfter[destination] == nil {
-                backupStatuses[destination] = "Automatic backup pending. Your latest edits are saving on this device."
-            }
-            saveStatus = "Saving…"
-            saveTask?.cancel()
-            saveTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(650))
-                guard !Task.isCancelled, let self else { return }
-                self.saveTask = nil
-                self.startAutosave()
-            }
+            lastEditTime = .now
+            saveStatus = autoSaveEnabled ? "Saving…" : "Unsaved changes"
+            if autoSaveEnabled { scheduleAutosave() }
             return true
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
-    private func startAutosave() {
-        guard canSave, dirty, savingRevision == nil else { return }
-        let revision = editRevision
-        savingRevision = revision
-        writer.autosave(library) { [weak self] result in
-            guard let self, self.savingRevision == revision else { return }
-            self.savingRevision = nil
-            if self.editRevision == revision {
-                _ = self.finishSave(result)
-            } else if self.saveTask == nil {
-                // A newer edit's debounce already elapsed during this
-                // write. Only its latest snapshot needs to be submitted.
-                self.startAutosave()
+    /// Keep the existing quiet period during uninterrupted typing. Combine
+    /// short pauses so successive background snapshots are spaced apart.
+    func setAutoSaveEnabled(_ enabled: Bool) {
+        guard autoSaveEnabled != enabled else { return }
+        autoSaveEnabled = enabled
+        preferences.set(enabled, forKey: "autoSaveEnabled")
+        cancelSaveDelay()
+        guard dirty, canSave, savingRequest?.revision != editRevision else { return }
+        saveStatus = enabled ? "Saving…" : "Unsaved changes"
+        if enabled { scheduleAutosave() }
+    }
+
+    private func scheduleAutosave() {
+        guard autoSaveEnabled, pendingManualRequest == nil else { return }
+        let quiet = (lastEditTime ?? .now).advanced(by: .milliseconds(650))
+        // A short pause shouldn't rewrite a 64 MiB archive every four seconds.
+        // Space recurring saves by the serialized primary's size at 1 MiB/s.
+        let spacing = Duration.seconds(max(4.0, Double(serializedBytes) / (1024 * 1024)))
+        let deadline = max(quiet, lastBackgroundSave?.advanced(by: spacing) ?? quiet)
+        guard deadline != scheduledSave else { return }
+        saveTask?.cancel()
+        scheduledSave = deadline
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            self.saveTask = nil
+            self.scheduledSave = nil
+            if self.autoSaveEnabled { self.startBackgroundSave() }
+        }
+    }
+
+    /// An explicit toolbar or keyboard request bypasses the timer, while the
+    /// actual archive work stays on the serial writer. If it is busy, the
+    /// next snapshot includes every accepted edit through the latest request.
+    func saveNow() {
+        guard canSave, commitPendingTags(for: Array(tagDrafts.keys)), dirty else { return }
+        if let savingRequest {
+            if savingRequest.revision != editRevision, pendingManualRequest?.revision != editRevision {
+                pendingManualRequest = SaveRequest(revision: editRevision, snapshot: library)
+                cancelSaveDelay()
+            }
+            return
+        }
+        startBackgroundSave()
+    }
+
+    private func startBackgroundSave(_ requested: SaveRequest? = nil) {
+        guard canSave, dirty, savingRequest == nil else { return }
+        cancelSaveDelay()
+        pendingManualRequest = nil
+        lastBackgroundSave = .now
+        if saveStatus != "Saving…" { saveStatus = "Saving…" }
+        let request = requested ?? SaveRequest(revision: editRevision, snapshot: library)
+        savingRequest = request
+        writer.autosave(request.snapshot, id: request.id) { [weak self] result in
+            guard let self, self.savingRequest?.id == request.id else { return }
+            self.savingRequest = nil
+            _ = self.finishSave(result, request: request)
+            if let next = self.pendingManualRequest {
+                self.startBackgroundSave(next)
+            } else if self.autoSaveEnabled && self.editRevision != request.revision && self.saveTask == nil {
+                self.scheduleAutosave()
             }
         }
     }
 
-    private func cancelPendingAutosave() {
+    private func cancelSaveDelay() {
         saveTask?.cancel()
         saveTask = nil
-        savingRevision = nil
+        scheduledSave = nil
+    }
+
+    private func cancelPendingAutosave() {
+        cancelSaveDelay()
+        pendingManualRequest = nil
+        savingRequest = nil
     }
 
     @discardableResult func flush() -> Bool {
+        let inFlight = savingRequest
         cancelPendingAutosave()
         guard canSave else { return false }
         guard dirty else { return true }
-        return finishSave(Result { try writer.save(library) })
+        let request = SaveRequest(revision: editRevision, snapshot: library)
+        let result = Result { try writer.save(request.snapshot) }
+        if case .failure = result, let inFlight, case .success = writer.completedResult(for: inFlight.id) {
+            // The queued snapshot did reach disk. Keep it eligible for backup
+            // without treating the subsequent failed flush as a clean save.
+            recordDurable(inFlight)
+        }
+        return finishSave(result, request: request)
     }
 
-    private func finishSave(_ result: Result<Void, Error>) -> Bool {
+    private func recordDurable(_ request: SaveRequest) {
+        lastSaved = request
+        for destination in BackupDestination.allCases where needsBackup(request.revision, at: destination) {
+            backupNeedsWrite.insert(destination)
+        }
+        scheduleBackups()
+    }
+
+    private func finishSave(_ result: Result<Void, Error>, request: SaveRequest) -> Bool {
         do {
             try result.get()
-            dirty = false
-            saveStatus = "Saved on this device"
-            scheduleBackups()
+            dirty = editRevision != request.revision
+            saveStatus = dirty ? (autoSaveEnabled ? "Saving…" : "Unsaved changes") : "Saved on this device"
+            recordDurable(request)
             return true
         } catch {
             saveStatus = "Not saved — retry with ⌘S"
@@ -397,9 +545,12 @@ final class NotesStore: ObservableObject {
     func recoverPreviousVersion() {
         do {
             library = try writer.restore()
+            tagDrafts.removeAll()
+            refreshTagDraftStatus()
             cancelPendingAutosave()
             editRevision &+= 1
             serializedBytes = try LibraryArchive.encode(library).count
+            lastSaved = SaveRequest(revision: editRevision, snapshot: library)
             canSave = true
             recoveryAvailable = false
             dirty = false
@@ -444,20 +595,24 @@ final class NotesStore: ObservableObject {
 
     @discardableResult
     private func performBackup(to destination: BackupDestination, reportFailure: Bool) -> ManagedBackupResult? {
-        guard let write = backupWrite(to: destination) else { return nil }
+        guard let write = backupWrite(to: destination, snapshot: library) else { return nil }
         let result = Result { try backupQueue.sync(execute: write) }
         return finishBackup(result, to: destination, revision: editRevision, snapshotDate: library.modifiedAt,
                             reportFailure: reportFailure)
     }
 
-    private func backupWrite(to destination: BackupDestination) -> (@Sendable () throws -> ManagedBackupResult)? {
+    private func backupWrite(to destination: BackupDestination, snapshot: NoteLibrary) -> (@Sendable () throws -> ManagedBackupResult)? {
         guard let folder = backupFolder(for: destination) else { return nil }
-        return { [snapshot = library, access = backupAccesses[destination], backupOwnerID, canSave] in
+        return { [access = backupAccesses[destination], backupOwnerID, canSave] in
             guard canSave else { throw RepositoryError.recoveryRequired }
             return try withExtendedLifetime(access) {
                 try ManagedBackupWriter.write(LibraryArchive.encode(snapshot), to: folder, ownerID: backupOwnerID)
             }
         }
+    }
+
+    private func needsBackup(_ revision: UInt64, at destination: BackupDestination) -> Bool {
+        verifiedBackupRevision[destination].map { revision > $0 } ?? true
     }
 
     @discardableResult
@@ -466,10 +621,11 @@ final class NotesStore: ObservableObject {
         do {
             let result = try write.get()
             let now = Date()
-            let latest = revision == editRevision
+            verifiedBackupRevision[destination] = revision
+            let latest = revision >= (lastSaved?.revision ?? editRevision)
             // Relaunch compares modifiedAt with this date. Never mark edits
             // made during a provider write as already backed up.
-            let backedUpThrough = latest ? now : snapshotDate
+            let backedUpThrough = revision == editRevision ? now : snapshotDate
             if destination == .googleDrive { lastBackup = backedUpThrough } else { lastICloudBackup = backedUpThrough }
             preferences.set(backedUpThrough, forKey: destination.lastBackupKey)
             if latest { backupNeedsWrite.remove(destination) }
@@ -484,9 +640,21 @@ final class NotesStore: ObservableObject {
             if !latest { scheduleBackups() }
             return result
         } catch {
-            backupNeedsWrite.insert(destination)
-            backupRetryAfter[destination] = Date().addingTimeInterval(BackupSchedule.minimumInterval)
-            backupStatuses[destination] = "Backup failed; retrying in 1 minute. Your notes remain on this device."
+            let canRetry = lastSaved.map { needsBackup($0.revision, at: destination) } ?? false
+            if canRetry {
+                backupNeedsWrite.insert(destination)
+                backupRetryAfter[destination] = Date().addingTimeInterval(BackupSchedule.minimumInterval)
+            } else {
+                backupNeedsWrite.remove(destination)
+                backupRetryAfter.removeValue(forKey: destination)
+            }
+            if case ManagedBackupError.historyInspectionLimit = error {
+                backupStatuses[destination] = error.localizedDescription
+            } else if canRetry {
+                backupStatuses[destination] = "Backup failed; retrying in 1 minute. Your notes remain on this device."
+            } else {
+                backupStatuses[destination] = "Backup failed. Choose Back up now to retry."
+            }
             if reportFailure { errorMessage = "The \(destination.title) folder backup failed. Your notes remain in iNotes. \(error.localizedDescription)" }
             scheduleBackups()
             return nil
@@ -534,12 +702,14 @@ final class NotesStore: ObservableObject {
             backupTasks[destination] = Task { [weak self] in
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                 guard !Task.isCancelled, let self else { return }
-                guard let write = self.backupWrite(to: destination), let request = self.backupTasks[destination] else {
+                guard let saved = self.lastSaved, self.needsBackup(saved.revision, at: destination),
+                      let write = self.backupWrite(to: destination, snapshot: saved.snapshot),
+                      let request = self.backupTasks[destination] else {
                     self.backupTasks.removeValue(forKey: destination)
                     return
                 }
-                let revision = self.editRevision
-                let snapshotDate = self.library.modifiedAt
+                let revision = saved.revision
+                let snapshotDate = saved.snapshot.modifiedAt
                 self.backupStatuses[destination] = "Saving backup to folder…"
                 let result: Result<ManagedBackupResult, Error> = await withCheckedContinuation { continuation in
                     self.backupQueue.async {
@@ -559,8 +729,32 @@ final class NotesStore: ObservableObject {
         }
     }
 
-    func prepareForQuit() -> Bool {
-        guard flush() else { return false }
+    private func drainRequestedSaves() {
+        guard let active = savingRequest else { return }
+        let pending = pendingManualRequest
+        let result = writer.completedResult(for: active.id)
+        cancelPendingAutosave()
+        _ = finishSave(result, request: active)
+        if let pending {
+            _ = finishSave(Result { try writer.save(pending.snapshot) }, request: pending)
+        }
+    }
+
+    func handleSceneDeactivation(background: Bool) {
+        // A transient loss of focus keeps the normal, size-aware debounce.
+        // Background suspension needs a durable result for authorized edits.
+        if background {
+            _ = prepareForQuit()
+        }
+    }
+
+    func prepareForQuit(saveUnsaved: Bool = false) -> Bool {
+        if autoSaveEnabled || saveUnsaved {
+            guard commitPendingTags(for: Array(tagDrafts.keys)), flush() else { return false }
+        } else {
+            drainRequestedSaves()
+            guard canSave && !hasUnsavedChanges else { return false }
+        }
         for destination in BackupDestination.allCases where backupNeedsWrite.contains(destination) && backupFolder(for: destination) != nil {
             backupTasks.removeValue(forKey: destination)?.cancel()
             performBackup(to: destination, reportFailure: false)
@@ -580,6 +774,7 @@ final class NotesStore: ObservableObject {
     func rememberBackupFolder(_ url: URL, for destination: BackupDestination) {
         let access = BackupFolderAccess(url: url)
         backupTasks.removeValue(forKey: destination)?.cancel()
+        verifiedBackupRevision.removeValue(forKey: destination)
         backupAccesses[destination] = access
         if destination == .googleDrive { driveFolder = url; lastBackup = nil }
         else { iCloudFolder = url; lastICloudBackup = nil }
@@ -595,13 +790,20 @@ final class NotesStore: ObservableObject {
             backupPermissionErrors[destination] = BackupFolderAccess.diagnostic(error)
             errorMessage = "The \(destination.title) folder is connected for this session. Reconnect it after restarting iNotes. \(error.localizedDescription)"
         }
-        backupNow(to: destination)
+        if dirty {
+            backupNeedsWrite.insert(destination)
+            backupStatuses[destination] = "Connected. Automatic backups use your saved changes."
+            scheduleBackups()
+        } else {
+            backupNow(to: destination)
+        }
     }
 
     func disconnectDrive() { disconnectBackup(.googleDrive) }
 
     func disconnectBackup(_ destination: BackupDestination) {
         backupTasks.removeValue(forKey: destination)?.cancel()
+        verifiedBackupRevision.removeValue(forKey: destination)
         backupNeedsWrite.remove(destination)
         backupRetryAfter.removeValue(forKey: destination)
         backupSessionOnly.remove(destination)
@@ -649,7 +851,7 @@ final class NotesStore: ObservableObject {
         let id = try library.create(kind: .sheet, title: "A little space for big ideas", parentID: chapter)
         if var page = library.nodes.first(where: { $0.id == id }) {
             page.strokes = [InkStroke(points: [InkPoint(x: 385, y: 58, pressure: 0.5), InkPoint(x: 397, y: 72, pressure: 0.8), InkPoint(x: 426, y: 39, pressure: 0.6)], colorHex: "#3869B2", width: 3)]
-            page.body = "Welcome to iNotes\n\nA quiet, native home for your notes.\n\n• Organize workbooks into chapters, nested topics, and pages.\n• Type rich text and write over or alongside it with your pen.\n• Use pen, pencil, marker, highlighter, and Text on the same page.\n• Choose dotted, grid, ruled, or blank paper; your choice saves with the page.\n• Find anything with search, or keep a page in Favorites.\n• Your changes save automatically on this device.\n\nGoogle Drive\nChoose a folder in Google Drive for desktop from the cloud menu. iNotes saves versioned backups there. Import a backup on another device to bring notes across.\n\nKeyboard\n⌘N — New page\n⌘S — Save now\n⌘B / ⌘I — Bold / Italic\n⌘F — Search\n\nMake yourself at home."
+            page.body = "Welcome to iNotes\n\nA quiet, native home for your notes.\n\n• Organize workbooks into chapters, nested topics, and pages.\n• Type rich text and write over or alongside it with your pen.\n• Use pen, pencil, marker, highlighter, and Text on the same page.\n• Choose dotted, grid, ruled, or blank paper; your choice saves with the page.\n• Find anything with search, or keep a page in Favorites.\n• Auto Save is on by default. In Notebook defaults, turn it off to save changes with Save or ⌘S.\n\nGoogle Drive\nChoose a folder in Google Drive for desktop from the cloud menu. iNotes saves versioned backups there. Import a backup on another device to bring notes across.\n\nKeyboard\n⌘N — New page\n⌘S — Save now\n⌘B / ⌘I — Bold / Italic\n⌘F — Search\n\nMake yourself at home."
             try library.update(page)
         }
     }
@@ -657,6 +859,23 @@ final class NotesStore: ObservableObject {
 
 #if os(macOS)
 extension NotesStore {
+    private static func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+        guard try condition() else { throw NSError(domain: "iNotes.AutosaveChecks", code: 1,
+                                                    userInfo: [NSLocalizedDescriptionKey: message]) }
+    }
+
+    private static func wait(_ message: String, for condition: () -> Bool) throws {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        try check(condition(), message)
+    }
+
+    private static func hold(_ queue: DispatchQueue) -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
+        queue.async { _ = gate.wait(timeout: .now() + 12) }
+        return gate
+    }
+
     static func verifyScheduledWrites() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-autosave-\(UUID())")
         let suite = "io.inotes.autosave.\(UUID())"
@@ -665,27 +884,13 @@ extension NotesStore {
             preferences.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
-        func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
-            guard try condition() else { throw NSError(domain: "iNotes.AutosaveChecks", code: 1,
-                                                        userInfo: [NSLocalizedDescriptionKey: message]) }
-        }
-        func wait(_ message: String, for condition: () -> Bool) throws {
-            let deadline = Date(timeIntervalSinceNow: 5)
-            while !condition() && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
-            try check(condition(), message)
-        }
-        func hold(_ queue: DispatchQueue) -> DispatchSemaphore {
-            let gate = DispatchSemaphore(value: 0)
-            queue.async { _ = gate.wait(timeout: .now() + 12) }
-            return gate
-        }
         let store = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences)
         guard let id = store.selectedSheet?.id else { throw LibraryError.nodeNotFound }
         let reader = LibraryRepository(url: store.libraryURL)
         let gate = hold(store.writer.queue)
         defer { gate.signal() }
         store.rename(id, to: "First snapshot")
-        try wait("The main loop stays available while the local writer is held") { store.savingRevision != nil }
+        try wait("The main loop stays available while the local writer is held") { store.savingRequest != nil }
         store.rename(id, to: "Latest snapshot")
         try wait("The second debounce expires while the first snapshot is queued") { store.saveTask == nil }
         try check(store.dirty, "Queued snapshots must keep unsaved edits dirty")
@@ -694,8 +899,30 @@ extension NotesStore {
         try check(try reader.load()?.node(id: id)?.title == "Latest snapshot", "The latest revision reaches the disk")
         try check(try reader.recoverBackup().node(id: id)?.title == "First snapshot", "The prior revision is recoverable")
 
+        let manualGate = hold(store.writer.queue)
+        defer { manualGate.signal() }
+        store.rename(id, to: "Manual first")
+        store.saveNow()
+        for _ in 0..<5 { store.saveNow() }
+        try check(store.dirty && store.savingRequest?.revision == store.editRevision && store.pendingManualRequest == nil,
+                  "Save returns while the writer is held and repeats share the in-flight revision")
+        store.rename(id, to: "Manual second")
+        store.saveNow()
+        store.rename(id, to: "Manual latest")
+        store.saveNow()
+        try check(store.pendingManualRequest?.revision == store.editRevision && store.saveTask == nil,
+                  "Later requests coalesce behind the busy writer without waiting on the main thread")
+        manualGate.signal()
+        try wait("The last manual request becomes durable") { !store.dirty }
+        try check(try reader.load()?.node(id: id)?.title == "Manual latest", "The latest accepted edit is durable")
+        try check(try reader.recoverBackup().node(id: id)?.title == "Manual first",
+                  "Intermediate requests did not rotate in another recovery revision")
+        for _ in 0..<5 { store.saveNow() }
+        try check(store.savingRequest == nil && store.pendingManualRequest == nil && store.saveTask == nil,
+                  "Clean Save neither schedules nor enqueues a write")
+
         store.rename(id, to: "Automatic before explicit")
-        store.startAutosave()
+        store.startBackgroundSave()
         store.rename(id, to: "Explicit save")
         try check(store.flush(), "An explicit save drains an older queued snapshot")
         store.rename(id, to: "Still dirty")
@@ -751,6 +978,193 @@ extension NotesStore {
         try wait("An automatic save reports an external modification") { store.errorMessage != nil }
         try check(store.dirty && store.selectedSheet?.title == "Local conflict", "A failed autosave preserves local edits")
         try check(try reader.load()?.node(id: id)?.title == "External edit", "A failed autosave preserves the external file")
+
+        // Finish the write while the main actor still holds its success receipt.
+        // A synchronous flush can then encounter an external edit, and the
+        // user's retry owns a new request for the very same local revision.
+        let retryStore = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences)
+        retryStore.rename(id, to: "Manual revision")
+        retryStore.saveNow()
+        retryStore.writer.queue.sync {}
+        var changed = try reader.load()!
+        try changed.rename(id: id, title: "External after manual save")
+        try reader.save(changed)
+        try check(!retryStore.flush() && retryStore.dirty, "A later external edit blocks explicit flush")
+        try check(retryStore.lastSaved?.snapshot.node(id: id)?.title == "Manual revision"
+                  && retryStore.backupNeedsWrite.contains(.googleDrive),
+                  "A failed flush retains its preceding successful snapshot for folder backup")
+        let retryGate = hold(retryStore.writer.queue)
+        defer { retryGate.signal() }
+        retryStore.saveNow()
+        var oldReceiptDelivered = false
+        DispatchQueue.main.async { oldReceiptDelivered = true }
+        try wait("The obsolete success callback has drained") { oldReceiptDelivered }
+        try check(retryStore.dirty && retryStore.savingRequest != nil,
+                  "An old success cannot acknowledge a retry of the same revision")
+        retryGate.signal()
+        try wait("The retry receives its own result") { retryStore.savingRequest == nil }
+        try check(retryStore.dirty && retryStore.errorMessage != nil, "A failed retry keeps local changes")
+        try check(try reader.load()?.node(id: id)?.title == "External after manual save",
+                  "Manual retries preserve external changes")
+        try verifyManualOnlyWrites(in: root)
+    }
+
+    private static func verifyManualOnlyWrites(in root: URL) throws {
+        let suite = "io.inotes.manual-save.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let directory = root.appendingPathComponent("manual-library")
+        let store = NotesStore(directory: directory, preferences: preferences)
+        guard let id = store.sheetID else { throw LibraryError.nodeNotFound }
+        let reader = LibraryRepository(url: store.libraryURL)
+        try check(store.autoSaveEnabled, "Auto Save is enabled for a new preference domain")
+
+        let provider = root.appendingPathComponent("manual-provider", isDirectory: true)
+        try FileManager.default.createDirectory(at: provider, withIntermediateDirectories: true)
+        store.driveFolder = provider
+        store.rename(id, to: "Saved before switching off")
+        try check(store.flush() && store.backupTasks[.googleDrive] != nil,
+                  "A durable snapshot schedules a backup before the next edit")
+        let savedBytes = try LibraryArchive.read(from: store.libraryURL)
+        store.rename(id, to: "Pending at switch-off")
+        guard let originalDeadline = store.scheduledSave else {
+            throw LibraryError.invalidData("Expected a pending debounce before switching off Auto Save.")
+        }
+        store.setAutoSaveEnabled(false)
+        store.rename(id, to: "Unrequested edit")
+        store.handleSceneDeactivation(background: false)
+        store.handleSceneDeactivation(background: true)
+        // Observe past the actual former debounce while the provider's queued task starts.
+        while ContinuousClock.now <= originalDeadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        try check(store.dirty && store.saveTask == nil && store.savingRequest == nil,
+                  "Editing, idle, inactivity and backgrounding leave manual-only edits pending")
+        try check(try LibraryArchive.read(from: store.libraryURL) == savedBytes,
+                  "The canceled debounce and scene callbacks leave the primary archive byte-for-byte intact")
+        try wait("The queued provider backs up the previously saved snapshot") { store.lastBackup != nil }
+        guard let history = store.managedBackupDirectory(for: .googleDrive) else { throw LibraryError.nodeNotFound }
+        let exported = try FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: nil)
+        try check(exported.count == 1 && (try LibraryArchive.read(from: exported[0])) == savedBytes,
+                  "A provider scheduled before the edit copies only the durable snapshot")
+        store.disconnectDrive()
+        try check(!store.prepareForQuit() && store.dirty && (try LibraryArchive.read(from: store.libraryURL)) == savedBytes,
+                  "A quit without the user's Save leaves the unsaved edit in memory")
+
+        let gate = hold(store.writer.queue)
+        defer { gate.signal() }
+        store.rename(id, to: "Requested first")
+        store.saveNow()
+        store.rename(id, to: "Requested second")
+        store.saveNow()
+        store.rename(id, to: "Typed after Save")
+        gate.signal()
+        try wait("Both explicitly requested revisions finish on the serial writer") { store.savingRequest == nil }
+        try check(store.dirty && store.selectedSheet?.title == "Typed after Save" && store.saveTask == nil,
+                  "An older manual receipt preserves the newer unsaved edit")
+        try check(try reader.load()?.node(id: id)?.title == "Requested second" &&
+                  reader.recoverBackup().node(id: id)?.title == "Requested first",
+                  "A queued manual request writes the exact captured revision and its predecessor")
+
+        let relaunched = NotesStore(directory: directory, preferences: preferences)
+        try check(!relaunched.autoSaveEnabled && relaunched.selectedSheet?.title == "Requested second",
+                  "Relaunch restores manual-only mode and opens the most recent requested save")
+        store.saveNow()
+        store.rename(id, to: "Later unrequested edit")
+        store.handleSceneDeactivation(background: true)
+        try check(store.dirty && (try reader.load()?.node(id: id)?.title) == "Typed after Save",
+                  "Background drains an explicitly submitted write while keeping subsequent edits in memory")
+        try check(!store.prepareForQuit() && store.selectedSheet?.title == "Later unrequested edit",
+                  "A newer unrequested edit still requires a decision on quit")
+        try check(store.prepareForQuit(saveUnsaved: true) && !store.dirty &&
+                  (try reader.load()?.node(id: id)?.title) == "Later unrequested edit",
+                  "An explicit Save on quit persists the remaining edit")
+
+        // Hold both main-actor receipts until quit to exercise draining a pending request.
+        store.rename(id, to: "Manual before quit")
+        store.saveNow()
+        store.rename(id, to: "Requested before quit")
+        store.saveNow()
+        try check(store.prepareForQuit() && !store.dirty &&
+                  (try reader.load()?.node(id: id)?.title) == "Requested before quit",
+                  "Quit drains an already requested save even when it was queued behind another write")
+        store.rename(id, to: "Pending when Auto Save resumes")
+        store.setAutoSaveEnabled(true)
+        try wait("Re-enabling Auto Save persists the dirty library") { !store.dirty }
+        try check(try reader.load()?.node(id: id)?.title == "Pending when Auto Save resumes",
+                  "The re-enabled autosave writes the pending edit")
+
+        guard let previousStart = store.lastBackgroundSave else { throw LibraryError.nodeNotFound }
+        let attachment = NoteAttachment(filename: "large-page.bin", data: Data(repeating: 8, count: 6 * 1024 * 1024))
+        try check(store.update(id) { $0.attachments = [attachment] }, "Accept a larger library for autosave spacing")
+        guard let largeDeadline = store.scheduledSave else { throw LibraryError.nodeNotFound }
+        try check(previousStart.duration(to: largeDeadline) >= .seconds(8),
+                  "The changed archive size immediately expands the interval for automatic saves")
+        store.handleSceneDeactivation(background: false)
+        try check(store.dirty && store.scheduledSave == largeDeadline,
+                  "Transient inactivity preserves the size-aware schedule")
+        try check(store.prepareForQuit() && !store.dirty, "Quitting with Auto Save on flushes a large pending edit")
+        try verifyProviderSnapshotOrdering(in: root)
+    }
+
+    private static func verifyProviderSnapshotOrdering(in root: URL) throws {
+        let suite = "io.inotes.provider-order.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = NotesStore(directory: root.appendingPathComponent("provider-order-library"), preferences: preferences)
+        guard let pageID = store.sheetID else { throw LibraryError.nodeNotFound }
+        let folder = root.appendingPathComponent("provider-order-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func snapshots() throws -> [Data] {
+            guard let history = store.managedBackupDirectory(for: .googleDrive) else { throw LibraryError.nodeNotFound }
+            let files = try FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: nil)
+            return try files.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { try LibraryArchive.read(from: $0) }
+        }
+
+        let initial = try LibraryArchive.read(from: store.libraryURL)
+        let connectionGate = hold(store.writer.queue)
+        defer { connectionGate.signal() }
+        store.rename(pageID, to: "Pending when the provider connects")
+        let upcoming = try store.archiveData()
+        store.saveNow()
+        store.rememberBackupFolder(folder, for: .googleDrive)
+        defer { store.disconnectDrive() }
+        try wait("A newly connected backup folder receives the durable snapshot") { store.lastBackup != nil }
+        try check(store.dirty && (try snapshots()) == [initial],
+                  "Connecting a provider while Auto Save is on backs up only the existing disk version")
+        // Make the ordinary provider interval due without waiting a minute.
+        store.lastBackup = nil
+        connectionGate.signal()
+        try wait("The connected provider follows the completed local save") {
+            !store.dirty && store.lastBackup != nil && store.backupTasks[.googleDrive] == nil
+        }
+        try check(try snapshots() == [initial, upcoming], "The newly durable edit advances the provider's history")
+
+        store.setAutoSaveEnabled(false)
+        let gate = hold(store.writer.queue)
+        defer { gate.signal() }
+        store.rename(pageID, to: "Earlier local Save")
+        let local = try store.archiveData()
+        store.saveNow()
+        store.rename(pageID, to: "Newer Back up now")
+        let manualBackup = try store.archiveData()
+        store.backupNow(to: .googleDrive)
+        let afterBackup = try snapshots()
+        try check(afterBackup.last == manualBackup && store.dirty,
+                  "Back up now writes the requested newer page without saving it locally")
+        gate.signal()
+        try wait("The earlier local Save completes after the newer Back up now") { store.savingRequest == nil }
+        try check(try LibraryArchive.read(from: store.libraryURL) == local && store.dirty &&
+                  !store.backupNeedsWrite.contains(.googleDrive) && store.backupTasks[.googleDrive] == nil,
+                  "The older local receipt cannot enqueue an automatic backup over the newer explicit backup")
+        try check(try snapshots() == afterBackup, "The newer manual archive remains the latest copy")
+
+        store.lastBackup = nil
+        store.rename(pageID, to: "New durable revision after Back up now")
+        let newer = try store.archiveData()
+        store.saveNow()
+        try wait("A newer durable revision still reaches the automatic backup destination") {
+            !store.dirty && store.lastBackup != nil && store.backupTasks[.googleDrive] == nil
+        }
+        try check(try snapshots() == afterBackup + [newer], "The next automatic archive advances the manual backup history")
     }
 }
 

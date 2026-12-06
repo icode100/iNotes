@@ -115,6 +115,12 @@ struct NotebookDefaultsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Notebook defaults").font(.title2.bold())
             Form {
+                Section {
+                    AutoSaveToggle(store: store)
+                } footer: {
+                    Text(store.autoSaveEnabled ? "The Auto Save setting takes effect immediately."
+                         : "Use Save or ⌘S before leaving iNotes. This setting takes effect immediately.")
+                }
                 Section("When selecting a drawing tool") {
                     Picker("Tool", selection: $tool) {
                         ForEach(tools, id: \.self) { item in
@@ -220,5 +226,14 @@ struct NotebookDefaultsView: View {
         case .diagram: return "Shapes and arrows"
         default: return item.rawValue.capitalized
         }
+    }
+}
+
+struct AutoSaveToggle: View {
+    @ObservedObject var store: NotesStore
+
+    var body: some View {
+        Toggle("Auto Save", isOn: Binding(get: { store.autoSaveEnabled }, set: store.setAutoSaveEnabled))
+            .accessibilityIdentifier("library-auto-save")
     }
 }

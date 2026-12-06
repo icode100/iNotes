@@ -68,13 +68,6 @@ enum MacHeadingFieldRole: Hashable {
     var placeholder: String { self == .title ? "Page title" : "Add tags, separated by commas" }
 }
 
-/// A nonpublished copy lets disappearance commit the latest native draft even
-/// when SwiftUI has not yet rebuilt a closure after the last editing event.
-@MainActor
-final class MacHeadingFieldDraft {
-    var text = ""
-}
-
 @MainActor
 final class MacHeadingNativeTextField: NSTextField {
     let role: MacHeadingFieldRole
@@ -158,7 +151,6 @@ struct MacHeadingField: NSViewRepresentable {
     @Binding var text: String
     let role: MacHeadingFieldRole
     var isReadOnly = false
-    var nativeDraft: MacHeadingFieldDraft? = nil
     var onCommit: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -166,7 +158,6 @@ struct MacHeadingField: NSViewRepresentable {
     func makeNSView(context: Context) -> MacHeadingFieldView {
         let view = MacHeadingFieldView(role: role)
         view.field.stringValue = text
-        nativeDraft?.text = text
         context.coordinator.attach(to: view.field)
         return view
     }
@@ -194,7 +185,6 @@ struct MacHeadingField: NSViewRepresentable {
         let editor = field.currentEditor() as? NSTextView
         // A model or theme refresh must not replace an active IME marked range.
         guard editor?.hasMarkedText() != true else { return }
-        nativeDraft?.text = text
         guard field.stringValue != text || (editor != nil && editor?.string != text) else { return }
         let selection = editor?.selectedRange()
         field.stringValue = text
@@ -273,7 +263,6 @@ struct MacHeadingField: NSViewRepresentable {
         private func publish(_ raw: String, editor: NSTextView?, commit: Bool = false) {
             guard !applyingValue, !parent.isReadOnly, let field, field.isEnabled,
                   field.isEditable, editor?.hasMarkedText() != true else { return }
-            parent.nativeDraft?.text = raw
             if parent.text != raw { parent.text = raw }
             if commit { parent.onCommit?(raw) }
         }

@@ -39,10 +39,11 @@ private struct HeadingFieldDiagnosticView: View {
                         store.rename(sheetID, to: candidate)
                         return store.library.node(id: sheetID)?.title == candidate
                     }
-                    TagsField(tags: store.binding(sheetID, \.tags, fallback: []))
+                    TagsField(store: store, pageID: sheetID)
                         .disabled(state.readOnly)
                 }.id(state.identity)
             }
+            LibrarySaveButton(store: store, placement: .workspace)
             Spacer(minLength: 0)
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .preferredColorScheme(state.dark ? .dark : .light)
@@ -1436,7 +1437,9 @@ enum EditorDiagnostics {
         }
         guard let originalContent = store.library.node(id: sheetID)?.pageContent else { throw Failure(description: "Missing heading page content") }
         let state = HeadingFieldDiagnosticState()
-        let host = NSHostingView(rootView: HeadingFieldDiagnosticView(store: store, state: state, sheetID: sheetID))
+        let saveControls = WorkspaceDiagnosticControls()
+        let host = NSHostingView(rootView: HeadingFieldDiagnosticView(store: store, state: state, sheetID: sheetID)
+            .environment(\.workspaceDiagnosticControls, saveControls))
         host.frame = NSRect(x: 0, y: 60, width: 560, height: 190)
         host.autoresizingMask = [.width]
         let outer = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 280))
@@ -1606,6 +1609,38 @@ enum EditorDiagnostics {
         waitUntil { store.library.node(id: sheetID)?.tags == ["math", "physics", "café"] }
         try check(store.library.node(id: sheetID)?.tags == ["math", "physics", "café"],
                   "native Return commits parsed tags through the actual component")
+        store.setAutoSaveEnabled(false)
+        try check(store.flush(), "record the pre-draft archive in manual-only mode")
+        let beforeTagSave = try LibraryArchive.read(from: store.libraryURL)
+        tagsEditor = try focus(controls.tags)
+        try replace(tagsEditor, "review,  café")
+        try check(store.hasUnsavedChanges && !store.dirty && !store.prepareForQuit(),
+                  "a focused tag-only draft requires a manual quit decision without changing stored tags")
+        store.handleSceneDeactivation(background: true)
+        let afterBackground = try LibraryArchive.read(from: store.libraryURL)
+        try check(afterBackground == beforeTagSave, "backgrounding preserves the last saved archive with a tag-only draft")
+        tagsEditor.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: tagsEditor.selectedRange())
+        let marked = tagsEditor.markedRange(), selection = tagsEditor.selectedRange(), history = tagsEditor.undoManager
+        waitUntil { saveControls.control("library-save-workspace")?.isEnabled == true }
+        try check(tagsEditor.hasMarkedText() && saveControls.control("library-save-workspace")?.perform() == true,
+                  "a tag-only draft enables the mounted Save button during native composition")
+        waitUntil { !store.hasUnsavedChanges }
+        let tagRepository = LibraryRepository(url: store.libraryURL)
+        let manuallySavedTags = try tagRepository.load()?.node(id: sheetID)?.tags
+        try check(manuallySavedTags == ["review", "café"] && window.firstResponder === tagsEditor &&
+                  tagsEditor.hasMarkedText() && tagsEditor.markedRange() == marked &&
+                  tagsEditor.selectedRange() == selection && tagsEditor.undoManager === history,
+                  "Save persists accepted tags while preserving the active field editor, composition, selection and undo manager")
+        tagsEditor.insertText("かな", replacementRange: tagsEditor.markedRange())
+        try check(!store.prepareForQuit() && store.prepareForQuit(saveUnsaved: true),
+                  "Save and Quit accepts the completed tag composition after manual quit was declined")
+        let confirmedTags = try tagRepository.load()?.node(id: sheetID)?.tags
+        try check(confirmedTags == ["review", "caféかな"], "the explicit quit save includes the focused tags")
+        store.setAutoSaveEnabled(true)
+        try replace(tagsEditor, "auto, quit")
+        try check(store.prepareForQuit(), "Auto Save on quit accepts a focused native tags draft")
+        let autosavedTags = try tagRepository.load()?.node(id: sheetID)?.tags
+        try check(autosavedTags == ["auto", "quit"], "the auto-save quit snapshot includes the focused native tags")
         tagsEditor = try focus(controls.tags)
         try replace(tagsEditor, "algebra, विश्लेषण")
         _ = try focus(unrelated)

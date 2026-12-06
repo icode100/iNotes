@@ -1,5 +1,12 @@
 # iNotes
 
+In the **1.6.0 local candidate**, choose **Paper and appearance → Page template → Save page as template…**.
+The template includes its text, handwriting, images, diagrams, tables, equations,
+attachments and paper guides. Choose its name under **Create a new page** to get
+an independent copy. Choose **Workbook page template…** to use it for every new
+page in that workbook, including pages in nested topics. Other workbooks keep
+their own defaults. Saved templates travel with a library backup.
+
 **iNotes 1.5.1, build 2032** keeps five recent copies during a burst of
 same-day backups. Daily and weekly recovery points use the device's backup
 time, and unusually future-dated files are kept for review.
@@ -202,7 +209,8 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use version 1.5.1, build 2032.
+The public installer is version 1.5.1, build 2032. Local packaging defaults
+target the 1.6.0 candidate, build 2033.
 Earlier 1.5.1 installers are available for [build 2031](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2031-arm64.dmg),
 [build 2030](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2030-arm64.dmg),
 [build 2029](https://github.com/icode100/iNotes/releases/download/v1.5.1/iNotes-1.5.1-build2029-arm64.dmg) and
@@ -255,6 +263,28 @@ A successful folder write confirms a local/provider write; it does not confirm a
 ## Data and recovery
 
 The local library is `~/Library/Application Support/iNotes/Library.json`; the previous saved version is `Library.previous.json`. Use **File → Show Library in Finder**. A malformed primary library is kept intact and saves pause. If a valid previous version exists, **Backups → Recover previous local version…** preserves the damaged file before restoring it. Always keep independent exported backups.
+
+**Auto Save** is on by default. In 1.6 it waits for a 650 ms pause in editing.
+Frequent saves are spaced at least four seconds apart, with longer intervals
+for larger libraries. For example, a 16 MiB library gets about 16 seconds
+between automatic saves. The toolbar **Save** button and **⌘S** save pending
+edits immediately in the background. Repeated Save actions on a clean library
+leave the archive and its recovery copy untouched.
+
+Turn off **Auto Save** in **Notebook defaults** or the Mac **File** menu to
+choose when to save. Unsaved edits then stay in memory when you switch apps.
+On Mac, quitting with unsaved changes offers a choice to save, discard or
+cancel. On iPad, tap **Save** before closing the app to keep your work.
+
+On filesystems that support cloning, iNotes preserves the previous version by
+sharing the original file’s data blocks. For small changes to larger archives,
+it also reuses unchanged blocks in the new primary file. It verifies the
+completed archive before making it current. If the managed backup folder exceeds
+2,048 entries, choose another folder or export a backup while organizing it.
+
+Version 1.6 reads library formats 1 through 7. Saving the first custom template
+promotes the library to format 7. Opening it then requires iNotes 1.6 or later,
+including after the last template is removed.
 
 iNotes 1.5.1 reads library formats 1 through 6. New libraries start in format 2, which supports positioned text and equations. Images require format 3 and basic diagrams require format 4. Custom table dimensions, arrowheads and attachment options require format 5. Coloring equations, tinting images, styling diagram labels, or storing deliberately near-white text uses format 6. Opening these libraries requires iNotes 1.5.1 or later, even after you remove those styles. The iPad app opens pages containing images or diagrams read-only.
 

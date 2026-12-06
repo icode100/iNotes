@@ -48,6 +48,7 @@ struct iNotesApp: App {
                 }
                 print(try StoreDiagnostics.run())
                 print(try StoreDiagnostics.runSheetNumberingChecks())
+                print(try StoreDiagnostics.runPageTemplateChecks())
                 print(try StoreDiagnostics.runHierarchyChecks())
                 print(try BackupDiagnostics.run())
                 print("iNotes self-check passed: hierarchy, atomic save, reload, archive round-trip; \(ProcessInfo.processInfo.operatingSystemVersionString)")
@@ -81,8 +82,16 @@ struct iNotesApp: App {
                     _ = toolShortcutMonitor
                     delegate.store = store
                     updater.prepareForInstallation = { [weak store = store] in
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                        return store?.prepareForQuit() ?? false
+                        guard let store else { return false }
+                        guard !NSApp.windows.contains(where: { ($0.firstResponder as? NSTextView)?.hasMarkedText() == true }) else {
+                            return false
+                        }
+                        let checkManualSave = !store.autoSaveEnabled && store.hasUnsavedChanges
+                        if checkManualSave, !store.prepareForQuit() { return false }
+                        // Ending an active tag edit can publish a new revision.
+                        guard NSApp.keyWindow?.makeFirstResponder(nil) != false else { return false }
+                        if checkManualSave { return !store.hasUnsavedChanges }
+                        return store.prepareForQuit()
                     }
                 }
                 #endif
@@ -99,14 +108,19 @@ struct iNotesApp: App {
         .windowToolbarStyle(.unified)
         #endif
         .commands {
+            CommandGroup(replacing: .saveItem) {
+                // A shortcut immediately after typing can precede a native
+                // menu refresh. The store skips clean and repeated requests.
+                Button("Save", action: store.saveNow).keyboardShortcut("s", modifiers: .command)
+                AutoSaveToggle(store: store)
+            }
             #if os(macOS)
             NotesCommands(store: store, updater: updater)
             #endif
             FloatingPageCommands()
         }
         .onChange(of: phase) { _, value in
-            if value == .background { _ = store.prepareForQuit() }
-            else if value != .active { _ = store.flush() }
+            if value != .active { store.handleSceneDeactivation(background: value == .background) }
         }
     }
 }
@@ -114,6 +128,76 @@ struct iNotesApp: App {
 #if os(macOS)
 @MainActor
 enum StoreDiagnostics {
+    static func runPageTemplateChecks() throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-templates-\(UUID())")
+        let suite = "io.inotes.template-diagnostics.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            preferences.removePersistentDomain(forName: suite)
+        }
+        let store = NotesStore(directory: directory, preferences: preferences)
+        guard let source = store.selectedSheet else { throw LibraryError.nodeNotFound }
+        var defaults = store.notebookDefaults
+        defaults.paper = .grid
+        defaults.template = .centerDivider
+        store.saveNotebookDefaults(defaults)
+        guard store.update(source.id, { page in
+            page.body = "Weekly agenda"
+            page.paperStyle = .ruled
+            page.pageTemplate = .leftMargin
+            page.templateLinePattern = .dashed
+        }), store.savePageTemplate(from: source.id, name: "Meeting"),
+              let template = store.library.savedPageTemplates.first else { throw LibraryError.invalidData("Template capture failed.") }
+        store.update(source.id) { $0.body = "Updated source" }
+        store.create(.workbook, title: "Meetings", parent: nil)
+        guard let workbook = store.folderID else { throw LibraryError.nodeNotFound }
+        store.setDefaultPageTemplate(template.id, for: workbook)
+        store.create(.chapter, title: "Chapter", parent: workbook)
+        guard let chapter = store.folderID else { throw LibraryError.nodeNotFound }
+        store.create(.topic, title: "Team", parent: chapter)
+        guard let topic = store.folderID else { throw LibraryError.nodeNotFound }
+        store.create(.sheet, parent: topic)
+        guard let copy = store.selectedSheet, copy.id != source.id, copy.title.isEmpty,
+              copy.body == "Weekly agenda", copy.paperStyle == .ruled, copy.pageTemplate == .leftMargin,
+              copy.templateLinePattern == .dashed, copy.parentID == topic, copy.sheetNumber == 1,
+              store.library.node(id: source.id)?.body == "Updated source" else {
+            throw LibraryError.invalidData("New pages must copy the workbook template and its paper.")
+        }
+        store.create(.sheet, parent: topic, usingTemplate: .blank)
+        guard let blank = store.selectedSheet, blank.body.isEmpty, blank.paperStyle == .grid,
+              blank.pageTemplate == .centerDivider, blank.sheetNumber == 2 else {
+            throw LibraryError.invalidData("The empty-page action must use the device’s starting paper.")
+        }
+        store.setDefaultPageTemplate(nil, for: workbook)
+        store.create(.sheet, parent: chapter, usingTemplate: .saved(template.id))
+        guard let explicit = store.selectedSheet, explicit.id != copy.id, explicit.pageContent == copy.pageContent,
+              explicit.paperStyle == copy.paperStyle, store.flush() else {
+            throw LibraryError.invalidData("An explicit template must work without a workbook default.")
+        }
+        let reopened = NotesStore(directory: directory, preferences: preferences)
+        guard let reopenedExplicit = reopened.library.node(id: explicit.id), let reopenedCopy = reopened.library.node(id: copy.id),
+              reopenedExplicit.pageContent == explicit.pageContent, reopenedCopy.pageContent == copy.pageContent,
+              reopened.library.savedPageTemplates.first?.content == copy.pageContent else {
+            throw LibraryError.invalidData("Reopening must preserve the template and its independent pages.")
+        }
+        reopened.setDefaultPageTemplate(template.id, for: workbook)
+        reopened.removePageTemplate(template.id)
+        reopened.create(.sheet, parent: topic)
+        guard reopened.errorMessage == nil, reopened.library.savedPageTemplates.isEmpty,
+              reopened.library.node(id: workbook)?.defaultPageTemplateID == nil,
+              reopened.selectedSheet?.pageTemplate == defaults.template, reopened.selectedSheet?.body.isEmpty == true,
+              reopened.library.node(id: explicit.id) == reopenedExplicit, reopened.library.node(id: copy.id) == reopenedCopy else {
+            throw LibraryError.invalidData("Removing a saved template must preserve existing pages and reset affected defaults.")
+        }
+        let before = reopened.library, selected = reopened.sheetID
+        reopened.create(.sheet, parent: topic, usingTemplate: .saved(template.id))
+        guard reopened.errorMessage != nil, reopened.library == before, reopened.sheetID == selected, reopened.flush() else {
+            throw LibraryError.invalidData("An unavailable template must preserve the library and selection.")
+        }
+        return "Page template store checks passed, including workbook defaults, explicit and empty pages, reopen and deletion."
+    }
+
     /// Exercise numbering and native-list move offsets without creating a UI window.
     static func runSheetNumberingChecks() throws -> String {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-numbering-check-\(UUID())")
@@ -424,15 +508,36 @@ enum StoreDiagnostics {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: NotesStore?
+    private var handlingQuit = false
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }
+        guard !handlingQuit else { return .terminateCancel }
+        handlingQuit = true
+        defer { handlingQuit = false }
         if store.prepareForQuit() { return .terminateNow }
+        if !store.autoSaveEnabled && store.hasUnsavedChanges {
+            let alert = NSAlert()
+            alert.messageText = "Save your changes before quitting iNotes?"
+            alert.informativeText = "Auto Save is off. Discarding changes keeps the last saved version of your library."
+            alert.addButton(withTitle: "Save and Quit")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: "Discard and Quit").hasDestructiveAction = true
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                if store.prepareForQuit(saveUnsaved: true) { return .terminateNow }
+            case .alertThirdButtonReturn:
+                return .terminateNow
+            default:
+                return .terminateCancel
+            }
+        }
         let alert = NSAlert()
         alert.messageText = "Your latest changes could not be saved"
         alert.informativeText = "Keep iNotes open and export a backup from the File menu before quitting."
         alert.addButton(withTitle: "Keep iNotes Open")
         alert.addButton(withTitle: "Quit Without Saving")
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 }
 #endif

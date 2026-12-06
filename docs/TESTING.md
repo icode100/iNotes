@@ -1,5 +1,227 @@
 # Validation
 
+## iNotes 1.6.0 local QA — 6 December 2026
+
+The working tree based on `5600fa9` adds saved page templates, per-workbook
+defaults, grouped autosaves and copy-on-write recovery files on supported
+filesystems. The published comparison build is 1.5.1/build 2032.
+
+### Local QA build 1 — page templates and automatic writes
+
+On macOS 27.2.1 (26B131), the Command Line Tools standalone runner passed
+155 core tests. Template fixtures covered mixed page content, attachment and
+connector preservation, independent copies, workbook defaults, archive
+imports, format 7 validation and atomic rejection at the 64 MiB limit.
+Recovery fixtures covered prior file independence, failed recovery-file
+rotation, external changes and damaged-library restoration.
+
+The Standard security review of the comparison source found that an owner’s
+managed folder could keep accumulating archives once it exceeded the
+2,048-entry inspection bound. Directory contents can also come from a
+connected provider. The candidate stops before writing or pruning in that
+case. A small injected inspection budget exercised repeated retries, unchanged
+files and a healthy independent destination. The initial fixture compared URL
+spellings from the temporary directory and file coordinator. Comparing entry
+names within that directory and checking every original file’s bytes passed.
+
+An optimized Mac harness drove the real `NotesStore` against the same
+1,050,056-byte seed library in two temporary directories on APFS. It made eight
+edits one second apart, watched the primary and recovery files, then reopened
+both archives. Each contained its expected revision and 786,432-byte attachment.
+
+| Eight-edit session | Published source | 1.6 candidate |
+| --- | ---: | ---: |
+| Primary archive replacements | 8 | 3 |
+| Recovery file replacements | 8 | 3 |
+| New primary archive payload (bytes) | 8,400,441 | 3,150,166 |
+| macOS process disk-I/O bytes written | 16,842,752 | 3,158,016 |
+| Additional replacements during five idle seconds | 0 | 0 |
+
+The last primary contained edit 8 in both cases. The recovery copy contained
+the prior saved revision, edit 7 on the baseline and edit 5 on the candidate.
+A separate observer found shared APFS data blocks in all three candidate
+recovery pairs and none of the eight baseline pairs. The 81% reduction in
+process-accounted writes applies to this workload. Physical NAND writes,
+device endurance and cloud traffic remain unmeasured.
+
+A second QA 1 workload made 31 edits at 0.2-second intervals. Continuous
+editing reached a durable checkpoint at edit 21, about four seconds in. An
+explicit save followed by a fresh reload took 5.46 ms in the final QA app and recovered
+edit 31. The previous version still held edit 21.
+
+The ad hoc signed ARM64 QA app is version 1.6.0, QA build 1, bundle identifier
+`io.inotes.qa.v160.template`. Its executable SHA-256 is
+`778bd48929ba406360130b8ad98cb4bdda0ea6bec70561e6c8e673a654c51c69`.
+The QA configuration uses a separate temporary library, a disconnected updater
+and temporary diagnostic entry points. The local bundle passed strict
+signature verification. Its storage check reopened its own QA library.
+All 26 iPad target app source files type-checked against UIKit/PencilKit
+through Mac Catalyst in Debug and Release. iPad simulator execution and
+physical-device testing remain outstanding.
+
+The packaged app passed the template/store, backup and 33 PDF/ZIP checks. Its
+first full native run from `dist` passed 1,374 editor checks and the scheduled
+save checks, then timed out waiting for the fresh Full Page window's docked
+toolbar. The earlier instrumented build passed that assertion. The cause of
+the timeout is undetermined. A standalone repeat from the identical signed QA
+1 executable passed 1,374 editor checks (429 diagram), 2,381 workspace, 32
+equation, 9 shortcut, 12 ruled-text and 33 PDF/ZIP checks. Store, templates,
+scheduled saves, backup integration and page numbering passed as well.
+
+### Local QA build 2 — manual Save
+
+The toolbar and Command-S share the same background save request. QA 2
+retains the earlier 650 ms quiet period throughout uninterrupted
+typing. This removes the extra mid-stream checkpoint measured in QA 1.
+A native queue fixture holds the writer while multiple requests arrive, then checks
+the latest page and the prior recovery revision. A separate conflict fixture
+delivers an old success callback during a same-revision retry following an
+external change. Each callback belongs to a specific write request.
+
+The build 2032 comparison source has the same `InkEditor`,
+`UnifiedPageEditor`, `NotesStore`, `NoteLibrary` and `LibraryRepository`
+sources as handwriting build 2030. The 2030 release record below documents
+the original pen-lift, clipped redraw and autosave measurements.
+
+In a fixed 15-second observation window with eight edits at one-second
+intervals and no connected backup provider, the published baseline made eight
+local saves (0.533/s) and the QA 2 candidate made three (0.200/s). macOS
+accounted for 1,122,850 bytes/s and 210,534 bytes/s respectively. These rates
+include the five-second idle check and represent this 1.05 MB library.
+
+The handwriting fixture mounted the normal SwiftUI workspace and native Mac
+editor with 500 strokes and 40,000 points. Each trial added 20 characters and
+20 strokes and issued 10 manual saves. Trial order was baseline, candidate,
+candidate, baseline. Both versions reopened with all text, all 520 strokes
+and the expected lift positions. The editor retained its identity and focus.
+
+| Measured time (ms), range across two runs | Published baseline | Final QA 2 |
+| --- | ---: | ---: |
+| Manual Save handler, median | 35.175–35.870 | 0.011 |
+| Manual Save handler, p95 | 36.318–40.167 | 0.014–0.015 |
+| Native text input, p95 | 0.581–0.616 | 0.562–0.582 |
+| Native pen-lift handler, p95 | 0.235–0.249 | 0.250–0.255 |
+| Main-loop callback interval, p95 | 58.824–62.555 | 45.000–47.329 |
+
+The Save handler returns before the background write completes. Callback
+intervals include the full workload. Physical stylus delivery and visible
+screen latency were outside this synthetic AppKit measurement.
+
+The packaged QA 2 app passed 1,374 editor, 2,392 workspace, 32 equation,
+9 shortcut, 12 ruled-text and 33 PDF/ZIP checks, along with store, template,
+scheduled-save and backup checks. Its executable SHA-256 is
+`0b9e2e3fd123711d8e4e9f0ad3d4109a7ce7bc2ab8285044d1d6c1a64fe0e4db`.
+
+### Local QA build 3 — Auto Save, manual-only mode and SSD writes
+
+Auto Save keeps the 650 ms editing pause and spaces recurring writes by the
+larger of four seconds and one second per MiB of serialized library size.
+The first save after an idle interval, explicit Save and a required lifecycle
+flush can occur sooner. A manual-only edit stays in memory until saved.
+Automatic provider backups use locally saved revisions.
+
+A preliminary QA 3 run exercised size-based pacing and cloned recovery files.
+With a 12,584,517-byte library, eight edits one second apart, no provider and
+a 15-second observation window, the published baseline made eight saves and
+wrote 201,392,128 process-accounted bytes. QA 3 made two saves and wrote
+25,174,016 bytes. The second automatic save settled at 12.733 seconds. The
+last edit and both attachments reopened correctly. The subsequent APFS primary
+optimization reuses matching 16 KiB blocks when at least half of a 256 KiB
+or larger archive can be retained. It compares the complete staged file
+with the intended archive before atomic replacement.
+
+The final core suite passed 156 tests. In the additional repository test,
+sparse edits, growth, truncation and a broad payload replacement produced
+byte-for-byte correct primary and recovery archives. An open descriptor to
+the former primary retained its original contents through every replacement.
+The test also replaced a read-only primary in a writable directory as a
+non-root user.
+
+The ad hoc signed ARM64 QA 3 app uses the bundle identifier
+`io.inotes.qa.v160.template3`, its own temporary library and a disconnected
+updater. Its executable SHA-256 is
+`f688a3cd22c42b9d38f4f043e10a4d4278c4acf91944ab1fdde7947ca1a407cf`.
+Debug and Release type-checks passed for all 26 iPad app sources via
+Mac Catalyst. This Mac has the Command Line Tools without an iPad simulator.
+
+The final signed app and the baseline each processed eight edits one second
+apart on copies of the same seed files on APFS, without a connected provider.
+Each observation lasted 15 seconds and allowed the last autosave to finish
+without a manual flush. A separate five-second idle check observed zero
+additional replacements.
+
+| Serialized library | Version | Completed local saves | Process bytes written | Average bytes/s | Highest sampled one-second write volume |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1,050,056 bytes | Build 2032 source | 8 | 16,842,752 | 1,122,850 | 4,210,688 bytes |
+| 1,050,056 bytes | QA 3 | 3 | 61,440 | 4,096 | 20,480 bytes |
+| 12,584,517 bytes | Build 2032 source | 8 | 201,392,128 | 13,426,142 | 50,348,032 bytes |
+| 12,584,517 bytes | QA 3 | 2 | 25,174,016 | 1,678,268 | 12,587,008 bytes |
+
+The total measured reduction was 99.64% for the smaller fixture and 87.5%
+for the larger one. In the larger run, changes in encoded timestamp length
+shifted the attachment bytes, so both saves used a full primary replacement.
+The last save finished at 12.746 seconds. Both generations of both archives
+reopened with their expected edits and attachment contents. All observed
+QA 3 recovery files shared blocks with their former primaries. These numbers
+measure macOS process I/O. Actual SSD writes and endurance depend on the
+filesystem and device.
+
+With Auto Save off, the same eight edits to the 1,050,056-byte seed produced
+zero primary or recovery replacements and zero process-accounted writes over
+15 seconds. The active app held edit 8 and a fresh reader saw edit 0. After
+manual Save, edit 8 reopened in 18.584 ms and recovery retained edit 0.
+The next five idle seconds produced zero writes. In a separate run, 32 Save
+requests on a clean library made zero writes, and one dirty Save made the
+new revision available to a fresh reader in 10.993 ms.
+
+The mounted SwiftUI scene dispatched its single File → Save keyboard
+command through the native menu. The app saved the edit and retained the
+caret with Auto Save both on and off. Selecting File → Auto Save changed
+the preference for a freshly opened store.
+
+The final 500-stroke handwriting trial started with 40,000 points and added
+20 characters and 20 native strokes. Trials ran in baseline, candidate,
+candidate, baseline order. With automatic saving alone, each run observed
+three automatic primary replacements, with two text events and two pen
+lifts delivered while a write was pending. All trials reopened the expected
+text, 520 strokes and lift endpoints.
+
+| Native handler time (ms), range across two runs | Build 2032 source | QA 3 |
+| --- | ---: | ---: |
+| Typing with Auto Save on, p95 | 1.269 | 1.225–1.231 |
+| Pen lift with Auto Save on, p95 | 0.202–0.203 | 0.213–0.226 |
+| Pen lift with Auto Save on, maximum | 1.016–1.072 | 0.528–0.766 |
+| Manual Save under input load, median | 35.930–36.145 | 0.011 |
+| Manual Save under input load, p95 | 43.750–44.181 | 0.015–0.016 |
+
+Manual Save timing measures how long the command occupies the UI thread.
+The write continues in the background. Physical stylus input and visible
+compositor latency require separate testing.
+
+The first complete-suite attempt passed 1,384 native editor checks (429
+diagram), scheduled saves and provider ordering, 32 equation, 9 shortcut
+and 12 ruled-text checks. It then stopped at the workspace assertion for
+the editor's leading inset after passively hiding the native sidebar.
+The trace showed the sidebar marked collapsed while its former 189.5-point
+inset still occupied the editor's leading edge.
+
+A full repeat using the identical signed QA 3 executable and fresh temporary
+notes passed in 181.3 seconds. It passed the original sidebar assertion,
+1,384 editor and 2,392 workspace checks, along with all 33 PDF/ZIP checks.
+Page templates and workbook defaults, 62 sheet-numbering/store checks,
+the focused tag draft, provider ordering, manual and automatic saves,
+backup integration and the updater configuration checks also passed.
+The cause of the first sidebar failure remains undetermined. On 6 December
+2026 the user tested templates, manual Save and Auto Save in this local
+QA 3 build, confirmed they worked and authorized pushing the source and
+publishing v1.6.0. All 89 frozen source, test, project and package files
+matched the release working tree before the push.
+
+The completed Standard scan was `ebc20952-02be-4913-bbf2-05f43706b6b1`
+on the pre-1.6 source. Its single Medium finding and the regression check
+are recorded under QA 1 above. The previously registered Deep scan
+(`ee2d80fd-8347-4238-9fbf-68867725a44a`) still showed discovery at handoff.
+
 ## iNotes 1.5.1 / build 2032 — 5 December 2026
 
 The user approved build 2032 after the public build 2031 smoke test found a

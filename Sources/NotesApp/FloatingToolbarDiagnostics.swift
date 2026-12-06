@@ -90,8 +90,8 @@ enum FloatingToolbarDiagnostics {
             try? FileManager.default.removeItem(at: directory)
         }
         guard let pageID = store.selectedSheet?.id else { throw WorkspaceDiagnostics.Failure(description: "Missing disposable floating toolbar page") }
-        let seed = "Toolbar fixture", suffix = " edited"
-        store.update(pageID) { $0.body = seed; $0.richTextRTF = nil }
+        let initialText = "Toolbar", seed = initialText + " fixture", suffix = " edited"
+        store.update(pageID) { $0.body = initialText; $0.richTextRTF = nil }
         _ = NSApplication.shared
         let controls = WorkspaceDiagnosticControls()
         let presentation = EditorPresentation()
@@ -135,14 +135,17 @@ enum FloatingToolbarDiagnostics {
               let manager = page.textView.undoManager else { throw WorkspaceDiagnostics.Failure(description: "Missing native floating toolbar page") }
         let editor = page.textView
         try check(!visible("floating.bubble") && window.makeFirstResponder(editor), "windowed text can take focus before any preference change")
-        editor.setSelectedRange(NSRange(location: (seed as NSString).length, length: 0))
-        editor.breakUndoCoalescing()
-        manager.beginUndoGrouping()
-        editor.insertText(suffix, replacementRange: editor.selectedRange())
-        editor.breakUndoCoalescing()
-        manager.endUndoGrouping()
-        try wait("native typing creates the page's undo action") { store.selectedSheet?.body == seed + suffix && manager.canUndo }
-        let caret = editor.selectedRange()
+        func typeText(_ text: String) {
+            editor.breakUndoCoalescing()
+            manager.beginUndoGrouping()
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            editor.breakUndoCoalescing()
+            manager.endUndoGrouping()
+        }
+        editor.setSelectedRange(NSRange(location: (initialText as NSString).length, length: 0))
+        typeText(" fixture")
+        try wait("native typing creates the page's undo action") { store.selectedSheet?.body == seed && manager.canUndo }
+        let windowedCaret = editor.selectedRange()
         scroll.setMagnification(1.18, centeredAt: CGPoint(x: page.visibleRect.midX, y: page.visibleRect.midY))
         let zoom = scroll.magnification
         func checkPage(_ context: String) throws {
@@ -156,6 +159,29 @@ enum FloatingToolbarDiagnostics {
                 expectedFullPage: true, expectedSheetsVisible: presentation.sheetsVisible) == true &&
                 visible("page.history.undo") && !visible("floating.bubble")
         }
+        let dockedSave = "library-save-docked"
+        try check(editor.selectedRange() == windowedCaret && manager.canUndo && store.flush(),
+                  "entering Full Page preserves the editor selection and its first undoable edit")
+        try wait("docked Save is disabled for a clean library") { visible(dockedSave) && button(dockedSave)?.isEnabled == false }
+        try check(window.makeFirstResponder(editor), "the docked Save fixture edits the active native page")
+        typeText(suffix)
+        let caret = editor.selectedRange()
+        try wait("accepted native text enables docked Save") {
+            store.dirty && store.selectedSheet?.body == seed + suffix && button(dockedSave)?.isEnabled == true
+        }
+        let accepted = try store.archiveData()
+        let beforeSave = try LibraryArchive.read(from: store.libraryURL)
+        try check(beforeSave != accepted && window.firstResponder === editor, "the active editor has unsaved bytes before pressing Save")
+        // Invoke the same mounted button action without yielding to another autosave turn.
+        try check(button(dockedSave)?.perform() == true, "the enabled docked Save button accepts the press")
+        try wait("docked Save disables after the edited revision reaches disk") {
+            !store.dirty && button(dockedSave)?.isEnabled == false
+        }
+        let saved = try LibraryArchive.read(from: store.libraryURL)
+        try check(saved == accepted, "docked Save persists the complete accepted library")
+        try checkPage("Docked Save")
+        try check(window.firstResponder === editor && editor.selectedRange() == caret && manager.canUndo && !manager.canRedo,
+                  "docked Save keeps native text focus, the caret and the pending Undo")
         defaults.set("floating", forKey: "fullScreenToolbarMode")
         try wait("Floating replaces the docked controls in full-page mode") { visible("floating.bubble") && !visible("page.history.undo") }
         try check(editor.selectedRange() == caret && manager.canUndo && editor.string == seed + suffix,
@@ -176,6 +202,8 @@ enum FloatingToolbarDiagnostics {
               let count = button("floating.overlay")?.value.flatMap(Int.init), count > 0 else {
             throw WorkspaceDiagnostics.Failure(description: "Floating toolbar did not expose its measured viewport and command count")
         }
+        try check(count == FloatingToolbarChoice.visibleIDs(in: FloatingToolbarChoice.factory).count,
+                  "the factory ring measures all of its configured commands, including Save")
         func asRootPoint(_ local: CGPoint) -> CGPoint {
             CGPoint(x: overlay.minX + local.x, y: host.view.isFlipped ? overlay.minY + local.y : overlay.maxY - local.y)
         }
@@ -856,8 +884,8 @@ enum FloatingToolbarDiagnostics {
         let catalog = FloatingToolbarChoice.all
         let factory = FloatingToolbarChoice.visibleIDs(in: FloatingToolbarChoice.factory)
         try check(Set(catalog.map(\.id)).count == catalog.count &&
-                  factory.contains("fill") && factory.contains("textSize") && !factory.contains("selection"),
-                  "each configurable button has a stable ID and the default ring includes Fill and Text size")
+                  factory.contains("fill") && factory.contains("textSize") && factory.contains("save") && !factory.contains("selection"),
+                  "each configurable button has a stable ID and the default ring includes Save, Fill and Text size")
         let preference = FloatingToolbarChoice.preferenceKey
         defaults.set("", forKey: preference)
         defaults.set("floating", forKey: "fullScreenToolbarMode")
@@ -890,7 +918,7 @@ enum FloatingToolbarDiagnostics {
         try press("floating.bubble")
         try wait("the ring shows the two chosen controls and hides Pen, Undo and Exit") {
             button("floating.overlay")?.value == "2" && !visible("floating.pen") &&
-            !visible("floating.undo") && !visible("floating.exitWorkspace")
+            !visible("floating.undo") && !visible("library-save-floating") && !visible("floating.exitWorkspace")
         }
         try check(find(UnifiedMacPageView.self, in: host.view) === customPage &&
                   customPage?.textView.undoManager === customUndo && currentScroll()?.zoomSetting == customZoom,

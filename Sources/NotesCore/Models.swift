@@ -123,6 +123,8 @@ public struct NoteNode: Identifiable, Codable, Equatable, Sendable {
     public var paperStyle: PaperStyle
     public var pageTemplate: PageTemplate
     public var templateLinePattern: LinePattern
+    /// Only workbooks carry a default. Existing pages remain independent of the catalog.
+    public internal(set) var defaultPageTemplateID: UUID?
     public var textBoxes: [PageTextBox]
     public var equations: [NoteEquation]
     public var images: [PageImage]
@@ -159,6 +161,7 @@ public struct NoteNode: Identifiable, Codable, Equatable, Sendable {
         case id, parentID, kind, title, body, richTextRTF, strokes, pencilKitData, attachments
         case tags, isFavorite, isTrashed, createdAt, updatedAt, order, paperStyle
         case textBoxes, equations, images, diagrams, pageTemplate, templateLinePattern, sheetNumber, lastSheetNumber
+        case defaultPageTemplateID
     }
 
     public init(from decoder: Decoder) throws {
@@ -187,6 +190,7 @@ public struct NoteNode: Identifiable, Codable, Equatable, Sendable {
         diagrams = try values.decodeIfPresent([PageDiagram].self, forKey: .diagrams) ?? []
         pageTemplate = try values.decodeIfPresent(PageTemplate.self, forKey: .pageTemplate) ?? .none
         templateLinePattern = try values.decodeIfPresent(LinePattern.self, forKey: .templateLinePattern) ?? .solid
+        defaultPageTemplateID = try values.decodeIfPresent(UUID.self, forKey: .defaultPageTemplateID)
     }
 }
 

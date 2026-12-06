@@ -163,6 +163,41 @@ public struct PageContent: Codable, Equatable, Sendable {
     }
 }
 
+public enum NewPageTemplateChoice: Hashable, Sendable {
+    case workbookDefault, blank, saved(UUID)
+}
+
+/// A value snapshot of editable page content and its paper, independent of the source page.
+public struct SavedPageTemplate: Codable, Equatable, Identifiable, Sendable {
+    public internal(set) var id: UUID
+    public let name: String
+    public let content: PageContent
+    public let attachments: [NoteAttachment]
+    public let paperStyle: PaperStyle
+    public let pageTemplate: PageTemplate
+    public let templateLinePattern: LinePattern
+
+    init(page: NoteNode, name: String) {
+        self.id = UUID()
+        self.name = name
+        self.content = page.pageContent
+        self.attachments = page.attachments
+        self.paperStyle = page.paperStyle
+        self.pageTemplate = page.pageTemplate
+        self.templateLinePattern = page.templateLinePattern
+    }
+
+    func apply(to page: inout NoteNode) {
+        // Object and attachment IDs are scoped to their page. Retaining them keeps
+        // connector targets and portable/native ink pairs intact in each new page.
+        page.pageContent = content
+        page.attachments = attachments
+        page.paperStyle = paperStyle
+        page.pageTemplate = pageTemplate
+        page.templateLinePattern = templateLinePattern
+    }
+}
+
 extension NoteNode {
     var minimumPageFormat: Int {
         PageContent.minimumArchiveFormat(rtf: richTextRTF, textBoxes: textBoxes, equations: equations, images: images, diagrams: diagrams)

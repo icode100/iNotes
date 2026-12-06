@@ -104,6 +104,7 @@ public enum ManagedBackupError: Error, LocalizedError {
     case changedFile
     case verificationFailed
     case workLimit
+    case historyInspectionLimit
 
     public var errorDescription: String? {
         switch self {
@@ -111,6 +112,7 @@ public enum ManagedBackupError: Error, LocalizedError {
         case .changedFile: "A backup changed while it was being checked. Its contents were kept."
         case .verificationFailed: "The newly written backup could not be verified. Earlier backups were kept."
         case .workLimit: "Backup cleanup reached its safety limit. Some older files were kept."
+        case .historyInspectionLimit: "This backup folder has too many entries to inspect. Choose another backup folder or export a backup."
         }
     }
 }
@@ -132,6 +134,7 @@ public enum ManagedBackupWriter {
     // Hooks exercise real filesystem failure boundaries using temporary folders.
     static func write(_ data: Data, to folder: URL, ownerID: UUID,
                       date: Date = Date(), id: UUID = UUID(), policy: BackupRetentionPolicy,
+                      inspectionLimit: Int = 2_048,
                       afterWriteBeforeVerification: ((URL) throws -> Void)?,
                       beforeRemove: ((URL) throws -> Void)?) throws -> ManagedBackupResult {
         _ = try LibraryArchive.decode(data)
@@ -145,9 +148,9 @@ public enum ManagedBackupWriter {
                 // Allow a one-day clock rollback and a second for rapid writes.
                 // The grace period applies to filename ordering only.
                 let latestHistoryDate = date.addingTimeInterval(86_401)
-                let scan = try access.scan(noLaterThan: latestHistoryDate)
+                let scan = try access.scan(noLaterThan: latestHistoryDate, limit: inspectionLimit)
                 var warning = scan.warning
-                var canPrune = scan.complete
+                var canPrune = true
                 var records = scan.records
                 let budget = BackupReadBudget()
                 var verified: [String: BackupFileState] = [:]
@@ -157,7 +160,7 @@ public enum ManagedBackupWriter {
 
                 // Compare only the newest recognized file. If it is damaged,
                 // write a fresh copy instead of falling back to an older match.
-                if scan.complete, let newest = records.first {
+                if let newest = records.first {
                     do {
                         let existing = try access.read(newest, budget: budget)
                         if existing == data {
@@ -459,7 +462,7 @@ private final class BackupDirectoryAccess {
         guard try Self.identity(of: owner) == ownerIdentity else { throw ManagedBackupError.changedFile }
     }
 
-    func scan(noLaterThan latestHistoryDate: Date) throws -> (records: [BackupRecord], complete: Bool, warning: String?) {
+    func scan(noLaterThan latestHistoryDate: Date, limit: Int) throws -> (records: [BackupRecord], warning: String?) {
         try verifyDirectories()
         let copy = dup(descriptor)
         guard copy >= 0 else { throw Self.failure() }
@@ -479,11 +482,9 @@ private final class BackupDirectoryAccess {
             }
             guard name != "." && name != ".." else { continue }
             count += 1
-            guard count <= 2048 else {
-                try verifyDirectories()
-                return (records.sorted(by: BackupRecord.newestFirst), false,
-                        "Backup saved. This folder has too many files to clean up automatically.")
-            }
+            // A partial listing cannot establish the newest copy. Appending an
+            // archive on every retry would keep growing this folder.
+            guard count <= limit else { throw ManagedBackupError.historyInspectionLimit }
             do {
                 if let record = try record(named: name) {
                     if record.entry.date <= latestHistoryDate, BackupRetentionPolicy.supportedDate(record.entry.date) {
@@ -495,7 +496,7 @@ private final class BackupDirectoryAccess {
             } catch { warning = "Some existing backup files could not be inspected and were kept." }
         }
         try verifyDirectories()
-        return (records.sorted(by: BackupRecord.newestFirst), true, warning)
+        return (records.sorted(by: BackupRecord.newestFirst), warning)
     }
 
     func record(named name: String) throws -> BackupRecord? {
