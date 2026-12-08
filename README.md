@@ -8,6 +8,12 @@ also available in the customizable floating toolbar.
 [Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2036-arm64.dmg) ·
 [1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
 
+In the **v1.6.1 local QA build**, drag a numbered page button to either side
+of another page in the same chapter or topic. You can also drag rows in
+**Browse pages**. To reorder a workbook, drag a chapter name above or below
+another chapter in the sidebar. With Auto Save off, press **⌘S** to keep the
+new order.
+
 Build 2035 added individual locks for images, shapes, tables and arrows on
 Mac. Hover over an object and click the padlock beside **+** to keep it in
 place. Hover again to unlock it or add a connected object.

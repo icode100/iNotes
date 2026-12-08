@@ -22,6 +22,16 @@ struct iNotesApp: App {
             do {
                 let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-check-\(UUID())")
                 defer { try? FileManager.default.removeItem(at: temporary) }
+                if CommandLine.arguments.contains("--reorder-pointer-test") {
+                    print(try WorkspaceDiagnostics.runReorderPointerChecks())
+                    exit(0)
+                }
+                if CommandLine.arguments.contains("--reorder-benchmark") {
+                    for inkHeavy in [false, true] {
+                        print(try StoreDiagnostics.measureReordering(in: temporary, inkHeavy: inkHeavy))
+                    }
+                    exit(0)
+                }
                 let repository = LibraryRepository(url: temporary.appendingPathComponent("Library.json"))
                 var library = NoteLibrary()
                 let root = try library.create(kind: .workbook, title: "Smoke test", parentID: nil)
@@ -45,6 +55,7 @@ struct iNotesApp: App {
                     print(try ToolShortcutDiagnostics.run())
                     print(try RuledTextDiagnostics.run())
                     print(try WorkspaceDiagnostics.run())
+                    print(try autoreleasepool { try WorkspaceDiagnostics.runReorderPointerChecks() })
                 }
                 print(try StoreDiagnostics.run())
                 print(try StoreDiagnostics.runSheetNumberingChecks())
@@ -128,6 +139,96 @@ struct iNotesApp: App {
 #if os(macOS)
 @MainActor
 enum StoreDiagnostics {
+    /// Time the same store transaction as an accepted drop. Setup, validation of
+    /// the result, file I/O and UI rendering are outside the measured intervals.
+    static func measureReordering(in temporary: URL, inkHeavy: Bool) throws -> String {
+        let directory = temporary.appendingPathComponent(inkHeavy ? "Ink" : "Text")
+        let suite = "io.inotes.reorder-benchmark.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(false, forKey: "autoSaveEnabled")
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let workbook = NoteNode(kind: .workbook, title: "Fixture", createdAt: date, updatedAt: date)
+        let chapterCount = inkHeavy ? 8 : 3
+        let pageCount = inkHeavy ? 12 : 4
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")!
+        var nodes = [workbook]
+        for c in 0..<chapterCount {
+            let chapter = NoteNode(parentID: workbook.id, kind: .chapter, title: "Chapter \(c)",
+                                   createdAt: date, updatedAt: date, order: c, lastSheetNumber: pageCount)
+            nodes.append(chapter)
+            for p in 0..<pageCount {
+                var page = NoteNode(parentID: chapter.id, kind: .sheet, title: "Page \(p)", body: "Sample notes",
+                                    createdAt: date, updatedAt: date, order: p, sheetNumber: p + 1)
+                if inkHeavy {
+                    page.strokes = (0..<24).map { line in
+                        let points = (0..<64).map { i in
+                            InkPoint(x: Double(i) * 1.75, y: Double(line * 12 + i % 5), pressure: 0.75)
+                        }
+                        return InkStroke(points: points)
+                    }
+                    page.images = [PageImage(imageData: png)]
+                }
+                nodes.append(page)
+            }
+        }
+        let library = NoteLibrary(nodes: nodes, modifiedAt: date, formatVersion: inkHeavy ? 3 : 2)
+        let initial = try LibraryArchive.encode(library)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("Library.json")
+        try initial.write(to: url)
+        let store = NotesStore(directory: directory, preferences: preferences)
+        let chapters = library.children(of: workbook.id).map(\.id)
+        let pages = library.children(of: chapters[0]).map(\.id)
+        let selected = pages[1]
+        store.chooseFolder(chapters[0])
+        store.sheetID = selected
+        func measure(_ source: UUID, parent: UUID, target: UUID, after: Bool) throws -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let accepted = store.reorderSibling(source, in: parent, relativeTo: target, after: after)
+            let elapsed = DispatchTime.now().uptimeNanoseconds - start
+            guard accepted else { throw LibraryError.invalidData("Reorder benchmark rejected a sibling drop.") }
+            return Double(elapsed) / 1_000_000
+        }
+        func timings(_ siblings: [UUID], parent: UUID) throws -> ([Double], [Double]) {
+            let source = siblings[siblings.count - 1]
+            var moves: [Double] = [], redundant: [Double] = []
+            for i in 0..<22 {
+                let after = i % 2 == 1
+                let target = after ? siblings[siblings.count - 2] : siblings[0]
+                let move = try measure(source, parent: parent, target: target, after: after)
+                let expected = after ? siblings : [source] + siblings.dropLast()
+                guard store.library.children(of: parent).map(\.id) == expected else {
+                    throw LibraryError.invalidData("A measured drop produced the wrong order.")
+                }
+                let unchanged = store.library.modifiedAt
+                let noop = try measure(source, parent: parent, target: target, after: after)
+                guard store.library.modifiedAt == unchanged else { throw LibraryError.invalidData("Redundant drop changed the library.") }
+                if i >= 2 { moves.append(move); redundant.append(noop) }
+            }
+            return (moves, redundant)
+        }
+        let (page, samePage) = try timings(pages, parent: chapters[0])
+        let (chapter, sameChapter) = try timings(chapters, parent: workbook.id)
+        let expected = try store.archiveData()
+        guard store.sheetID == selected, store.hasUnsavedChanges, try Data(contentsOf: url) == initial,
+              store.flush(), try LibraryArchive.read(from: url) == expected else {
+            throw LibraryError.invalidData("Reordering failed to preserve selection or the saved snapshot.")
+        }
+        let reopened = try LibraryArchive.decode(expected)
+        guard reopened.children(of: workbook.id).map(\.id) == chapters,
+              reopened.children(of: chapters[0]).map(\.id) == pages,
+              nodes.filter({ $0.kind == .sheet }).allSatisfy({ reopened.node(id: $0.id)?.pageContent == $0.pageContent })
+        else { throw LibraryError.invalidData("Reopened pages differed from the fixture.") }
+        func summary(_ samples: [Double]) -> String {
+            let sorted = samples.sorted()
+            return String(format: "%.3f/%.3f/%.3f", (sorted[9] + sorted[10]) / 2, sorted[18], sorted[19])
+        }
+        return "Reorder benchmark \(initial.count) bytes, \(chapterCount) chapters × \(pageCount) pages. " +
+            "20 samples, median/p95/max (ms): page \(summary(page)), chapter \(summary(chapter)), " +
+            "unchanged page \(summary(samePage)), unchanged chapter \(summary(sameChapter))."
+    }
+
     static func runPageTemplateChecks() throws -> String {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-templates-\(UUID())")
         let suite = "io.inotes.template-diagnostics.\(UUID())"
@@ -340,17 +441,75 @@ enum StoreDiagnostics {
         guard let source = displayed.firstIndex(where: { $0.id == mixedFirst }),
               let destination = displayed.firstIndex(where: { $0.id == nested }) else { throw LibraryError.nodeNotFound }
         try rejectMove(IndexSet(integer: source), to: destination, "Cross-parent drag in a descendant-inclusive list is rejected")
+
+        let book = NoteNode(kind: .workbook, title: "Other workbook")
+        let laterNode = NoteNode(parentID: book.id, kind: .chapter, title: "Other chapter")
+        let earlierNode = NoteNode(parentID: book.id, kind: .chapter, title: "Earlier chapter",
+                                   createdAt: laterNode.createdAt.addingTimeInterval(-60))
+        store.importArchive(try LibraryArchive.encode(NoteLibrary(nodes: [book, laterNode, earlierNode])))
+        guard let otherWorkbook = store.folderID,
+              let otherChapter = store.children(otherWorkbook).first(where: { $0.title == laterNode.title })?.id,
+              let earlier = store.children(otherWorkbook).first(where: { $0.title == earlierNode.title })?.id else {
+            throw LibraryError.nodeNotFound
+        }
+        try require(store.children(otherWorkbook).map(\.id) == [earlier, otherChapter],
+                    "Chapters with tied saved order appear in canonical order in the sidebar")
+        try require(store.reorderSibling(otherChapter, in: otherWorkbook, relativeTo: earlier, after: false)
+                    && store.children(otherWorkbook).map(\.id) == [otherChapter, earlier],
+                    "A drop reorders the chapters from those displayed positions")
+        store.chooseFolder(mixed)
+        store.sheetID = mixedSecond
+        store.setAutoSaveEnabled(false)
+        try require(store.flush(), "Manual-save baseline is on disk")
+        let baseline = store.library
+        let savedBeforeDrag = try LibraryArchive.read(from: store.libraryURL)
+        for (id, parent, target) in [(mixed, workbook, otherChapter), (mixed, otherWorkbook, chapter),
+                                    (mixedFirst, mixed, nested), (retained, mixed, mixedFirst),
+                                    (mixedFirst, mixed, retained), (mixedFirst, mixed, topic),
+                                    (topic, mixed, topic), (mixedFirst, mixed, UUID())] {
+            try require(!store.reorderSibling(id, in: parent, relativeTo: target, after: false),
+                        "Drag rejects cross-parent, stale, hidden and unsupported items")
+        }
+        store.search = "Other"
+        try require(!store.reorderSibling(mixed, in: workbook, relativeTo: chapter, after: false),
+                    "A search started during a drag invalidates the drop")
+        store.search = ""
+        try require(store.reorderSibling(mixed, in: workbook, relativeTo: mixed, after: true)
+                    && store.reorderSibling(mixedSecond, in: mixed, relativeTo: mixedThird, after: true),
+                    "Self and already-adjacent drops are successful no-ops")
+        try require(store.library == baseline && !store.hasUnsavedChanges,
+                    "Rejected and redundant drops preserve the exact library and clean state")
+
+        try require(store.reorderSibling(chapter, in: workbook, relativeTo: mixed, after: true),
+                    "A chapter can drop after a sibling in its workbook")
+        try require(store.library.children(of: workbook).map(\.id).suffix(2).elementsEqual([mixed, chapter])
+                    && store.library.descendants(of: mixed) == baseline.descendants(of: mixed)
+                    && store.library.descendants(of: chapter) == baseline.descendants(of: chapter)
+                    && store.library.children(of: otherWorkbook) == baseline.children(of: otherWorkbook),
+                    "Chapter order changes independently of both subtrees and the other workbook")
+        try require(store.showsUnsavedIndicator(for: chapter) && store.showsUnsavedIndicator(for: workbook)
+                    && !store.showsUnsavedIndicator(for: mixedSecond),
+                    "Moving a chapter marks its order and workbook without dirtying page content")
+        try require(store.reorderSibling(mixedFirst, in: mixed, relativeTo: mixedThird, after: false),
+                    "A page can drop before a sibling in its chapter")
+        try checkSequence([mixedFirst, mixedThird, mixedSecond], in: mixed)
+        try require(store.showsUnsavedIndicator(for: mixedFirst) && store.showsUnsavedIndicator(for: mixed)
+                    && store.folderID == mixed && store.sheetID == mixedSecond,
+                    "A page drop tracks unsaved order and preserves the open editor")
+        let diskAfterDrag = try LibraryArchive.read(from: store.libraryURL)
+        try require(diskAfterDrag == savedBeforeDrag, "Manual-only reordering defers disk writes until Save")
         let archive = try store.archiveData()
         try require(store.flush() && store.errorMessage == nil, "Numbering and reordering save successfully")
         let saved = try LibraryArchive.read(from: store.libraryURL)
         try require(saved == archive, "Persistence writes the exact validated archive bytes")
         let reopened = NotesStore(directory: directory, preferences: preferences)
         try require(reopened.errorMessage == nil
-                    && reopened.library.children(of: mixed).filter { $0.kind == .sheet }.map(\.id) == [mixedThird, mixedSecond, mixedFirst]
-                    && reopened.library.node(id: mixedFirst)?.sheetNumber == 3
+                    && reopened.library.children(of: workbook).map(\.id) == store.library.children(of: workbook).map(\.id)
+                    && reopened.library.children(of: mixed).filter { $0.kind == .sheet }.map(\.id) == [mixedFirst, mixedThird, mixedSecond]
+                    && reopened.library.node(id: mixedFirst)?.sheetNumber == 1
                     && reopened.library.node(id: first)?.pageContent == original.pageContent,
                     "Reopening preserves page positions, numbering and retained image-bearing notes")
-        return "Sheet numbering/store checks passed: \(checks), including blank/Unicode live titles, delete/reset, native move offsets, mixed siblings, rejection, selection/content preservation and exact save/reopen"
+        return "Sheet numbering/store checks passed: \(checks), including blank/Unicode live titles, delete/reset, native move offsets, page and chapter drops, manual-save indicators, mixed siblings, rejection, selection/content preservation and exact save/reopen"
     }
 
     /// Exercise the real import-to-navigation path using a disposable library.

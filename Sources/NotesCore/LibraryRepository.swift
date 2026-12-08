@@ -112,6 +112,28 @@ public enum LibraryArchive {
         return predicted > maximumBytes - 1024 ? try encode(new).count : predicted
     }
 
+    /// Reordering keeps every payload and JSON key. Only the decimal integer
+    /// widths and the wire representations of the two dates can change size.
+    static func sizeAfterReordering(from old: NoteLibrary, to new: NoteLibrary, movedIndex: Int,
+                                    editedIndices: [Int], previousSize: Int) throws -> Int {
+        guard (0...maximumBytes).contains(previousSize) else { throw LibraryError.tooLarge }
+        let encoder = encoder()
+        let oldDates = try encoder.encode([old.modifiedAt, old.nodes[movedIndex].updatedAt])
+        let newDates = try encoder.encode([new.modifiedAt, new.nodes[movedIndex].updatedAt])
+        var size = previousSize + newDates.count - oldDates.count
+        for index in editedIndices {
+            let before = old.nodes[index], after = new.nodes[index]
+            if before.order != after.order {
+                size += String(after.order).utf8.count - String(before.order).utf8.count
+            }
+            if let a = before.sheetNumber, let b = after.sheetNumber, a != b {
+                size += String(b).utf8.count - String(a).utf8.count
+            }
+        }
+        guard size <= maximumBytes else { throw LibraryError.tooLarge }
+        return size
+    }
+
     private struct ChangedArchiveFields: Encodable {
         var node: NoteNode
         var modifiedAt: Date

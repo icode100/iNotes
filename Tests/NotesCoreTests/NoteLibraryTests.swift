@@ -581,6 +581,58 @@ final class NoteLibraryTests: XCTestCase {
         _ = try LibraryArchive.decode(LibraryArchive.encode(library))
     }
 
+    func testSiblingReorderSizeAndChangedIndicesMatchFullArchive() throws {
+        let book = NoteNode(kind: .workbook, title: "Book")
+        let chapter = NoteNode(parentID: book.id, kind: .chapter, title: "One", order: -4)
+        let other = NoteNode(parentID: book.id, kind: .chapter, title: "Two", order: -3)
+        let topic = NoteNode(parentID: chapter.id, kind: .topic, title: "Topic", order: 104)
+        let trash = NoteNode(parentID: chapter.id, kind: .sheet, title: "", isTrashed: true, order: 104)
+        let pages = (0..<12).map { index in
+            NoteNode(parentID: chapter.id, kind: .sheet, title: "Page \(index)",
+                     body: "e\u{301} 🎵", createdAt: Date(timeIntervalSince1970: Double(index)),
+                     order: 100 + index / 2)
+        }
+        var library = NoteLibrary(nodes: [book, chapter, other, topic, trash] + pages.reversed())
+        var size = try LibraryArchive.encode(library).count
+        for (id, parent, target, after) in [(pages[11].id, chapter.id, pages[0].id, false),
+                                             (pages[11].id, chapter.id, pages[10].id, true),
+                                             (other.id, book.id, chapter.id, false)] {
+            let before = library
+            let change = try XCTUnwrap(library.reorderSibling(id, in: parent, relativeTo: target,
+                                                              after: after, previousSize: size))
+            let changed = library.nodes.indices.filter { library.nodes[$0] != before.nodes[$0] }
+            XCTAssertFalse(changed.isEmpty)
+            XCTAssertEqual(Set(change.editedIndices), Set(changed))
+            size = change.size
+            XCTAssertEqual(size, try LibraryArchive.encode(library).count)
+            XCTAssertEqual(library.nodes.map(\.id), before.nodes.map(\.id))
+            XCTAssertEqual(library.node(id: trash.id)?.sheetNumber, before.node(id: trash.id)?.sheetNumber)
+            let active = library.children(of: chapter.id).filter { $0.kind == .sheet }
+            XCTAssertEqual(active.compactMap(\.sheetNumber), Array(1...pages.count))
+        }
+    }
+
+    func testFullArchiveRejectsGrowingReorderAtomically() throws {
+        let epoch = Date(timeIntervalSince1970: 0)
+        let book = NoteNode(kind: .workbook, title: "Book")
+        let chapter = NoteNode(parentID: book.id, kind: .chapter, title: "Chapter")
+        var first = NoteNode(parentID: chapter.id, kind: .sheet, title: "First", updatedAt: epoch, order: 0)
+        let last = NoteNode(parentID: chapter.id, kind: .sheet, title: "Last", updatedAt: epoch, order: 1)
+        func fixture() -> NoteLibrary { NoteLibrary(nodes: [book, chapter, first, last], modifiedAt: epoch) }
+        let emptyBytes = try LibraryArchive.encode(fixture()).count
+        first.body = String(repeating: "x", count: LibraryArchive.maximumBytes - emptyBytes)
+        var library = fixture()
+        let size = try LibraryArchive.encode(library).count
+        XCTAssertEqual(size, LibraryArchive.maximumBytes)
+        let before = library
+        // The old timestamps each occupy one byte. The new dates would exceed the budget.
+        XCTAssertThrowsError(try library.reorderSibling(last.id, in: chapter.id, relativeTo: first.id,
+                                                        after: false, previousSize: size)) { error in
+            XCTAssertEqual(error as? LibraryError, .tooLarge)
+        }
+        XCTAssertEqual(library, before)
+    }
+
     func testMoveRejectsCycleAndAllowsReordering() throws {
         var (library, _, chapter, topic, sheet) = try hierarchy()
         let nested = try library.create(kind: .topic, title: "Nested", parentID: topic)

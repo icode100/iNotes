@@ -38,9 +38,9 @@ bash scripts/verify-macos.sh
 The build creates:
 
 - `dist/iNotes.app`: native ARM64 app bundle.
-- `dist/iNotes-1.6.0-arm64.dmg`: compressed disk image containing the app, an
+- `dist/iNotes-1.6.1-arm64.dmg`: compressed disk image containing the app, an
   Applications shortcut, and installation instructions.
-- `dist/iNotes-1.6.0-arm64.dmg.sha256`: SHA-256 checksum.
+- `dist/iNotes-1.6.1-arm64.dmg.sha256`: SHA-256 checksum.
 
 Open the disk image and drag iNotes to Applications. The DMG does not install
 background services, kernel extensions, browser runtimes, or privileged helpers.
@@ -48,8 +48,8 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public installer, Mac build script and iPad project use **v1.6.0 / build
-2036**. The user approved the Mac clipboard buttons after testing Clipboard
+The Mac build script and iPad project target **v1.6.1 / build 2037** for page
+and chapter reordering. The current public installer is **v1.6.0 / build 2036**. The user approved the Mac clipboard buttons after testing Clipboard
 QA 1. Native run 82 checked the rebuild source. Signed run 34 published
 the update on the existing v1.6.0 release, then timed out reading back the
 versioned feed. The independent downloads returned the expected signed bytes

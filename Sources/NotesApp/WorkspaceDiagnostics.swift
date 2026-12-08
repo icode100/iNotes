@@ -11,6 +11,9 @@ final class WorkspaceDiagnosticControls {
     final class Control {
         fileprivate weak var view: NSView?
         fileprivate var action: (() -> Void)?
+        fileprivate(set) var hover: ((CGPoint?) -> Void)?
+        fileprivate(set) var source: (() -> NSItemProvider)?
+        fileprivate(set) var drop: (([NSItemProvider], CGPoint) -> Bool)?
         fileprivate(set) var isEnabled: Bool
         fileprivate(set) var value: String?
         fileprivate let mountOrder: Int
@@ -34,13 +37,20 @@ final class WorkspaceDiagnosticControls {
             action()
             return true
         }
+
+        fileprivate func clearActions() {
+            action = nil
+            hover = nil
+            source = nil
+            drop = nil
+        }
     }
 
     private var mounted: [String: [ObjectIdentifier: Control]] = [:]
     private var nextMountOrder = 0
 
     func removeAll() {
-        for entries in mounted.values { for control in entries.values { control.action = nil } }
+        for entries in mounted.values { for control in entries.values { control.clearActions() } }
         mounted.removeAll()
     }
 
@@ -51,22 +61,29 @@ final class WorkspaceDiagnosticControls {
         }.max { $0.mountOrder < $1.mountOrder }
     }
 
-    fileprivate func register(_ identifier: String, view: NSView, enabled: Bool, value: String?, action: (() -> Void)?) {
+    fileprivate func register(_ identifier: String, view: NSView, enabled: Bool, value: String?, action: (() -> Void)?,
+                              source: (() -> NSItemProvider)?, drop: (([NSItemProvider], CGPoint) -> Bool)?, hover: ((CGPoint?) -> Void)?) {
         let ownerID = ObjectIdentifier(view)
-        if let control = mounted[identifier]?[ownerID] {
+        let control: Control
+        if let existing = mounted[identifier]?[ownerID] {
+            control = existing
             control.isEnabled = enabled; control.value = value; control.action = action
         } else {
             nextMountOrder += 1
-            mounted[identifier, default: [:]][ownerID] = Control(view: view, enabled: enabled,
+            control = Control(view: view, enabled: enabled,
                 value: value, action: action, mountOrder: nextMountOrder)
+            mounted[identifier, default: [:]][ownerID] = control
         }
+        control.hover = hover
+        control.source = source
+        control.drop = drop
     }
 
     fileprivate func remove(_ identifier: String, owner: NSView) {
         // Updates and dismantles from two sheet-ID subtrees can interleave.
         // Retain each actual view independently so an outgoing late update and
         // removal cannot displace or erase its already mounted successor.
-        mounted[identifier]?.removeValue(forKey: ObjectIdentifier(owner))?.action = nil
+        mounted[identifier]?.removeValue(forKey: ObjectIdentifier(owner))?.clearActions()
         if mounted[identifier]?.isEmpty == true { mounted.removeValue(forKey: identifier) }
     }
 }
@@ -91,6 +108,9 @@ struct WorkspaceDiagnosticControlProbe: NSViewRepresentable {
     var enabled = true
     var value: String? = nil
     var action: (() -> Void)? = nil
+    var source: (() -> NSItemProvider)? = nil
+    var drop: (([NSItemProvider], CGPoint) -> Bool)? = nil
+    var hover: ((CGPoint?) -> Void)? = nil
 
     func makeNSView(context: Context) -> ProbeView {
         let view = ProbeView(frame: .zero)
@@ -105,7 +125,8 @@ struct WorkspaceDiagnosticControlProbe: NSViewRepresentable {
     private func configure(_ view: ProbeView) {
         if view.controls !== controls || view.registeredID != identifier { view.detach() }
         view.controls = controls; view.registeredID = identifier
-        controls.register(identifier, view: view, enabled: enabled, value: value, action: action)
+        controls.register(identifier, view: view, enabled: enabled, value: value, action: action,
+                          source: source, drop: drop, hover: hover)
     }
 
     @MainActor
@@ -161,6 +182,177 @@ enum WorkspaceDiagnostics {
             if now < deadline && isReady(value) { return (value, now - start, true) }
         }
         return (value, clock() - start, false)
+    }
+
+    /// Exercise the mounted Mac drag source without starting a system drag session
+    /// that would track the desktop pointer. The release is replayed from its
+    /// actual pasteboard item against the mounted destination.
+    static func runReorderPointerChecks() throws -> String {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-pointer-\(UUID())")
+        let suite = "io.inotes.pointer-check.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: temporary)
+            preferences.removePersistentDomain(forName: suite)
+        }
+        preferences.set(false, forKey: "autoSaveEnabled")
+        preferences.set("pinned", forKey: "pageNavigationMode")
+        preferences.set("classic", forKey: "workspaceTheme")
+        let store = NotesStore(directory: temporary, preferences: preferences)
+        guard let first = store.selectedSheet, let chapter = first.parentID,
+              let book = store.library.node(id: chapter)?.parentID else { throw LibraryError.nodeNotFound }
+        store.create(.sheet, title: "Second", parent: chapter)
+        guard let second = store.sheetID else { throw LibraryError.nodeNotFound }
+        store.create(.sheet, title: "Third", parent: chapter)
+        guard let third = store.sheetID else { throw LibraryError.nodeNotFound }
+        store.create(.chapter, title: "Other", parent: book)
+        guard let other = store.folderID else { throw LibraryError.nodeNotFound }
+        store.chooseFolder(chapter)
+        store.sheetID = third
+        guard store.flush() else { throw Failure(description: "Cannot save initial pointer fixture.") }
+        let initial = try LibraryArchive.read(from: store.libraryURL)
+
+        _ = NSApplication.shared
+        let controls = WorkspaceDiagnosticControls()
+        let host = NSHostingController(rootView: ContentView().environmentObject(store)
+            .environmentObject(InputDeviceMonitor()).defaultAppStorage(preferences)
+            .environment(\.workspaceDiagnosticControls, controls))
+        let bounds = NSRect(x: -6000, y: -6000, width: 1200, height: 800)
+        let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.makeKeyAndOrderFront(nil)
+        window.setFrame(bounds, display: false)
+        defer { controls.removeAll(); window.orderOut(nil); window.close() }
+
+        func wait(_ reason: String, for predicate: () -> Bool) throws {
+            let end = ProcessInfo.processInfo.systemUptime + 2
+            while !predicate(), ProcessInfo.processInfo.systemUptime < end {
+                host.view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+            }
+            guard predicate() else { throw Failure(description: reason) }
+        }
+        func control(_ surface: String, _ id: UUID) throws -> WorkspaceDiagnosticControls.Control {
+            let key = "reorder-\(surface)-\(id)"
+            try wait("Cannot locate \(key).") { controls.control(key)?.view?.bounds.isEmpty == false }
+            return controls.control(key)!
+        }
+        func location(_ surface: String, _ id: UUID) throws -> (NSWindow, NSPoint) {
+            guard let view = try control(surface, id).view, let owner = view.window else { throw Failure(description: "Drag target has no window.") }
+            return (owner, view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+        }
+        var sequence = 1000
+        func event(_ owner: NSWindow, _ type: NSEvent.EventType, _ point: NSPoint, _ timestamp: TimeInterval) throws -> NSEvent {
+            sequence += 1
+            guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: timestamp,
+                                             windowNumber: owner.windowNumber, context: nil, eventNumber: sequence,
+                                             clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { throw Failure(description: "Could not create fixture mouse event.") }
+            return e
+        }
+        let (_, firstPoint) = try location("strip", first.id)
+        var picked: [(id: UUID, item: NSDraggingItem, eventNumber: Int)] = []
+        func source(_ id: UUID, down: NSEvent) throws -> MacSiblingDragSourceView {
+            func find(_ view: NSView) -> MacSiblingDragSourceView? {
+                if let row = view as? MacSiblingDragSourceView, row.sourceID == id, row.acceptsMouseDown(down) {
+                    return row
+                }
+                for child in view.subviews {
+                    if let row = find(child) { return row }
+                }
+                return nil
+            }
+            guard let root = down.window?.contentView, let row = find(root) else {
+                throw Failure(description: "Missing mounted native drag source at pointer.")
+            }
+            row.previewSessionForTesting = { item, event, anchor in
+                if let id = anchor.sourceID { picked.append((id, item, event.eventNumber)) }
+            }
+            return row
+        }
+
+        // Send each event to the label's own window, including a browser
+        // popover. No desktop events, global queue injection or dwell time.
+        func send(_ down: NSEvent, followedBy events: [NSEvent]) {
+            for event in [down] + events { down.window?.sendEvent(event) }
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let jitter = NSPoint(x: firstPoint.x + 2, y: firstPoint.y)
+        let clickDown = try event(window, .leftMouseDown, firstPoint, start)
+        let clickSource = try source(first.id, down: clickDown)
+        defer { clickSource.previewSessionForTesting = nil }
+        try send(clickDown, followedBy: [
+            event(window, .leftMouseDragged, jitter, start + 0.0005), event(window, .leftMouseUp, jitter, start + 0.001)])
+        try wait("2-point pointer jitter did not select the page.") { store.sheetID == first.id }
+        guard picked.isEmpty else { throw Failure(description: "2-point pointer jitter triggered pickup.") }
+
+        func pickup(_ surface: String, _ id: UUID) throws -> (NSItemProvider, MacSiblingDragSourceView) {
+            let (owner, origin) = try location(surface, id)
+            let time = ProcessInfo.processInfo.systemUptime
+            let count = picked.count
+            let down = try event(owner, .leftMouseDown, origin, time)
+            let row = try source(id, down: down)
+            defer { row.previewSessionForTesting = nil }
+            func point(_ distance: CGFloat) -> NSPoint {
+                let horizontal = surface == "strip"
+                return NSPoint(x: origin.x + (horizontal ? distance : 0), y: origin.y + (horizontal ? 0 : distance))
+            }
+            let jitter = try event(owner, .leftMouseDragged, point(2), time + 0.0005)
+            let threshold = try event(owner, .leftMouseDragged, point(3), time + 0.001)
+            try send(down, followedBy: [jitter, threshold,
+                                       event(owner, .leftMouseDragged, point(12), time + 0.002), event(owner, .leftMouseUp, point(12), time + 0.003)])
+            guard picked.count == count + 1, let pickup = picked.last, pickup.id == id, pickup.eventNumber == threshold.eventNumber,
+                  !pickup.item.draggingFrame.isEmpty, let pasteboard = pickup.item.item as? NSPasteboardItem,
+                  let type = pasteboard.types.first, let data = pasteboard.data(forType: type) else {
+                throw Failure(description: "\(surface) did not start one native drag at 3 points (observed \(picked.map(\.eventNumber)), expected \(threshold.eventNumber)).")
+            }
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(forTypeIdentifier: type.rawValue, visibility: .ownProcess) { reply in
+                reply(data, nil); return nil
+            }
+            return (provider, row)
+        }
+        func travel(_ surface: String, _ target: UUID, after: Bool?) throws -> CGPoint {
+            let row = try control(surface, target)
+            guard let bounds = row.view?.bounds, let hover = row.hover else { throw Failure(description: "Missing target indicator hook.") }
+            let fraction = after == true ? 0.75 : 0.25
+            let point = CGPoint(x: bounds.width * (surface == "strip" ? fraction : 0.5),
+                                y: bounds.height * (surface == "strip" ? 0.5 : fraction))
+            hover(after == nil ? nil : point)
+            let expected = after.map { $0 ? "after" : "before" } ?? "none"
+            try wait("The \(surface) indicator did not reach \(expected).") {
+                controls.control("reorder-\(surface)-\(target)")?.value == expected
+            }
+            return point
+        }
+        let original = store.library
+        let (cancelled, pageSource) = try pickup("strip", first.id)
+        _ = try travel("strip", second, after: false)
+        _ = try travel("strip", second, after: true)
+        _ = try travel("strip", second, after: nil)
+        _ = try travel("strip", third, after: false)
+        _ = try travel("strip", third, after: nil)
+        pageSource.finishDrag(operation: [])
+        guard try control("strip", third).drop?([cancelled], .zero) == false,
+              !store.hasUnsavedChanges, store.library == original else { throw Failure(description: "Pointer travel or cancellation changed the archive.") }
+
+        let (chapterProvider, _) = try pickup("chapter", chapter)
+        let point = try travel("chapter", other, after: true)
+        guard try control("chapter", other).drop?([chapterProvider], point) == true else { throw Failure(description: "Native drag item was rejected.") }
+        try wait("Mounted chapter failed to reorder.") { store.children(book).map(\.id) == [other, chapter] }
+        guard store.sheetID == first.id, try LibraryArchive.read(from: store.libraryURL) == initial else {
+            throw Failure(description: "Manual-save drag wrote to disk or lost the selected page.")
+        }
+        guard controls.control("page-browser-button")?.perform() == true else { throw Failure(description: "Cannot open Browse pages.") }
+        let (browserProvider, _) = try pickup("browser", third)
+        let before = try travel("browser", second, after: false)
+        guard try control("browser", second).drop?([browserProvider], before) == true else { throw Failure(description: "Browser rejected its drag.") }
+        try wait("Browser page failed to move.") { store.library.children(of: chapter).map(\.id) == [first.id, third, second] }
+        guard controls.control("page-browser-button")?.value == "open", store.sheetID == first.id else {
+            throw Failure(description: "Browser drag dismissed the popover or changed the selected page.")
+        }
+        return "Mac pointer fixture passed: page selection at 2pt jitter, one 3pt pickup at 1ms synthetic timestamps on page strip, chapter and Browse pages, mapped insertion indicators across rows, cancellation, native pasteboard drop and manual-save isolation."
     }
 
     static func run() throws -> String {
@@ -1247,6 +1439,123 @@ enum WorkspaceDiagnostics {
         try check(store.reorderSheet(firstSheet, before: secondSheet), "carousel reorder restores the original sibling order")
         store.folderID = switchChapter
         settle()
+
+        // Drive the mounted SwiftUI drag source and drop action with an in-process
+        // item provider. The fixture never posts a pointer event or uses a pasteboard.
+        func reorderControl(_ surface: String, _ id: UUID) throws -> WorkspaceDiagnosticControls.Control {
+            let key = "reorder-\(surface)-\(id.uuidString)"
+            waitPassively(until: { diagnosticControls.control(key)?.view?.bounds.isEmpty == false }, timeout: 3)
+            return try requireControl(key)
+        }
+        func provider(_ surface: String, _ id: UUID) throws -> NSItemProvider {
+            let control = try reorderControl(surface, id)
+            return try require(control.source?(), "mounted \(surface) drag source")
+        }
+        func drop(_ providers: [NSItemProvider], on surface: String, _ id: UUID, after: Bool,
+                  beforePerform: () -> Void = {}) throws -> Bool {
+            let control = try reorderControl(surface, id)
+            let bounds = try require(control.view?.bounds, "mounted \(surface) target bounds")
+            let action = try require(control.drop, "mounted \(surface) drop action")
+            // Exercise opposite halves of the two axes to catch transposed hit tests.
+            let fraction: CGFloat = after ? 0.75 : 0.25
+            let xFraction = surface == "strip" ? fraction : 1 - fraction
+            let point = CGPoint(x: bounds.width * xFraction, y: bounds.height * (1 - xFraction))
+            beforePerform()
+            return action(providers, point)
+        }
+        func checkReorder(_ surface: String, moving source: UUID, relativeTo target: UUID,
+                          after: Bool, expected: [UUID]) throws {
+            let horizontal = surface == "strip"
+            let parent = surface == "chapter" ? switchWorkbook : switchChapter
+            let kind: NoteKind = surface == "chapter" ? .chapter : .sheet
+            let incoming = try provider(surface, source)
+            // Measure the mounted release handler through publication of the expected
+            // order. Fixture control lookup and passive run-loop polling are outside it.
+            var started: TimeInterval?
+            var elapsed: TimeInterval?
+            let observation = store.$library.sink { snapshot in
+                guard let started, elapsed == nil,
+                      snapshot.children(of: parent).filter({ $0.kind == kind }).map(\.id) == expected else { return }
+                elapsed = ProcessInfo.processInfo.systemUptime - started
+            }
+            defer { observation.cancel() }
+            let accepted = try drop([incoming], on: surface, target, after: after) {
+                started = ProcessInfo.processInfo.systemUptime
+            }
+            try check(accepted, "the mounted \(surface) target accepts a sibling drag")
+            func order() -> [UUID] {
+                store.library.children(of: parent).filter { $0.kind == kind }.map(\.id)
+            }
+            waitPassively(until: { order() == expected }, timeout: 3)
+            let interval = try require(elapsed, "observed mounted reorder publication")
+            print("Mounted reorder [\(surface)] after=\(after) release-to-library-ms=\(String(format: "%.3f", interval * 1000))")
+            try check(order() == expected,
+                      "dropping on the \(after ? "second" : "first") \(horizontal ? "horizontal" : "vertical") half of a \(surface) target commits the corresponding sibling order")
+        }
+
+        let dragOriginal = reorderPage.textView.string
+        try typeFixture(" drag history", in: reorderPage)
+        let dragCaret = NSRange(location: 1, length: 2)
+        reorderPage.textView.setSelectedRange(dragCaret)
+        let dragContent = store.selectedSheet?.pageContent
+        let beforeCancel = store.library
+        _ = try provider("strip", firstSheet) // A drag that ends without a drop.
+        let wrongKind = try provider("chapter", otherChapter)
+        let rejected = try drop([wrongKind], on: "strip", secondSheet, after: true)
+        let pageProvider = try provider("strip", firstSheet)
+        let textProvider = NSItemProvider(object: "external" as NSString)
+        let external = try drop([textProvider], on: "strip", secondSheet, after: true)
+        let mixed = try drop([pageProvider, textProvider], on: "strip", secondSheet, after: true)
+        try check(!rejected && !external && !mixed && store.library == beforeCancel,
+                  "cancellation, cross-kind drops, ordinary text and mixed drag sessions leave the notebook intact")
+        // Native drag systems can wrap the source provider before delivery.
+        let identifier = try require(pageProvider.registeredTypeIdentifiers.first, "private reorder representation")
+        let wrapped = NSItemProvider()
+        wrapped.registerDataRepresentation(forTypeIdentifier: identifier, visibility: .ownProcess) { receive in
+            pageProvider.loadDataRepresentation(forTypeIdentifier: identifier, completionHandler: receive)
+        }
+        let acceptedWrapped = try drop([wrapped], on: "strip", secondSheet, after: true)
+        waitPassively(until: { store.sheetNumber(firstSheet) == 2 }, timeout: 3)
+        let replayed = try drop([pageProvider], on: "strip", secondSheet, after: false)
+        try check(acceptedWrapped && store.sheetNumber(firstSheet) == 2 && !replayed,
+                  "a valid wrapped provider completes once and its original cannot replay the drop")
+        try checkReorder("strip", moving: firstSheet, relativeTo: secondSheet, after: false,
+                         expected: [firstSheet, secondSheet])
+        try checkReorder("strip", moving: firstSheet, relativeTo: secondSheet, after: true,
+                         expected: [secondSheet, firstSheet])
+        try check(store.sheetNumber(firstSheet) == 2 && store.sheetNumber(secondSheet) == 1,
+                  "dragging a page past the last page updates the visible numbering")
+        try checkReorder("strip", moving: firstSheet, relativeTo: secondSheet, after: false,
+                         expected: [firstSheet, secondSheet])
+        try checkReorder("chapter", moving: switchChapter, relativeTo: otherChapter, after: true,
+                         expected: [otherChapter, switchChapter])
+        try checkReorder("chapter", moving: switchChapter, relativeTo: otherChapter, after: false,
+                         expected: [switchChapter, otherChapter])
+        settle()
+        try check(store.folderID == switchChapter && store.sheetID == firstSheet
+                  && store.selectedSheet?.pageContent == dragContent && findPage(host.view) === reorderPage
+                  && reorderPage.textView.selectedRange() == dragCaret && reorderPage.textView.undoManager === reorderHistory
+                  && reorderHistory?.canUndo == true,
+                  "dragging pages and chapters preserves the selected page, native editor, caret and pending typing undo")
+        reorderHistory?.undo()
+        waitPassively(until: { store.selectedSheet?.body == dragOriginal })
+        try check(reorderPage.textView.string == dragOriginal && store.selectedSheet?.body == dragOriginal,
+                  "the same page's pre-drag typing can still be undone after reordering")
+
+        try pressControl("page-browser-button")
+        let nestedProvider = try provider("browser", nestedSheet)
+        let beforeCrossParent = store.library
+        let acceptedCrossParent = try drop([nestedProvider], on: "browser", firstSheet, after: false)
+        try check(!acceptedCrossParent && store.library == beforeCrossParent,
+                  "Browse pages rejects a drop across folders in a list containing nested pages")
+        try checkReorder("browser", moving: secondSheet, relativeTo: firstSheet, after: false,
+                         expected: [secondSheet, firstSheet])
+        try checkReorder("browser", moving: secondSheet, relativeTo: firstSheet, after: true,
+                         expected: [firstSheet, secondSheet])
+        try check(diagnosticControls.control("page-browser-button")?.value == "open"
+                  && store.folderID == switchChapter && store.sheetID == firstSheet && findPage(host.view) === reorderPage,
+                  "reordering the unselected page keeps Browse pages open on the original sheet")
+        try pressControl("page-browser-button")
         try pressControl("page-carousel-\(secondSheet.uuidString)")
         waitPassively(until: { store.sheetID == secondSheet && findPage(host.view)?.textView.string == "Switch fixture B" }, timeout: 3)
         let selectedDot = try requireControl("page-carousel-\(secondSheet.uuidString)")

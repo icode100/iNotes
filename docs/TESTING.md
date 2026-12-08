@@ -1,5 +1,110 @@
 # Validation
 
+## iNotes 1.6.1 — page and chapter reordering
+
+On 8 December 2026 the user tested the isolated Reorder QA 2 app, confirmed
+that dragging pages and chapters felt smooth, and approved the source push
+and publication of v1.6.1. The release source and tests matched the QA 2
+build snapshot.
+
+### QA 2 — drag responsiveness
+
+The user tested QA 1 and reported lag when picking up an item and moving it
+across its siblings. The second test app is `dist/iNotes 1.6.1 Reorder QA 2.app`,
+bundle ID `io.inotes.qa.v161.reorder2`, version 1.6.1, QA build 2. It uses
+its own sample workbook in `.build/reorder-qa2/notes`. Drag a numbered page
+slowly across several neighbors, reverse direction and release. Repeat with a
+chapter label and with a row in **Browse pages**. A click should still open
+the page or chapter.
+
+QA 1 revalidated and encoded the full library on the UI thread when a drop
+changed the order. QA 2 updates the sibling positions and page numbers and
+computes the change in encoded size. The full save still runs through the
+existing writer. The core suite passed 162 tests, including comparison with
+the fully encoded archive and atomic rejection of an edit that would exceed
+the 64 MiB limit.
+
+The Mac controls prepare a small label image before pickup. They hand that
+image to AppKit at the pointer and let the native drag session track it.
+In a synthetic sweep with 240 hover updates and one midpoint crossing,
+the insertion indicator received 3 state assignments in QA 2 and 242 in
+QA 1. Preparing a two-line Browse pages preview from a 510,000-byte text
+page took a median 0.004 ms in QA 2 and 3.10 ms in QA 1 over 20 iterations.
+Both previews began with the same 320 characters.
+
+The packaged app passed `--smoke-test --reorder-pointer-test`. In its
+offscreen Mac window, 2 points of motion followed by release selected the
+page. On the page strip, chapter sidebar and Browse pages popover, the
+3-point mouse-dragged event produced exactly one prepared AppKit drag
+item. The fixture also exercised both insertion edges, cancellation and
+the rejection of a cancelled item's token. It delivered the native item's
+data to the mounted drop handlers and verified ordering, selection and
+manual-save isolation. The event timestamps were synthetic. The test
+intercepted the handoff to the system drag session and did not measure
+physical input latency or on-screen frame rate.
+
+A separate inspection of the mounted views found a visible drag destination
+covering all three kinds of label and accepting the private drag item's
+type. The transparent source view registered no competing destination.
+
+The same `--smoke-test --reorder-benchmark` fixture ran first on QA 1
+sources and then on the signed QA 2 app on the same idle Mac. Each result
+times 20 alternating main-thread reorder calls after two warmups. Each run
+checked page identity, order, on-disk bytes before and after manual Save,
+and the reopened page payloads. File I/O, AppKit delivery and rendering
+were outside the timed interval.
+
+| Sample library | Item moved | QA 1 median / p95 (ms) | QA 2 median / p95 (ms) |
+| --- | --- | ---: | ---: |
+| 12 text pages, 7,193 bytes | Page | 0.163 / 0.173 | 0.006 / 0.007 |
+| 12 text pages, 7,193 bytes | Chapter | 0.156 / 0.167 | 0.006 / 0.006 |
+| 96 pages with images and 147,456 ink points, 5,457,333 bytes | Page | 119.163 / 120.970 | 0.013 / 0.014 |
+| Same 96-page library | Chapter | 118.844 / 120.673 | 0.011 / 0.012 |
+
+On macOS 27.2.1 the signed ARM64 release-configuration QA 2 executable
+passed 1,416 native editor checks, 2,455 workspace checks, the focused
+pointer test, persistence and backup checks, and 33 PDF/ZIP checks.
+Its SHA-256 is
+`65c28e293d67cdd4ffc3f2e9ad9c61b94db3bcb2402aed94e8807900e50ce982`.
+The iPad target sources passed Debug and Release type-checks with the
+iOS 17 Mac Catalyst target. This host lacks the iPad simulator SDK.
+
+### QA 1 — initial reorder controls
+
+The isolated Apple silicon app for manual testing is
+`dist/iNotes 1.6.1 Reorder QA.app`. It reports version 1.6.1, QA build 1,
+uses bundle ID `io.inotes.qa.v161.reorder1` and has its update feed disabled.
+Opening the bundle uses a sample notebook in `.build/reorder-qa/notes`.
+It contains three chapters, one nested topic and thirteen named pages.
+
+In **Planning**, drag **Next steps** (initially Page 3) to the left half of
+Page 1. Check the new page numbers, then try the same move from **Browse
+pages**. Drag **Review** above **Planning** in the sidebar and expand it to
+check its pages. Save, quit and reopen the QA app to check both orders.
+
+The local build used macOS 27.2.1, Swift 6.4.2, the pinned dependencies
+and the icon assets and packaged Sparkle framework from installed build
+2036. The standalone core suite passed 160 tests. All 26 sources in the
+iPad target and 15 NotesCore sources passed Debug and Release type-checking
+against the Mac Catalyst SDK for iOS 17. This host has Command Line Tools
+and lacks the iPad simulator SDK.
+
+The QA app passed strict code signature and ARM64 verification. Its signed
+executable SHA-256 is
+`70e9fa23cc81f73c0fd8a8201e19579123d15c324c068addc73e80b8197321b6`.
+All 84 store and numbering checks passed. They cover older chapters with
+tied order values, page numbering around nested topics and Trash, dirty
+indicators, and exact save and reload. In manual-save mode the library bytes
+on disk stayed identical until Save.
+
+The signed app passed 1,416 native editor checks, 2,452 workspace checks,
+the persistence and backup suites, and 33 PDF/ZIP checks. The workspace
+fixture invoked the mounted controls' drag and drop handlers with native
+item providers. It checked both halves of page buttons, browser rows and
+chapter rows, cancellation, rejected cross-folder and multi-item drops,
+and the current page's caret and typing undo after a reorder. Physical
+pointer and touch gestures are outside this automated coverage.
+
 ## iNotes 1.6.0 / build 2036 — Mac clipboard toolbar
 
 On 8 December 2026 the user confirmed screenshot paste worked in Clipboard

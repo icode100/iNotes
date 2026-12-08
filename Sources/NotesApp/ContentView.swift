@@ -242,6 +242,328 @@ extension Notification.Name {
     static let focusSearch = Notification.Name("iNotes.focusSearch")
 }
 
+/// Advertise one private representation. Local source metadata lets the
+/// native drop delegate validate the destination before requesting any bytes.
+@MainActor
+private final class SiblingDragSession: ObservableObject {
+    static let type = UTType(mimeType: "application/vnd.inotes.sibling-reorder", conformingTo: .data)!
+    private static weak var sourceWindow: SiblingDragSession?
+    private var active: (nonce: UUID, id: UUID, parent: UUID, kind: NoteKind)?
+    private weak var originalProvider: NSItemProvider?
+
+    private func begin(_ id: UUID, in parent: UUID, kind: NoteKind) -> UUID {
+        let nonce = UUID()
+        Self.sourceWindow = self
+        active = (nonce, id, parent, kind)
+        originalProvider = nil
+        return nonce
+    }
+
+    #if os(macOS)
+    func nativeItem(_ id: UUID, in parent: UUID, kind: NoteKind) -> (NSPasteboardItem, () -> Void) {
+        let nonce = begin(id, in: parent, kind: kind)
+        let item = NSPasteboardItem()
+        item.setData(Data(nonce.uuidString.utf8), forType: .init(Self.type.identifier))
+        return (item, { [weak self] in
+            if self?.active?.nonce == nonce { self?.active = nil }
+        })
+    }
+    #endif
+
+    func start(_ id: UUID, in parent: UUID, kind: NoteKind) -> NSItemProvider {
+        let nonce = begin(id, in: parent, kind: kind)
+        let provider = NSItemProvider()
+        originalProvider = provider
+        provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { receive in
+            receive(Data(nonce.uuidString.utf8), nil)
+            return nil
+        }
+        return provider
+    }
+
+    func canDrop(on target: UUID, in parent: UUID, kind: NoteKind) -> Bool {
+        Self.sourceWindow === self && active?.parent == parent && active?.kind == kind && active?.id != target
+    }
+
+    func drop(_ providers: [NSItemProvider], on target: UUID, in parent: UUID, kind: NoteKind,
+              move: @escaping @MainActor (UUID) -> Void) -> Bool {
+        guard providers.count == 1, let provider = providers.first, let active,
+              canDrop(on: target, in: parent, kind: kind) else { return false }
+        if provider === originalProvider {
+            self.active = nil
+            move(active.id)
+            return true
+        }
+        // The system may vend a fresh provider for the same native drag.
+        // Authenticate that representation before committing its source.
+        guard provider.hasItemConformingToTypeIdentifier(Self.type.identifier) else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: Self.type.identifier) { data, _ in
+            guard data == Data(active.nonce.uuidString.utf8) else { return }
+            DispatchQueue.main.async {
+                guard Self.sourceWindow === self, self.active?.nonce == active.nonce else { return }
+                self.active = nil
+                move(active.id)
+            }
+        }
+        return true
+    }
+}
+
+#if os(macOS)
+/// Accept ordinary primary presses inside this one label. The original button
+/// owns keyboard, accessibility and context-menu activation.
+final class MacSiblingDragSourceView: NSView, NSDraggingSource {
+    var sourceID: UUID?
+    var click: (() -> Void)?
+    var makeItem: (() -> (NSPasteboardItem, () -> Void))?
+    var previewSessionForTesting: ((NSDraggingItem, NSEvent, MacSiblingDragSourceView) -> Void)?
+    var title = "" { didSet { if title != oldValue { prepareImage() } } }
+    private var preview: (size: NSSize, pixels: CGImage)?
+    private var pressedID: UUID?
+    private var pressedPoint = NSPoint.zero
+    private var cancelDrag: (() -> Void)?
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return acceptsMouseDown(event)
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let event = NSApp.currentEvent, event.window === window {
+            switch event.type {
+            case .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
+                 .otherMouseDragged, .scrollWheel: return nil
+            case .leftMouseDown where !acceptsMouseDown(event): return nil
+            default: break
+            }
+        }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local), visibleRect.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+
+    func acceptsMouseDown(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, let window, event.window === window, sourceID != nil,
+              !isHiddenOrHasHiddenAncestor,
+              event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        return bounds.contains(point) && visibleRect.contains(point)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard acceptsMouseDown(event) else { super.mouseDown(with: event); return }
+        pressedID = sourceID
+        pressedPoint = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressedID, pressedID == sourceID, event.window === window else { return }
+        let point = event.locationInWindow
+        guard hypot(point.x - pressedPoint.x, point.y - pressedPoint.y) >= 3,
+              let (item, cancel) = dragItem(at: point) else { return }
+        self.pressedID = nil
+        cancelDrag = cancel
+        if let previewSessionForTesting { previewSessionForTesting(item, event, self); return }
+        let session = beginDraggingSession(with: [item], event: event, source: self)
+        session.draggingFormation = .none
+        session.animatesToStartingPositionsOnCancelOrFail = false
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let clickedID = pressedID
+        pressedID = nil
+        let point = convert(event.locationInWindow, from: nil)
+        if clickedID != nil, clickedID == sourceID, event.window === window,
+           bounds.contains(point), visibleRect.contains(point) { click?() }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { pressedID = nil }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        finishDrag(operation: operation)
+    }
+
+    func finishDrag(operation: NSDragOperation) {
+        if operation.isEmpty { cancelDrag?() }
+        cancelDrag = nil
+    }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); prepareImage() }
+
+    private func prepareImage() {
+        guard !title.isEmpty else { preview = nil; return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let label = NSAttributedString(string: title, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ])
+            let size = NSSize(width: min(220, ceil(label.size().width) + 20), height: 26)
+            let image = NSImage(size: size, flipped: false) { rect in
+                NSColor.controlBackgroundColor.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+                label.draw(in: rect.insetBy(dx: 10, dy: 5))
+                return true
+            }
+            preview = image.cgImage(forProposedRect: nil, context: nil, hints: nil).map { (size, $0) }
+        }
+    }
+
+    func dragItem(at windowPoint: NSPoint) -> (NSDraggingItem, () -> Void)? {
+        guard let preview, let (pasteboardItem, cancel) = makeItem?() else { return nil }
+        let cursor = convert(windowPoint, from: nil)
+        let frame = NSRect(origin: NSPoint(x: cursor.x - 8, y: cursor.y - preview.size.height / 2), size: preview.size)
+        let item = NSDraggingItem(pasteboardWriter: pasteboardItem)
+        item.setDraggingFrame(frame, contents: preview.pixels)
+        return (item, cancel)
+    }
+}
+
+private struct MacSiblingDragSource: NSViewRepresentable {
+    let id: UUID
+    let title: String
+    let click: () -> Void
+    let makeItem: () -> (NSPasteboardItem, () -> Void)
+
+    func makeNSView(context: Context) -> MacSiblingDragSourceView {
+        let view = MacSiblingDragSourceView()
+        view.setAccessibilityElement(false)
+        return view
+    }
+    func updateNSView(_ view: MacSiblingDragSourceView, context: Context) {
+        view.sourceID = id
+        view.title = title
+        view.click = click
+        view.makeItem = makeItem
+    }
+
+}
+#endif
+
+private struct SiblingDropDelegate: DropDelegate {
+    let type: UTType
+    let canDrop: () -> Bool
+    let hover: (CGPoint?) -> Void
+    let drop: ([NSItemProvider], CGPoint) -> Bool
+
+    func validateDrop(info: DropInfo) -> Bool {
+        canDrop() && info.hasItemsConforming(to: [type])
+    }
+
+    func dropEntered(info: DropInfo) { hover(info.location) }
+    func dropExited(info: DropInfo) { hover(nil) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        hover(info.location)
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        hover(nil)
+        // Include other item types so a mixed multi-item drop is rejected, too.
+        return drop(info.itemProviders(for: [type, .item, .content]), info.location)
+    }
+}
+
+/// Only the navigation containers that display the reordered kind animate.
+private enum SiblingReorderAnimation: TransactionKey {
+    static let defaultValue: NoteKind? = nil
+
+    static func apply(to transaction: inout Transaction, for kind: NoteKind) {
+        if transaction[Self.self] == kind { transaction.animation = .easeOut(duration: 0.15) }
+    }
+}
+
+private struct SiblingReorderTarget: ViewModifier {
+    enum Surface: String { case strip, browser, chapter }
+    let id: UUID
+    let parentID: UUID?
+    let surface: Surface
+    let title: String
+    let click: () -> Void
+    @EnvironmentObject private var session: SiblingDragSession
+    @EnvironmentObject private var store: NotesStore
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var size = CGSize.zero
+    @ViewState private var indicatedAfter: Bool?
+    #if os(macOS)
+    @Environment(\.workspaceDiagnosticControls) private var diagnostics
+    #endif
+
+    func body(content: Content) -> some View {
+        if let parentID, store.canReorderSiblings {
+            let horizontal = surface == .strip
+            let kind: NoteKind = surface == .chapter ? .chapter : .sheet
+            let source = { session.start(id, in: parentID, kind: kind) }
+            let isAfter = { (point: CGPoint) in
+                horizontal ? (direction == .leftToRight ? point.x >= size.width / 2 : point.x < size.width / 2)
+                           : point.y >= size.height / 2
+            }
+            let hover = { (point: CGPoint?) in
+                let after = point.map(isAfter)
+                if indicatedAfter != after { indicatedAfter = after }
+            }
+            let drop = { (providers: [NSItemProvider], point: CGPoint) in
+                let after = isAfter(point)
+                return session.drop(providers, on: id, in: parentID, kind: kind) { sourceID in
+                    var transaction = Transaction()
+                    if !reduceMotion { transaction[SiblingReorderAnimation.self] = kind }
+                    withTransaction(transaction) {
+                        _ = store.reorderSibling(sourceID, in: parentID, relativeTo: id, after: after)
+                    }
+                }
+            }
+            content
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                .overlay(alignment: alignment(horizontal: horizontal)) {
+                    if indicatedAfter != nil {
+                        Capsule().fill(Color.accentColor)
+                            .frame(width: horizontal ? 2 : nil, height: horizontal ? nil : 2)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #if os(macOS)
+                .overlay {
+                    MacSiblingDragSource(id: id, title: title, click: click) { session.nativeItem(id, in: parentID, kind: kind) }
+                }
+                #else
+                .onDrag(source) {
+                    Label(title, systemImage: kind.symbol)
+                        .font(.callout).lineLimit(1)
+                        .frame(maxWidth: 200, alignment: .leading).fixedSize()
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 7))
+                }
+                #endif
+                .onDrop(of: [SiblingDragSession.type], delegate: SiblingDropDelegate(type: SiblingDragSession.type,
+                    canDrop: { session.canDrop(on: id, in: parentID, kind: kind) }, hover: hover, drop: drop))
+                #if os(macOS)
+                .background {
+                    if let diagnostics {
+                        WorkspaceDiagnosticControlProbe(controls: diagnostics, identifier: "reorder-\(surface.rawValue)-\(id)",
+                                                        value: indicatedAfter.map { $0 ? "after" : "before" } ?? "none",
+                                                        source: source, drop: drop, hover: hover)
+                    }
+                }
+                #endif
+        } else { content }
+    }
+
+    private func alignment(horizontal: Bool) -> Alignment {
+        if horizontal { return indicatedAfter == true ? .trailing : .leading }
+        return indicatedAfter == true ? .bottom : .top
+    }
+}
+
 /// The footer shows complete page targets. Long topics use a neighborhood
 /// around the selected page, with controls to move to the next group.
 struct PageStripLayout {
@@ -275,6 +597,7 @@ struct PageStripLayout {
 struct ContentView: View {
     @EnvironmentObject private var store: NotesStore
     @StateObject private var presentation: EditorPresentation
+    @StateObject private var siblingDragSession = SiblingDragSession()
     @Environment(\.colorScheme) private var colorScheme
     #if os(macOS)
     @Environment(\.workspaceDiagnosticControls) private var diagnosticControls
@@ -297,6 +620,7 @@ struct ContentView: View {
     @ViewState private var previousColumns: NavigationSplitViewVisibility = .all
     @ViewState private var navigationLeadingInset: CGFloat = 0
     @ViewState private var showPageBrowser = false
+    @ViewState private var browserSelection: UUID?
     @ViewState private var showZoomPopover = false
     @ViewState private var draggingZoomSlider = false
     @ViewState private var editingZoomPercentage = false
@@ -386,6 +710,7 @@ struct ContentView: View {
             navigationOpened = false
         }
         .environmentObject(presentation)
+        .environmentObject(siblingDragSession)
         #if os(macOS)
         .modifier(NotebookExportPresenter())
         #endif
@@ -609,6 +934,7 @@ struct ContentView: View {
                         .disabled(!store.library.nodes.contains { $0.isTrashed })
                 }
             }.listStyle(.sidebar).scrollContentBackground(workspaceTheme == "classic" ? .visible : .hidden)
+                .transaction { SiblingReorderAnimation.apply(to: &$0, for: .chapter) }
             VStack(alignment: .leading, spacing: 5) {
                 Label(store.displayedSaveStatus, systemImage: store.hasUnsavedChanges ? "circle.dotted" : "checkmark.circle")
                     .font(.caption).foregroundStyle(store.hasUnsavedChanges ? AnyShapeStyle(Color.orange) : sidebarSecondary)
@@ -804,6 +1130,7 @@ struct ContentView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Notebook pages")
+                    .transaction { SiblingReorderAnimation.apply(to: &$0, for: .sheet) }
                 }
                 if sheets.isEmpty {
                     Text(store.filter == .trash ? "Trash is empty" : !store.search.isEmpty ? "No matching pages" : store.filter == .favorites ? "No favorite pages" : "No pages here")
@@ -939,7 +1266,8 @@ struct ContentView: View {
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .id(sheet.id)
-            .help(opensBrowser ? "Browse pages" : sheet.displayTitle + " · " + store.breadcrumb(sheet.parentID))
+            .help(opensBrowser ? "Browse pages" : sheet.displayTitle + " · " + store.breadcrumb(sheet.parentID)
+                  + (store.canReorderSiblings ? " · Drag to reorder pages" : ""))
             .accessibilityLabel(label)
             .accessibilityHint(opensBrowser ? "Browse pages" : "")
             .accessibilityValue(status)
@@ -955,6 +1283,8 @@ struct ContentView: View {
                 }
                 #endif
             }
+            .modifier(SiblingReorderTarget(id: sheet.id, parentID: sheet.parentID, surface: .strip,
+                                           title: sheet.displayTitle, click: choosePage))
     }
 
     /// Numbered dots belong to one immediate chapter/topic. The browser and
@@ -1047,59 +1377,22 @@ struct ContentView: View {
                 Button("Done") { showPageBrowser = false }
             }.padding(.horizontal, 12).padding(.top, 12)
             searchField(focused: false)
-            List(selection: Binding(get: { store.sheetID }, set: { selected in
-                store.sheetID = selected
-                showPageBrowser = false
-            })) {
+            // Native list highlighting can change at mouse-down. Activate only
+            // on a completed click or Return so a drag keeps this popover open.
+            List(selection: $browserSelection) {
                 ForEach(store.visibleSheets) { sheet in
-                    let pageNumber = sheet.numberedPageTitle ?? "Page"
-                    let unsaved = store.showsUnsavedIndicator(for: sheet.id)
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 6) {
-                            Text(sheet.displayTitle).font(.headline).lineLimit(2)
-                                .accessibilityLabel(unsaved ? sheet.displayTitle + ", unsaved changes" : sheet.displayTitle)
-                            if sheet.isFavorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange) }
-                        }
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 4) {
-                                if !sheet.title.isEmpty {
-                                    Text(pageNumber)
-                                    Text("·")
-                                }
-                                Text(sheet.createdAt, format: .dateTime.day().month(.abbreviated).year())
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                if !sheet.title.isEmpty { Text(pageNumber) }
-                                Text(sheet.createdAt, format: .dateTime.day().month(.abbreviated).year())
-                            }
-                        }.font(.caption2).foregroundStyle(.secondary)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel((sheet.title.isEmpty ? "" : pageNumber + ", ") + "Created \(sheet.createdAt.formatted(date: .abbreviated, time: .omitted))")
-                        Text(sheet.plainTextExport.isEmpty ? (!sheet.diagrams.isEmpty ? "Diagram notes" : (sheet.images.isEmpty ? (sheet.strokes.isEmpty && sheet.pencilKitData == nil ? "Empty page" : "Handwritten notes") : "Image notes")) : sheet.plainTextExport.replacingOccurrences(of: "\n", with: " "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        Text(store.breadcrumb(sheet.parentID)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .overlay(alignment: .topTrailing) {
-                        if unsaved { UnsavedDot(nodeID: sheet.id, location: "browser-row").padding(.top, 11) }
-                    }
-                    .background {
-                        if workspaceTheme != "classic", store.sheetID != sheet.id {
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(WorkspaceTheme(preferenceValue: workspaceTheme)
-                                    .surface(isDark: colorScheme == .dark).opacity(0.92))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .tag(sheet.id)
-                    .moveDisabled(!store.canReorderSheets)
-                    .contextMenu { pageActions(sheet) }
+                    browserRow(sheet)
+                        .tag(sheet.id)
                 }
-                .onMove { offsets, destination in
-                    _ = store.reorderSheets(fromOffsets: offsets, toOffset: destination)
-                }
-            }.listStyle(.inset).scrollContentBackground(workspaceTheme == "classic" ? .visible : .hidden)
+            }
+            .listStyle(.inset).scrollContentBackground(workspaceTheme == "classic" ? .visible : .hidden)
+            .transaction { SiblingReorderAnimation.apply(to: &$0, for: .sheet) }
+            .onChange(of: store.sheetID, initial: true) { _, selected in browserSelection = selected }
+            .onKeyPress(.return) {
+                guard let id = browserSelection, store.visibleSheets.contains(where: { $0.id == id }) else { return .ignored }
+                chooseBrowserPage(id)
+                return .handled
+            }
             if store.visibleSheets.isEmpty {
                 Text(store.filter == .trash ? "Trash is empty" : store.search.isEmpty ? "No pages here yet" : "No matching notes")
                     .font(.callout).foregroundStyle(.secondary).padding()
@@ -1112,6 +1405,74 @@ struct ContentView: View {
         }
         .background { WorkspaceScenery() }
         .navigationTitle(store.search.isEmpty ? (store.library.node(id: store.folderID ?? UUID())?.title ?? store.filter.rawValue) : "Search results")
+    }
+
+    private func chooseBrowserPage(_ id: UUID) {
+        store.sheetID = id
+        showPageBrowser = false
+    }
+
+    private func browserRow(_ sheet: NoteNode) -> some View {
+        let pageNumber = sheet.numberedPageTitle ?? "Page"
+        let unsaved = store.showsUnsavedIndicator(for: sheet.id)
+        let choose = { chooseBrowserPage(sheet.id) }
+        return Button(action: choose) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Text(sheet.displayTitle).font(.headline).lineLimit(2)
+                        .accessibilityLabel(unsaved ? sheet.displayTitle + ", unsaved changes" : sheet.displayTitle)
+                    if sheet.isFavorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange) }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        if !sheet.title.isEmpty {
+                            Text(pageNumber)
+                            Text("·")
+                        }
+                        Text(sheet.createdAt, format: .dateTime.day().month(.abbreviated).year())
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !sheet.title.isEmpty { Text(pageNumber) }
+                        Text(sheet.createdAt, format: .dateTime.day().month(.abbreviated).year())
+                    }
+                }.font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel((sheet.title.isEmpty ? "" : pageNumber + ", ") + "Created \(sheet.createdAt.formatted(date: .abbreviated, time: .omitted))")
+                Text(browserExcerpt(sheet))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(store.breadcrumb(sheet.parentID)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .overlay(alignment: .topTrailing) {
+                if unsaved { UnsavedDot(nodeID: sheet.id, location: "browser-row").padding(.top, 11) }
+            }
+            .background {
+                if workspaceTheme != "classic", browserSelection != sheet.id {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(WorkspaceTheme(preferenceValue: workspaceTheme)
+                            .surface(isDark: colorScheme == .dark).opacity(0.92))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu { pageActions(sheet) }
+        .modifier(SiblingReorderTarget(id: sheet.id, parentID: sheet.parentID, surface: .browser,
+                                       title: sheet.displayTitle, click: choose))
+    }
+
+    private func browserExcerpt(_ sheet: NoteNode) -> String {
+        // A row shows two lines. A long body already contains the entire preview.
+        let limit = 320
+        let body = sheet.body.prefix(limit)
+        let hasObjectText = !sheet.textBoxes.isEmpty || !sheet.equations.isEmpty || !sheet.diagrams.isEmpty
+        let text = body.endIndex == sheet.body.endIndex && hasObjectText ? sheet.plainTextExport.prefix(limit) : body
+        if !text.isEmpty { return text.replacingOccurrences(of: "\n", with: " ") }
+        if !sheet.diagrams.isEmpty { return "Diagram notes" }
+        if !sheet.images.isEmpty { return "Image notes" }
+        if !sheet.strokes.isEmpty || sheet.pencilKitData != nil { return "Handwritten notes" }
+        return "Empty page"
     }
 
     private func newSheet() {
@@ -1157,7 +1518,8 @@ struct FolderTreeRow: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Button { choose(node.id) } label: {
+                let chooseRow = { choose(node.id) }
+                Button(action: chooseRow) {
                     HStack(spacing: 8) {
                         Image(systemName: node.kind.symbol).frame(width: 18)
                             .overlay(alignment: .topTrailing) {
@@ -1190,6 +1552,8 @@ struct FolderTreeRow: View {
                         Divider()
                         Button("Move to Trash", role: .destructive) { store.trash(node.id) }
                     }
+                    .modifier(SiblingReorderTarget(id: node.id, parentID: node.kind == .chapter ? node.parentID : nil,
+                                                   surface: .chapter, title: node.title, click: chooseRow))
                 Button {
                     expanded = true
                     request(NameRequest(kind: childKind, parent: node.id))

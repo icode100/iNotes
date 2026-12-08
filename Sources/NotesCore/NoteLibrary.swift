@@ -228,6 +228,57 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         try candidate.validate(); self = candidate
     }
 
+    /// A same-parent drop on a validated archive changes only sibling order, active
+    /// page numbers and the two edit timestamps. Keep the archive's exact byte budget
+    /// without visiting unchanged handwriting, attachments or chapter descendants.
+    public mutating func reorderSibling(_ id: UUID, in parent: UUID, relativeTo targetID: UUID?, after: Bool,
+                                        previousSize: Int) throws -> (size: Int, editedIndices: [Int])? {
+        var siblings = nodes.indices.filter { nodes[$0].parentID == parent }
+        siblings.sort { Self.pageOrder(nodes[$0], nodes[$1]) }
+        guard let source = siblings.firstIndex(where: { nodes[$0].id == id }) else { return nil }
+        let movedIndex = siblings.remove(at: source)
+        let moving = nodes[movedIndex]
+        guard !moving.isTrashed, moving.kind == .sheet || moving.kind == .chapter else { return nil }
+        if targetID == id { return (previousSize, []) }
+        let destination: Int
+        if let targetID {
+            guard let target = siblings.firstIndex(where: { nodes[$0].id == targetID }),
+                  nodes[siblings[target]].kind == moving.kind, !nodes[siblings[target]].isTrashed else { return nil }
+            destination = target + (after ? 1 : 0)
+        } else { destination = siblings.count }
+
+        // Crossing only hidden or other-kind siblings leaves the displayed sequence unchanged.
+        let crossed = siblings[min(source, destination)..<max(source, destination)]
+        guard crossed.contains(where: { !nodes[$0].isTrashed && nodes[$0].kind == moving.kind }) else {
+            return (previousSize, [])
+        }
+        siblings.insert(movedIndex, at: destination)
+        var candidate = self
+        var edited: [Int] = []
+        var number = 0
+        for (order, index) in siblings.enumerated() {
+            var pageNumber = nodes[index].sheetNumber
+            // An unchanged membership keeps the same set of active numbers.
+            // Trash numbers and the folder's compatibility counter stay valid.
+            if moving.kind == .sheet, nodes[index].kind == .sheet, !nodes[index].isTrashed {
+                number += 1
+                pageNumber = number
+            }
+            if nodes[index].order != order || nodes[index].sheetNumber != pageNumber || index == movedIndex {
+                candidate.nodes[index].order = order
+                candidate.nodes[index].sheetNumber = pageNumber
+                edited.append(index)
+            }
+        }
+        let now = Date()
+        candidate.nodes[movedIndex].updatedAt = now
+        candidate.modifiedAt = now
+        let size = try LibraryArchive.sizeAfterReordering(from: self, to: candidate, movedIndex: movedIndex,
+                                                          editedIndices: edited, previousSize: previousSize)
+        self = candidate
+        return (size, edited)
+    }
+
     @discardableResult
     public mutating func duplicate(id: UUID) throws -> UUID {
         guard let original = node(id: id), !original.isTrashed else { throw LibraryError.nodeNotFound }
@@ -501,7 +552,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
 
     private mutating func touch() { modifiedAt = Date() }
 
-    static func pageOrder(_ first: NoteNode, _ second: NoteNode) -> Bool {
+    public static func pageOrder(_ first: NoteNode, _ second: NoteNode) -> Bool {
         if first.order != second.order { return first.order < second.order }
         if first.createdAt != second.createdAt { return first.createdAt < second.createdAt }
         return first.id.uuidString < second.id.uuidString

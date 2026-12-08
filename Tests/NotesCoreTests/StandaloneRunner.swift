@@ -210,6 +210,8 @@ struct StandaloneTestRunner {
             ("legacy page-order numbering migration", library, library.testLegacyNumberMigrationUsesPageOrderAndPreservesAllContent),
             ("sheet numbering tampering atomicity", library, library.testNumberTamperingCannotPartiallyMutateLibrary),
             ("historical maximum sheet counters", library, library.testHistoricalMaximumCounterDoesNotBlockAvailableSheetNumbers),
+            ("incremental sibling reorder bytes", library, library.testSiblingReorderSizeAndChangedIndicesMatchFullArchive),
+            ("full archive reorder atomicity", library, library.testFullArchiveRejectsGrowingReorderAtomically),
             ("move cycles and reorder", library, library.testMoveRejectsCycleAndAllowsReordering),
             ("search and favorites", library, library.testSearchUsesAllTokensTitlesBodiesTagsAndAccentFolding),
             ("trash and restore", library, library.testTrashSubtreeAndRestoreAncestors),

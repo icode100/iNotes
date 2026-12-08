@@ -108,10 +108,12 @@ final class NotesStore: ObservableObject {
         }
     }
 
-    private func recordNodeEdits(_ editedIDs: [UUID]?, in candidate: NoteLibrary) {
-        if let editedIDs {
-            for id in editedIDs {
-                var next: UUID? = id
+    private func recordNodeEdits(_ editedIndices: [Int]?, in candidate: NoteLibrary) {
+        if let editedIndices {
+            for index in editedIndices {
+                let node = candidate.nodes[index]
+                nodePositions[node.id] = NodePosition(node)
+                var next: UUID? = node.id
                 while let current = next, unsavedNodeRevisions[current] != editRevision {
                     unsavedNodeRevisions[current] = editRevision
                     next = nodePositions[current]?.parentID
@@ -219,10 +221,10 @@ final class NotesStore: ObservableObject {
             if let data = try? JSONEncoder().encode(choice) { preferences.set(data, forKey: key) }
         }
     }
-    var canReorderSheets: Bool {
-        canSave && filter == .all && folderID != nil
-            && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var canReorderSiblings: Bool {
+        canSave && filter == .all && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    var canReorderSheets: Bool { canReorderSiblings && folderID != nil }
     func sheetNumber(_ id: UUID) -> Int? { library.node(id: id)?.sheetNumber }
     func sheetHeading(_ id: UUID) -> String {
         guard let sheet = library.node(id: id), sheet.kind == .sheet,
@@ -244,15 +246,11 @@ final class NotesStore: ObservableObject {
             }
             if let hits { return hits.contains(node.id) }
             return scopedIDs?.contains(node.id) ?? true
-        }.sorted {
-            if $0.order != $1.order { return $0.order < $1.order }
-            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-            return $0.id.uuidString < $1.id.uuidString
-        }
+        }.sorted(by: NoteLibrary.pageOrder)
     }
 
     func children(_ parent: UUID?) -> [NoteNode] {
-        folders.filter { $0.parentID == parent }.sorted { $0.order < $1.order }
+        folders.filter { $0.parentID == parent }.sorted(by: NoteLibrary.pageOrder)
     }
 
     func breadcrumb(_ id: UUID?) -> String {
@@ -305,7 +303,7 @@ final class NotesStore: ObservableObject {
 
     @discardableResult
     func savePageTemplate(from pageID: UUID, name: String) -> Bool {
-        mutate({ try $0.savePageTemplate(from: pageID, name: name) }, editedIDs: [])
+        mutate({ try $0.savePageTemplate(from: pageID, name: name) }, editedIndices: [])
     }
 
     func setDefaultPageTemplate(_ templateID: UUID?, for workbookID: UUID) {
@@ -349,7 +347,7 @@ final class NotesStore: ObservableObject {
             let size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: library, to: updatedLibrary,
                                                                previousSize: serializedBytes)
             let samePosition = NodePosition(library.nodes[index]) == NodePosition(node)
-            return mutate({ $0 = updatedLibrary }, knownSize: size, editedIDs: samePosition ? [id] : nil)
+            return mutate({ $0 = updatedLibrary }, knownSize: size, editedIndices: samePosition ? [index] : nil)
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
@@ -395,7 +393,7 @@ final class NotesStore: ObservableObject {
         guard !ids.isEmpty else { return true }
         var candidate = library
         var size = serializedBytes
-        var changed: [UUID] = []
+        var changed: [Int] = []
         do {
             for id in ids {
                 guard let tags = tagDrafts[id]?.tags,
@@ -406,9 +404,9 @@ final class NotesStore: ObservableObject {
                 let previous = candidate
                 try candidate.update(page)
                 size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: previous, to: candidate, previousSize: size)
-                changed.append(id)
+                changed.append(index)
             }
-            if !changed.isEmpty && !mutate({ $0 = candidate }, knownSize: size, editedIDs: changed) { return false }
+            if !changed.isEmpty && !mutate({ $0 = candidate }, knownSize: size, editedIndices: changed) { return false }
             for id in ids { tagDrafts.removeValue(forKey: id) }
             refreshTagDraftStatus()
             return true
@@ -438,29 +436,29 @@ final class NotesStore: ObservableObject {
         }
     }
 
-    /// Page navigation is scoped to immediate siblings even when a search or
-    /// parent-folder browser shows sheets from several topics. Resolve positions
-    /// in that parent rather than interpreting a mixed visible-list offset.
     @discardableResult
     func reorderSheet(_ id: UUID, before siblingID: UUID?) -> Bool {
-        guard canSave, let moving = library.node(id: id), moving.kind == .sheet,
-              !moving.isTrashed, let parent = moving.parentID else { return false }
-        let pages = library.children(of: parent).filter { $0.kind == .sheet }
-        guard pages.contains(where: { $0.id == id }) else { return false }
-        if siblingID == id { return true }
-        var ordered = pages.filter { $0.id != id }.map(\.id)
-        if let siblingID {
-            guard let index = ordered.firstIndex(of: siblingID) else { return false }
-            ordered.insert(id, at: index)
-        } else { ordered.append(id) }
-        if ordered == pages.map(\.id) { return true }
-        let siblings = library.children(of: parent, includingTrash: true).filter { $0.id != id }
-        let position: Int
-        if let siblingID {
-            guard let index = siblings.firstIndex(where: { $0.id == siblingID }) else { return false }
-            position = index
-        } else { position = siblings.count }
-        return mutate { try $0.move(id: id, to: parent, at: position) }
+        guard let page = library.node(id: id), page.kind == .sheet, let parent = page.parentID else { return false }
+        return reorder(id, in: parent, relativeTo: siblingID, after: false)
+    }
+
+    /// Resolve both ends at drop time. A chapter stays in its workbook and a
+    /// page stays in its immediate chapter or topic, even if navigation changed.
+    @discardableResult
+    func reorderSibling(_ id: UUID, in parentID: UUID, relativeTo targetID: UUID, after: Bool) -> Bool {
+        guard canReorderSiblings else { return false }
+        return reorder(id, in: parentID, relativeTo: targetID, after: after)
+    }
+
+    private func reorder(_ id: UUID, in parent: UUID, relativeTo targetID: UUID?, after: Bool) -> Bool {
+        guard canSave else { return false }
+        do {
+            var candidate = library
+            guard let change = try candidate.reorderSibling(id, in: parent, relativeTo: targetID, after: after,
+                                                             previousSize: serializedBytes) else { return false }
+            if change.editedIndices.isEmpty { return true }
+            return mutate({ $0 = candidate }, knownSize: change.size, editedIndices: change.editedIndices)
+        } catch { errorMessage = error.localizedDescription; return false }
     }
 
     /// Native list offsets refer to the displayed sheets, while core move positions
@@ -475,22 +473,19 @@ final class NotesStore: ObservableObject {
         let moving = displayed[source]
         let insertAfter = destination == displayed.count
         let target = displayed[insertAfter ? displayed.count - 1 : destination]
-        guard let parent = moving.parentID, moving.parentID == target.parentID,
-              !moving.isTrashed, !target.isTrashed else { return false }
-        let siblings = library.children(of: parent, includingTrash: true).filter { $0.id != moving.id }
-        guard let targetPosition = siblings.firstIndex(where: { $0.id == target.id }) else { return false }
-        return mutate { try $0.move(id: moving.id, to: parent, at: targetPosition + (insertAfter ? 1 : 0)) }
+        guard let parent = moving.parentID else { return false }
+        return reorderSibling(moving.id, in: parent, relativeTo: target.id, after: insertAfter)
     }
 
     @discardableResult private func mutate(_ work: (inout NoteLibrary) throws -> Void, knownSize: Int? = nil,
-                                           editedIDs: [UUID]? = nil) -> Bool {
+                                           editedIndices: [Int]? = nil) -> Bool {
         guard canSave else { errorMessage = "The library is in recovery mode. Restart after repairing the original library."; return false }
         do {
             var candidate = library
             try work(&candidate)
             serializedBytes = try knownSize ?? LibraryArchive.encode(candidate).count
             editRevision &+= 1
-            recordNodeEdits(editedIDs, in: candidate)
+            recordNodeEdits(editedIndices, in: candidate)
             library = candidate
             dirty = true
             lastEditTime = .now

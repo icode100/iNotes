@@ -247,7 +247,24 @@ versioned feed URL. Independent downloads verified both public feeds,
 the installer and the three earlier builds.
 [Build 2036 verification](docs/TESTING.md#inotes-160--build-2036--mac-clipboard-toolbar)
 
+**v1.6.1** is the requested release for dragging pages and chapters into a
+new order. After testing Reorder QA 1, the user reported drag lag. Reorder
+QA 2 reduces work during pointer movement and when committing a drop. On
+8 December 2026 the user tested QA 2, confirmed that dragging pages and
+chapters felt smooth, and authorized pushing the source and publishing v1.6.1.
+[Local verification](docs/TESTING.md#inotes-161--page-and-chapter-reordering)
+
 ## Priorities
+
+- A numbered page button or a row in Browse pages can move a page before or
+  after a sibling in the same chapter or topic. Drag a chapter label in the
+  sidebar to reorder the chapters of one workbook. Use stable node IDs when
+  applying the drop. Preserve the current page, its undo history and the
+  contents of each moved chapter. Hover, cancelled drags and drops that leave
+  the order unchanged must not schedule a save. Change the insertion marker
+  only when its position changes. A same-parent drop on a validated library
+  must enforce the archive byte limit without re-encoding the page payloads
+  on the main thread. Compare incremental size with a full archive in tests.
 
 - The Mac toolbar clipboard commands use the selection in their owning
   window. Copy preserves the selection. Paste text at the focused editor's
