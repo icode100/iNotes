@@ -237,16 +237,22 @@ installer, checksum and Sparkle feed. Independent downloads verified the
 signed update and both earlier installers.
 [Build 2035 verification](docs/TESTING.md#inotes-160--build-2035--object-locks)
 
-The **v1.6.0 / build 2036 candidate** adds Copy and Paste beside Undo and
-Redo in the Mac drawing toolbar. Both commands are available in the floating
-toolbar and use the macOS clipboard. Route text to the focused editor and
-page objects to the selection in the owning window. Preserve the selection
-on copy, native text formatting on paste and the existing object-lock rules.
-On 8 December 2026 the user confirmed screenshot paste was working in
+**v1.6.0 / build 2036** was published on **8 December 2026** from
+`25a65c770af95a18b1d8b5df5e60990da01cfd2b`. The user confirmed screenshot paste in
 Clipboard QA 1 and approved the source push and same-version release.
-See the [clipboard QA record](docs/TESTING.md#mac-clipboard-toolbar--local-qa).
+Copy and Paste use the macOS clipboard in both the docked and floating page
+toolbars. Native run 82 verified the source. Signed release run 34 published
+the installer, checksum and Sparkle feed, then timed out reading back the
+versioned feed URL. Independent downloads verified both public feeds,
+the installer and the three earlier builds.
+[Build 2036 verification](docs/TESTING.md#inotes-160--build-2036--mac-clipboard-toolbar)
 
 ## Priorities
+
+- The Mac toolbar clipboard commands use the selection in their owning
+  window. Copy preserves the selection. Paste text at the focused editor's
+  caret with native formatting. Page objects retain their iNotes clipboard
+  representation and locked objects stay outside the selection.
 
 - Version 1.6 adds a library-wide saved page template catalog and an optional
   default per workbook. Keep copied page contents, file attachments, paper
@@ -871,6 +877,8 @@ Run 32 published the unsaved indicators rebuild 2034 on the same v1.6.0
 release after Native run 78 passed on `a4f0cc12`.
 Run 33 published the object locks rebuild 2035 after the user approved QA 2
 and Native run 80 passed on `61e50097`.
+Run 34 published the clipboard rebuild 2036 after the user approved Clipboard
+QA 1 and Native run 82 checked `25a65c77`.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -878,7 +886,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (34) should produce build 2036. Recheck the feed and counter
+signed-release run (35) should produce build 2037. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

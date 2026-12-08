@@ -44,6 +44,18 @@ does not publish a release.
 
 ## Build and sign a local update
 
+**1.6.0 / build 2036** was published on 8 December 2026 after the user
+confirmed screenshot paste in Clipboard QA 1. The drawing and floating
+toolbars now use the macOS clipboard for Copy and Paste. Signed release run
+34 published all three assets before its 120-second versioned-feed readback
+timed out. Both public feed URLs subsequently returned the same signed build
+2036 bytes. The original v1.6.0 tag continues to identify build 2033.
+[Build 2036 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2036-arm64.dmg) ·
+[Rebuild source](https://github.com/icode100/iNotes/commit/25a65c770af95a18b1d8b5df5e60990da01cfd2b) ·
+[Native run 82](https://github.com/icode100/iNotes/actions/runs/47991342090) ·
+[Signed release run 34](https://github.com/icode100/iNotes/actions/runs/47993495980) ·
+[Validation](TESTING.md#inotes-160--build-2036--mac-clipboard-toolbar)
+
 **1.6.0 / build 2035** was published on 6 December 2026. It adds individual
 locks for images, shapes, tables and arrows on Mac. Native run 80 passed
 on the rebuild source. Signed release run 33 published the DMG, checksum
@@ -255,7 +267,7 @@ using Apple CryptoKit and the committed public key. It does not upload anything.
 For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
-Local packaging defaults to `1.6.0`, build 2035. Hosted releases use the workflow's
+Local packaging defaults to `1.6.0`, build 2036. Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.
 Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and
@@ -264,7 +276,7 @@ Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and
 viewport-height assertion and reserved v1.4.1/build 2023.
 Run 22 published 2024 and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033. Runs 32 and 33 published builds 2034 and 2035 on the same release.
+v1.6.0 build 2033. Runs 32 through 34 published builds 2034 through 2036 on the same release.
 Recheck the public feed and workflow counter before tagging. Failed builds
 2014, 2018, 2019 and 2023 remain reserved alongside
 original installers and QA slots.
@@ -302,7 +314,7 @@ Keep unpublished `v1.4.1` at `164868ff` with build 2023 reserved. Published
 Its rebuilds use `9e0337d6` for build 2029, `2ec83dd2` for build 2030,
 `c02410a5` for build 2031 and `50e0d907` for build 2032. The `v1.6.0` tag
 identifies `9f8073cf` and build 2033. Build 2034 came from rebuild source
-`a4f0cc12` and build 2035 from `61e50097`. Preserve each release
+`a4f0cc12`, build 2035 from `61e50097` and build 2036 from `25a65c77`. Preserve each release
 tag and installer, and use a higher build number for a new binary.
 `.github/workflows/release.yml` runs unit/integration tests, builds the
 ARM64 DMG, verifies the mounted bundle, signs and independently verifies the

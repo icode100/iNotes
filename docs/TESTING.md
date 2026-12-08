@@ -1,5 +1,56 @@
 # Validation
 
+## iNotes 1.6.0 / build 2036 — Mac clipboard toolbar
+
+On 8 December 2026 the user confirmed screenshot paste worked in Clipboard
+QA 1 and approved the source push and same-version release. The running QA
+app and its automated fixtures covered the docked and floating toolbar
+commands. [Rebuild source](https://github.com/icode100/iNotes/commit/25a65c770af95a18b1d8b5df5e60990da01cfd2b) ·
+[Local QA and cross-process test](#mac-clipboard-toolbar--local-qa)
+
+[Native run 82](https://github.com/icode100/iNotes/actions/runs/47991342090) passed on the rebuild commit with Swift 6.3.3 and Xcode 26.6 on
+ARM64 macOS 26.7.2. It passed 160 core tests, 1,414 native editor checks,
+2,431 workspace checks and 33 PDF/ZIP checks. It verified the mounted
+development DMG and compiled the iPad simulator app with SDK 26.5.
+
+The independently downloaded development ZIP was 36,321,933 bytes with SHA-256
+`e9bcf1d012b6bb89f32047ea784e032c70b908141fda6eb0fb9e969dac3f9d9f`.
+The enclosed DMG was 37,380,776 bytes with SHA-256
+`9296e960bfcba49aa26a281ed1e41cec27230c121e6b5958a69485cfe5e38be4`. On
+macOS 27.2.1 its read-only mount passed signature and resource checks. It
+reported the production identity, version
+1.6.0/build 2036 and the expected update feed and key. The mounted app
+passed 2,431 workspace checks, including the clipboard fixtures. Persistence,
+templates, backups and all 33 PDF/ZIP checks passed using temporary notes.
+
+[Signed release run 34](https://github.com/icode100/iNotes/actions/runs/47993495980) repeated the 160 core tests, 1,414 editor checks, 2,431 workspace
+checks and 33 PDF/ZIP checks. It verified the mounted app and signatures,
+then published the DMG, checksum file and signed appcast to the existing
+v1.6.0 release. The runner's final step failed at 11:05:58 IST when the
+versioned feed did not match the expected signed bytes within its 120-second
+readback window.
+
+| Build 2036 public asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Apple silicon DMG | 37,380,789 | `b8b9376ede7279ac8d4b6a89b403f80b2e7fdd6f8b1f9d0057618ce52d440fd5` |
+| DMG checksum file | 99 | `4bc1748b98976e29ff1c462a5f6c4c819f859e2a5529cc3efb0618cad49597a0` |
+| Signed Sparkle feed | 1,278 | `2940022d03eaf76149fa2f4b46ea9786ddc848c989cd0e7c703ae36b5e1cddb6` |
+
+Independent downloads matched all three published asset sizes and SHA-256
+digests. Both public feed URLs returned identical signed bytes for build
+2036. All five independent Ed25519 checks passed against the committed
+public key. The original v1.6.0 tag still identifies build 2033 at
+`9f8073cf`. The DMGs and checksum files for builds 2033, 2034 and 2035
+retained their asset IDs, URLs, sizes and SHA-256 digests.
+
+On macOS 27.2.1 the independently downloaded public DMG passed read-only
+mount, strict signature and resource checks. The ARM64 app reported the
+production identity, version 1.6.0/build 2036 and the expected feed and
+key. Its 1,414 native editor checks (including 461 diagram checks), 2,431
+workspace checks (including both Mac clipboard buttons), persistence,
+templates, backups and all 33 PDF/ZIP checks passed. The public release
+notes match the versioned notes and identify rebuild source `25a65c77`.
+
 ## Mac clipboard toolbar — local QA
 
 The 8 December 2026 candidate adds Mac Copy and Paste to the drawing toolbar

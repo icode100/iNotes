@@ -1,19 +1,19 @@
 # iNotes
 
-**iNotes 1.6.0, build 2035** adds individual locks for images, shapes, tables
-and arrows on Mac. Hover over an object and click the padlock beside **+** to
-keep it in place. Hover again to unlock it or add a connected object.
+**iNotes 1.6.0, build 2036** adds **Copy** and **Paste** beside Undo and Redo
+in the Mac drawing toolbar. Use them to exchange text and images with other
+Mac apps or to copy selected objects between iNotes pages. Both buttons are
+also available in the customizable floating toolbar.
 
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2036-arm64.dmg) ·
 [1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
+
+Build 2035 added individual locks for images, shapes, tables and arrows on
+Mac. Hover over an object and click the padlock beside **+** to keep it in
+place. Hover again to unlock it or add a connected object.
 
 Build 2034 added unsaved dots when Auto Save is off. Each edited page and
 its containing folders show a dot until the edits finish saving.
-
-The local **build 2036 candidate** adds **Copy** and **Paste** beside Undo and
-Redo in the Mac drawing toolbar. Use them to exchange text or images with
-other Mac apps, or to copy selected page objects between iNotes pages. Both
-buttons are also available in the customizable floating toolbar.
 
 Build 2033 introduced reusable page templates. Choose
 **Paper and appearance → Page template → Save page as template…** to save the current page.
@@ -230,12 +230,18 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-Local packaging targets **1.6.0, build 2036**. The published installer is **1.6.0, build 2035**.
+The public installer and local packaging defaults use **1.6.0, build 2036**.
+[Rebuild source](https://github.com/icode100/iNotes/commit/25a65c770af95a18b1d8b5df5e60990da01cfd2b) ·
+[Native run 82](https://github.com/icode100/iNotes/actions/runs/47991342090) ·
+[Signed release run 34](https://github.com/icode100/iNotes/actions/runs/47993495980)
+
+Build 2035 introduced object locks.
+[Build 2035 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·
 [Rebuild source](https://github.com/icode100/iNotes/commit/61e5009726f63c6f98308bd2258edd9beab47c46) ·
 [Native run 80](https://github.com/icode100/iNotes/actions/runs/47658776890) ·
 [Signed release run 33](https://github.com/icode100/iNotes/actions/runs/47660365051)
 
-The previous same-version update added unsaved indicators.
+Build 2034 added unsaved indicators.
 [Build 2034 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2034-arm64.dmg) ·
 [Rebuild source](https://github.com/icode100/iNotes/commit/a4f0cc121688140ff82e6f4fcd27ff139391741e) ·
 [Native run 78](https://github.com/icode100/iNotes/actions/runs/47636827031) ·
@@ -321,7 +327,7 @@ it also reuses unchanged blocks in the new primary file. It verifies the
 completed archive before making it current. If the managed backup folder exceeds
 2,048 entries, choose another folder or export a backup while organizing it.
 
-iNotes 1.6.0 build 2035 reads library formats 1 through 8. The first image or
+iNotes 1.6.0 builds 2035 and 2036 read library formats 1 through 8. The first image or
 diagram lock promotes the library to format 8. Reopening the saved library
 requires build 2035 or later, even after you unlock all objects. Builds 2033
 and 2034 read formats 1 through 7. A saved template requires at least format

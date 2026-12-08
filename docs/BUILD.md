@@ -48,8 +48,19 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The Mac build script and iPad project target **v1.6.0 / build 2036** for the clipboard update.
-The public release is **v1.6.0 / build 2035**.
+The public installer, Mac build script and iPad project use **v1.6.0 / build
+2036**. The user approved the Mac clipboard buttons after testing Clipboard
+QA 1. Native run 82 checked the rebuild source. Signed run 34 published
+the update on the existing v1.6.0 release, then timed out reading back the
+versioned feed. The independent downloads returned the expected signed bytes
+from both feed URLs.
+[Build 2036 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2036-arm64.dmg) ·
+[Rebuild source](https://github.com/icode100/iNotes/commit/25a65c770af95a18b1d8b5df5e60990da01cfd2b) ·
+[Native run 82](https://github.com/icode100/iNotes/actions/runs/47991342090) ·
+[Signed release run 34](https://github.com/icode100/iNotes/actions/runs/47993495980) ·
+[Validation](TESTING.md#inotes-160--build-2036--mac-clipboard-toolbar)
+
+Build 2035 introduced Mac image and diagram locks.
 Native run 80 verified the Mac build and compiled the iPad simulator app.
 Signed release run 33 published build 2035 on the existing v1.6.0 release.
 [Build 2035 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·
@@ -58,7 +69,7 @@ Signed release run 33 published build 2035 on the existing v1.6.0 release.
 [Signed release run 33](https://github.com/icode100/iNotes/actions/runs/47660365051) ·
 [Validation](TESTING.md#inotes-160--build-2035--object-locks)
 
-The previous rebuild, **v1.6.0 / build 2034**, added unsaved indicators.
+Build 2034 added unsaved indicators.
 Native run 78 passed the Mac checks and compiled the iPad simulator app.
 Signed release run 32 published the build-specific installer, checksum and
 signed feed on 6 December 2026.
@@ -245,7 +256,7 @@ before publishing; runs 13/14/15 published 2015/2016/2017. Runs 16 and 17 built
 published 2021. Run 20 published 2022. Run 21 reserved 2023 before publication. Run 22
 published 2024, and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033. Runs 32 and 33 published same-version builds 2034 and 2035. Recheck the public feed and workflow counter before tagging. A rerun does not
+v1.6.0 build 2033. Runs 32 through 34 published same-version builds 2034 through 2036. Recheck the public feed and workflow counter before tagging. A rerun does not
 increase its build number. The local v1.1.0 QA apps use separate
 identities, QA builds 1 and 2, temporary libraries and
 disconnected updaters. User QA passed the initial candidate; the final Pen-only
