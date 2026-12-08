@@ -237,6 +237,15 @@ installer, checksum and Sparkle feed. Independent downloads verified the
 signed update and both earlier installers.
 [Build 2035 verification](docs/TESTING.md#inotes-160--build-2035--object-locks)
 
+The **v1.6.0 / build 2036 candidate** adds Copy and Paste beside Undo and
+Redo in the Mac drawing toolbar. Both commands are available in the floating
+toolbar and use the macOS clipboard. Route text to the focused editor and
+page objects to the selection in the owning window. Preserve the selection
+on copy, native text formatting on paste and the existing object-lock rules.
+On 8 December 2026 the user confirmed screenshot paste was working in
+Clipboard QA 1 and approved the source push and same-version release.
+See the [clipboard QA record](docs/TESTING.md#mac-clipboard-toolbar--local-qa).
+
 ## Priorities
 
 - Version 1.6 adds a library-wide saved page template catalog and an optional

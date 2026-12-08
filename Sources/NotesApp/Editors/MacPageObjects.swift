@@ -263,14 +263,14 @@ final class MacPageImageView: NSView {
 
 extension UnifiedMacPageView {
     func canPastePage() -> Bool {
-        let board = NSPasteboard.general
+        let board = clipboardPasteboard
         let types = PageClipboardPayload.readablePasteboardTypes.map { NSPasteboard.PasteboardType($0) }
         return inkView.isInputEnabled && (board.availableType(from: types) != nil || MacPageImageCodec.canRead(board))
     }
 
     /// Only page payloads/images leave NSTextView's normal rich-text paste path.
     func handlePagePaste() -> Bool {
-        let board = NSPasteboard.general
+        let board = clipboardPasteboard
         let types = PageClipboardPayload.readablePasteboardTypes.map { NSPasteboard.PasteboardType($0) }
         guard let controller = selectionController, inkView.isInputEnabled,
               board.availableType(from: types) != nil || MacPageImageCodec.canRead(board) else { return false }

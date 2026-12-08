@@ -19,7 +19,7 @@ enum FloatingPageTool: Hashable {
         case exitWorkspace, colors, undo, redo, save, paper, more, equations, attachment
         case selection, textSize, navigation, heading, tablet, toolbarLayout, hideToolbar
         #if os(macOS)
-        case shapes, fill
+        case shapes, fill, copy, paste
         #endif
     }
     case command(Command), drawing(InkTool)
@@ -98,6 +98,8 @@ struct FloatingToolbarChoice: Identifiable {
             button(.hideToolbar, "Hide drawing toolbar", "rectangle.topthird.inset.filled", .page)
         ]
         #if os(macOS)
+        items += [button(.copy, "Copy", "doc.on.doc", .drawing, visible: true),
+                  button(.paste, "Paste", "doc.on.clipboard", .drawing, visible: true)]
         items += formatCommands.map {
             Self(tool: .format($0.command), title: $0.title, symbol: $0.icon, category: .text, startsVisible: false)
         }

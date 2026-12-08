@@ -226,6 +226,7 @@ struct SheetDetail: View {
     @StateObject private var textFormatting = PageTextFormatting()
     #if os(macOS)
     @StateObject private var selectedDiagramStyle = MacDiagramSelectionStyle()
+    @StateObject private var pageClipboard = MacPageClipboard()
     #endif
     @AppStorage("inkColor") private var inkColor = "#30343B"
     @AppStorage("inkWidth") private var inkWidth = InkNibPreset.defaultWidth(for: .pen)
@@ -365,8 +366,12 @@ struct SheetDetail: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             HStack(spacing: 2) {
-                                historyButton("Undo", symbol: "arrow.uturn.backward", enabled: pageHistory.canUndo, action: pageHistory.undo)
-                                historyButton("Redo", symbol: "arrow.uturn.forward", enabled: pageHistory.canRedo, action: pageHistory.redo)
+                                pageActionButton("Undo", symbol: "arrow.uturn.backward", group: "history", enabled: pageHistory.canUndo, action: pageHistory.undo)
+                                pageActionButton("Redo", symbol: "arrow.uturn.forward", group: "history", enabled: pageHistory.canRedo, action: pageHistory.redo)
+                                #if os(macOS)
+                                copyButton(readOnly: isPageReadOnly(sheet))
+                                pasteButton(readOnly: isPageReadOnly(sheet))
+                                #endif
                             }
                             Divider().frame(height: 22)
                             drawingTools
@@ -429,6 +434,7 @@ struct SheetDetail: View {
                     .observingTextFormatting(textFormatting)
                     #if os(macOS)
                     .observingDiagramSelection(selectedDiagramStyle)
+                    .observingClipboard(pageClipboard)
                     #endif
                     .frame(maxWidth: .infinity, maxHeight: .infinity).disabled(sheet.isTrashed)
                     .overlay(alignment: .topTrailing) {
@@ -510,14 +516,14 @@ struct SheetDetail: View {
         }
     }
 
-    private func historyButton(_ title: String, symbol: String, enabled: Bool, action: @escaping () -> Void,
-                               floating: Bool = false) -> some View {
-        let id = (floating ? "floating." : "page.history.") + title.lowercased()
+    private func pageActionButton(_ title: String, symbol: String, group: String, enabled: Bool, action: @escaping () -> Void,
+                                  floating: Bool = false, help: String? = nil) -> some View {
+        let id = (floating ? "floating." : "page." + group + ".") + title.lowercased()
         return Button(action: action) {
             Image(systemName: symbol).frame(width: 28, height: 30).contentShape(Rectangle())
                 .floatingHitArea(floating)
         }
-        .buttonStyle(.borderless).disabled(!enabled).help(title).accessibilityLabel(title)
+        .buttonStyle(.borderless).disabled(!enabled).help(help ?? title).accessibilityLabel(title)
         .accessibilityIdentifier(id)
         #if os(macOS)
         .background {
@@ -528,6 +534,18 @@ struct SheetDetail: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private func copyButton(readOnly: Bool, floating: Bool = false) -> some View {
+        pageActionButton("Copy", symbol: "doc.on.doc", group: "clipboard", enabled: !readOnly, action: pageClipboard.copy,
+                         floating: floating, help: "Copy to the Mac clipboard (⌘C)")
+    }
+
+    private func pasteButton(readOnly: Bool, floating: Bool = false) -> some View {
+        pageActionButton("Paste", symbol: "doc.on.clipboard", group: "clipboard", enabled: !readOnly, action: pageClipboard.paste,
+                         floating: floating, help: "Paste from the Mac clipboard (⌘V)")
+    }
+    #endif
 
     private func headerMetadata(_ sheet: NoteNode) -> some View {
         let number = sheet.numberedPageTitle ?? "Page"
@@ -1153,6 +1171,10 @@ extension SheetDetail {
                     #endif
             }
         #if os(macOS)
+        case .command(.copy):
+            copyButton(readOnly: readOnly, floating: true)
+        case .command(.paste):
+            pasteButton(readOnly: readOnly, floating: true)
         case .command(.shapes):
             diagramPaletteButton(floating: true).disabled(readOnly)
         case .command(.fill):
@@ -1196,10 +1218,10 @@ extension SheetDetail {
         case .command(.save):
             LibrarySaveButton(store: store, placement: .floating).buttonStyle(.plain)
         case .command(.undo):
-            historyButton("Undo", symbol: "arrow.uturn.backward", enabled: !readOnly && pageHistory.canUndo,
+            pageActionButton("Undo", symbol: "arrow.uturn.backward", group: "history", enabled: !readOnly && pageHistory.canUndo,
                           action: pageHistory.undo, floating: true)
         case .command(.redo):
-            historyButton("Redo", symbol: "arrow.uturn.forward", enabled: !readOnly && pageHistory.canRedo,
+            pageActionButton("Redo", symbol: "arrow.uturn.forward", group: "history", enabled: !readOnly && pageHistory.canRedo,
                           action: pageHistory.redo, floating: true)
         case .command(.paper):
             paperSettingsMenu(readOnly: readOnly, floating: true)

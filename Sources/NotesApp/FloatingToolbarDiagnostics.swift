@@ -10,6 +10,9 @@ enum FloatingToolbarDiagnostics {
     private final class FixtureWindow: NSWindow {
         var simulateFullScreenStyle = false
         private(set) var toggleRequests = 0
+        // The offscreen suite can run while another app owns the desktop.
+        var clipboardTestKeyState: Bool?
+        override var isKeyWindow: Bool { clipboardTestKeyState ?? super.isKeyWindow }
 
         override var styleMask: NSWindow.StyleMask {
             get { simulateFullScreenStyle ? super.styleMask.union(.fullScreen) : super.styleMask }
@@ -135,6 +138,46 @@ enum FloatingToolbarDiagnostics {
               let manager = page.textView.undoManager else { throw WorkspaceDiagnostics.Failure(description: "Missing native floating toolbar page") }
         let editor = page.textView
         try check(!visible("floating.bubble") && window.makeFirstResponder(editor), "windowed text can take focus before any preference change")
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        try check(page.clipboardPasteboard.name == NSPasteboard.general.name, "a normal page uses the Mac general clipboard")
+        page.clipboardPasteboard = clipboard
+        let peer = NSPasteboard(name: clipboard.name)
+        editor.setSelectedRange(NSRange(location: 0, length: 4))
+        peer.setString("Another window", forType: .string)
+        window.clipboardTestKeyState = false
+        try press("page.clipboard.copy")
+        try check(peer.string(forType: .string) == "Another window", "an inactive page toolbar cannot overwrite the clipboard")
+        window.clipboardTestKeyState = true
+        try press("page.clipboard.copy")
+        try check(peer.string(forType: .string) == "Tool" && editor.string == initialText &&
+                  window.firstResponder === editor && editor.selectedRange() == NSRange(location: 0, length: 4),
+                  "docked Copy publishes selected native text to the pasteboard and preserves focus and selection")
+        peer.clearContents()
+        try check(peer.setString("New", forType: .string), "an external plain-text representation is available")
+        try press("page.clipboard.paste")
+        try wait("docked Paste replaces only the selected text and preserves the native editor") {
+            store.selectedSheet?.body == "Newbar" && editor.string == "Newbar" && window.firstResponder === editor
+        }
+        try press("page.history.undo")
+        try wait("one toolbar Undo restores the text replaced by Paste") { store.selectedSheet?.body == initialText && editor.string == initialText }
+        let field = NSTextField(string: "Field text")
+        field.frame = CGRect(x: 0, y: 0, width: 160, height: 22)
+        host.view.addSubview(field)
+        guard window.makeFirstResponder(field), let fieldEditor = field.currentEditor() as? NSTextView else {
+            throw WorkspaceDiagnostics.Failure(description: "Missing native clipboard field editor")
+        }
+        fieldEditor.setSelectedRange(NSRange(location: 0, length: 5))
+        try press("page.clipboard.copy")
+        try check(peer.string(forType: .string) == "Field", "Copy respects the active field editor outside the canvas")
+        peer.clearContents()
+        peer.setString("Native", forType: .string)
+        try press("page.clipboard.paste")
+        try check(fieldEditor.string == "Native text" && window.firstResponder === fieldEditor && editor.string == initialText,
+                  "Paste edits only the active field and leaves the workbook body intact")
+        try check(window.makeFirstResponder(editor), "return from the field editor to the page")
+        field.removeFromSuperview()
+        window.clipboardTestKeyState = nil
         func typeText(_ text: String) {
             editor.breakUndoCoalescing()
             manager.beginUndoGrouping()
@@ -908,8 +951,8 @@ enum FloatingToolbarDiagnostics {
         let catalog = FloatingToolbarChoice.all
         let factory = FloatingToolbarChoice.visibleIDs(in: FloatingToolbarChoice.factory)
         try check(Set(catalog.map(\.id)).count == catalog.count &&
-                  factory.contains("fill") && factory.contains("textSize") && factory.contains("save") && !factory.contains("selection"),
-                  "each configurable button has a stable ID and the default ring includes Save, Fill and Text size")
+                  ["fill", "textSize", "save", "copy", "paste"].allSatisfy(factory.contains) && !factory.contains("selection"),
+                  "each configurable button has a stable ID and the default ring includes Copy, Paste, Save, Fill and Text size")
         let preference = FloatingToolbarChoice.preferenceKey
         defaults.set("", forKey: preference)
         defaults.set("floating", forKey: "fullScreenToolbarMode")
@@ -942,7 +985,8 @@ enum FloatingToolbarDiagnostics {
         try press("floating.bubble")
         try wait("the ring shows the two chosen controls and hides Pen, Undo and Exit") {
             button("floating.overlay")?.value == "2" && !visible("floating.pen") &&
-            !visible("floating.undo") && !visible("library-save-floating") && !visible("floating.exitWorkspace")
+            !visible("floating.undo") && !visible("library-save-floating") && !visible("floating.exitWorkspace") &&
+            !visible("floating.copy") && !visible("floating.paste")
         }
         try check(find(UnifiedMacPageView.self, in: host.view) === customPage &&
                   customPage?.textView.undoManager === customUndo && currentScroll()?.zoomSetting == customZoom,
@@ -959,6 +1003,30 @@ enum FloatingToolbarDiagnostics {
         try check(sheetControl("done")?.perform() == true, "Done dismisses the mounted customizer")
         try wait("the restored customizer closes") { sheetControl("done") == nil }
         try openRing()
+        guard let clipPage = find(UnifiedMacPageView.self, in: host.view), let selection = clipPage.selectionController,
+              let clipID = store.sheetID else { throw WorkspaceDiagnostics.Failure(description: "Missing floating clipboard page") }
+        clipPage.clipboardPasteboard = clipboard
+        window.clipboardTestKeyState = true
+        let shape = PageDiagram(kind: .ellipse, text: "Ellipse")
+        let locked = PageDiagram(kind: .rectangle, text: "Locked", isLocked: true)
+        let stroke = InkStroke(points: [InkPoint(x: 12, y: 34), InkPoint(x: 20, y: 38)])
+        try check(store.update(clipID) { $0.diagrams = [shape, locked]; $0.strokes = [stroke] },
+                  "seed locked and editable objects on the temporary clipboard page")
+        try wait("new clipboard objects reached the mounted page") { selection.content.diagrams == [shape, locked] }
+        selection.perform(.selectAll)
+        try press("floating.copy")
+        guard let type = peer.availableType(from: PageClipboardPayload.readablePasteboardTypes.map({ NSPasteboard.PasteboardType($0) })),
+              let bytes = peer.data(forType: type) else { throw WorkspaceDiagnostics.Failure(description: "Floating Copy did not publish page content") }
+        let copied = try PageClipboardPayload.decodeValidated(bytes)
+        try check(copied.strokes == [stroke] && copied.diagrams == [shape] && peer.string(forType: .string) == "Ellipse",
+                  "floating Copy publishes iNotes objects and a plain-text label while omitting the locked shape")
+        try openRing()
+        try press("floating.paste")
+        try wait("floating Paste inserts independent copies of the selected objects") {
+            guard let sheet = store.selectedSheet, let newShape = sheet.diagrams.last, let newStroke = sheet.strokes.last else { return false }
+            return sheet.diagrams.count == 3 && sheet.diagrams[1] == locked && newShape.text == shape.text &&
+                newShape.id != shape.id && sheet.strokes.count == 2 && newStroke.id != stroke.id
+        }
         return checks
     }
 }

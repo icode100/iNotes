@@ -14,6 +14,59 @@ extension EnvironmentValues {
     }
 }
 
+/// The sheet owns its toolbar commands. A second window or a detached editor
+/// must never receive a clipboard operation intended for this page.
+@MainActor
+final class MacPageClipboard: ObservableObject {
+    fileprivate weak var page: UnifiedMacPageView?
+
+    func copy() { perform(.copy) }
+    func paste() { perform(.paste) }
+
+    private func perform(_ command: PageSelectionCommand) {
+        guard let page, let controller = page.selectionController, page.inkView.isInputEnabled,
+              !page.isHiddenOrHasHiddenAncestor, let window = page.window,
+              window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+
+        var editor = window.firstResponder as? NSTextView
+        if editor == nil, page.activeTool == .text, controller.selection.isEmpty {
+            // A keyboard-focused toolbar button can own first responder. Keep
+            // the caret/selection in this page's last body or text-box editor.
+            editor = NotesTextView.activeEditor.flatMap { $0.isDescendant(of: page) ? $0 : nil } ?? page.textView
+            if command == .paste, !window.makeFirstResponder(editor) { return }
+        }
+        if let editor {
+            if command == .copy {
+                page.clipboardPasteboard.copyText(from: editor)
+                return
+            }
+            if !editor.isDescendant(of: page) {
+                page.clipboardPasteboard.pasteText(into: editor)
+                return
+            }
+        }
+        if command == .copy {
+            controller.copySelection(to: page.clipboardPasteboard)
+        } else {
+            controller.perform(.paste)
+        }
+    }
+}
+
+extension NSPasteboard {
+    @MainActor func copyText(from editor: NSTextView) {
+        guard editor.isSelectable, editor.selectedRange().length > 0 else { return }
+        if name == .general { editor.copy(nil) }
+        else { _ = editor.writeSelection(to: self, types: editor.writablePasteboardTypes) }
+    }
+
+    @MainActor func pasteText(into editor: NSTextView) {
+        guard editor.isEditable else { return }
+        if name == .general { editor.paste(nil) }
+        else { _ = editor.readSelection(from: self) }
+    }
+}
+
 /// One paper surface: text and pressure ink share coordinates, scrolling and zoom.
 struct UnifiedPageEditor: NSViewRepresentable {
     @Binding var text: String
@@ -51,6 +104,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
     var inkSelectionStyle: PageInkSelectionStyle?
     var textFormatting: PageTextFormatting?
     private var diagramSelectionStyle: MacDiagramSelectionStyle?
+    private var toolbarClipboard: MacPageClipboard?
 
     init(text: Binding<String>, rtfData: Binding<Data?>, strokes: Binding<[InkStroke]>, pencilKitData: Binding<Data?>,
          textBoxes: Binding<[PageTextBox]> = .constant([]), equations: Binding<[NoteEquation]> = .constant([]), images: Binding<[PageImage]> = .constant([]),
@@ -84,6 +138,12 @@ struct UnifiedPageEditor: NSViewRepresentable {
     func observingDiagramSelection(_ style: MacDiagramSelectionStyle) -> Self {
         var editor = self
         editor.diagramSelectionStyle = style
+        return editor
+    }
+
+    func observingClipboard(_ clipboard: MacPageClipboard) -> Self {
+        var editor = self
+        editor.toolbarClipboard = clipboard
         return editor
     }
 
@@ -126,6 +186,9 @@ struct UnifiedPageEditor: NSViewRepresentable {
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         (scroll as? PageZoomScrollView)?.connectZoom(to: nil)
+        if let clipboard = coordinator.parent.toolbarClipboard, clipboard.page === scroll.documentView {
+            clipboard.page = nil
+        }
     }
 
     private var textEditor: RichTextEditor {
@@ -133,6 +196,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
     }
 
     private func configure(_ page: UnifiedMacPageView, coordinator: Coordinator, isEnabled: Bool) {
+        toolbarClipboard?.page = page
         page.textView.pageTextFormatting = textFormatting
         textFormatting?.target = { [weak page] in
             guard isEnabled, let page, page.activeTool == .text, page.selectionController?.canRecolorSelection != true else { return nil }
@@ -566,6 +630,7 @@ enum UnifiedPageExport {
 
 @MainActor
 final class UnifiedMacPageView: NSView {
+    lazy var clipboardPasteboard = NSPasteboard.general
     let paperView = UnifiedMacPaperView(frame: NSRect(origin: .zero, size: InkExport.paperSize))
     let inkView = InkDocumentView(frame: NSRect(origin: .zero, size: InkExport.paperSize))
     let textView = RichTextEditor.makeNativeTextView()

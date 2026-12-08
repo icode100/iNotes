@@ -1,5 +1,46 @@
 # Validation
 
+## Mac clipboard toolbar — local QA
+
+The 8 December 2026 candidate adds Mac Copy and Paste to the drawing toolbar
+and the floating toolbar. The buttons use the macOS general pasteboard. The
+floating toolbar shows both by default and keeps each user's saved button
+list. They can also be enabled individually in toolbar customization.
+
+The test workbook contains a page with sample text, a diagram and an image,
+and an empty destination page. To test the system clipboard manually, copy a
+few words from iNotes into TextEdit, then copy text or an image from another
+Mac app and click Paste in iNotes. A diagram can also be copied and pasted
+onto the second page. Test the floating buttons in Full Page.
+
+The ad hoc signed ARM64 app uses version 1.6.0, QA build 1 and bundle ID
+`io.inotes.qa.v160.clipboard1`. Its settings and temporary notebook are
+separate from the installed app, and the QA bundle has no update feed.
+The local release configuration compiled with Swift 6.4.2 on macOS 27.2.1
+using the pinned dependencies and the installed build 2035 icon assets and
+Sparkle framework. Strict bundle signature verification passed. The signed
+QA executable SHA-256 is
+`d9b6d2630022f90ed94006e9201dc4a0e4b524533d74cbca1b82413b40778b44`.
+
+A separate AppKit process read text copied by the mounted toolbar and wrote
+underlined rich text back to a named system pasteboard. Clicking Paste
+replaced the highlighted text at the caret and retained the underline. The
+second process then supplied a 240 × 135 PNG. Paste inserted and selected
+the image, and Copy made it readable as a PNG of the same dimensions in the
+second process. All 21 checks passed. Using a private pasteboard kept the
+desktop clipboard available throughout the test.
+
+The core suite passed 160 tests. The packaged app passed 1,416 native editor
+checks, 2,431 workspace checks, the persistence and backup checks, and all
+33 PDF/ZIP checks. The clipboard fixtures covered both toolbar layouts,
+keyboard focus in a native field, Undo, pasting mixed objects with new IDs,
+and excluding locked objects from a copy. They checked both commands on a
+read-only page and that an inactive window cannot replace the clipboard.
+All 26 iPad app sources and 15 core sources passed Debug and Release
+type-checks using the installed Catalyst support. A simulator build requires
+full Xcode. On 8 December 2026 the user confirmed that screenshot paste
+worked in Clipboard QA 1 and approved publication as v1.6.0 build 2036.
+
 ## iNotes 1.6.0 / build 2035 — object locks
 
 On 6 December 2026 the user confirmed image and diagram locks worked in

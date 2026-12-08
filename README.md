@@ -10,6 +10,11 @@ keep it in place. Hover again to unlock it or add a connected object.
 Build 2034 added unsaved dots when Auto Save is off. Each edited page and
 its containing folders show a dot until the edits finish saving.
 
+The local **build 2036 candidate** adds **Copy** and **Paste** beside Undo and
+Redo in the Mac drawing toolbar. Use them to exchange text or images with
+other Mac apps, or to copy selected page objects between iNotes pages. Both
+buttons are also available in the customizable floating toolbar.
+
 Build 2033 introduced reusable page templates. Choose
 **Paper and appearance → Page template → Save page as template…** to save the current page.
 The template includes its text, handwriting, images, diagrams, tables, equations,
@@ -225,7 +230,7 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use **1.6.0, build 2035**.
+Local packaging targets **1.6.0, build 2036**. The published installer is **1.6.0, build 2035**.
 [Rebuild source](https://github.com/icode100/iNotes/commit/61e5009726f63c6f98308bd2258edd9beab47c46) ·
 [Native run 80](https://github.com/icode100/iNotes/actions/runs/47658776890) ·
 [Signed release run 33](https://github.com/icode100/iNotes/actions/runs/47660365051)

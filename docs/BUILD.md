@@ -48,7 +48,8 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public release and local packaging defaults are **v1.6.0 / build 2035**.
+The Mac build script and iPad project target **v1.6.0 / build 2036** for the clipboard update.
+The public release is **v1.6.0 / build 2035**.
 Native run 80 verified the Mac build and compiled the iPad simulator app.
 Signed release run 33 published build 2035 on the existing v1.6.0 release.
 [Build 2035 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·

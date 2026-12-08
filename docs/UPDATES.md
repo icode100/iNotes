@@ -243,7 +243,7 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=1.6.0 BUILD_NUMBER=2035 bash scripts/build-macos.sh
+VERSION=1.6.0 BUILD_NUMBER=2036 bash scripts/build-macos.sh
 VERSION=1.6.0 bash scripts/verify-macos.sh
 VERSION=1.6.0 bash scripts/generate-appcast.sh
 VERSION=1.6.0 bash scripts/test-update-signatures.sh

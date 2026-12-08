@@ -532,7 +532,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         guard let page, page.inkView.isInputEnabled else { return }
         let hadToolIndependentSelection = hasToolIndependentSelection
         if command == .paste {
-            let board = NSPasteboard.general
+            let board = page.clipboardPasteboard
             let types = PageClipboardPayload.readablePasteboardTypes.map { NSPasteboard.PasteboardType($0) }
             if let type = board.availableType(from: types), let data = board.data(forType: type) {
                 guard let payload = try? PageClipboardPayload.decodeValidated(data) else { NSSound.beep(); return }
@@ -541,7 +541,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
                    editor === page.textView || page.textBoxViews.values.contains(where: { $0.editor === editor }) {
                     // Native text paste uses the RTF/string fallback at the caret.
                     // The text-view page-paste hook declines image-free payloads.
-                    editor.paste(nil)
+                    board.pasteText(into: editor)
                     return
                 }
                 guard paste(payload, offset: 20, action: "Paste Selection") else { return }
@@ -558,7 +558,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
             switch command {
             case .copy: editor.copy(nil); return
             case .cut: editor.cut(nil); return
-            case .paste: editor.paste(nil); return
+            case .paste: page.clipboardPasteboard.pasteText(into: editor); return
             case .delete: editor.delete(nil); return
             case .undo: editor.undoManager?.undo(); return
             case .redo: editor.undoManager?.redo(); return
@@ -585,7 +585,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         case .delete: deleteSelection()
         case .duplicate: if let payload = clipboardPayload() { paste(payload, offset: 20, action: "Duplicate Selection") }
         case .paste:
-            let board = NSPasteboard.general
+            let board = page.clipboardPasteboard
             if let text = board.string(forType: .string), text.utf8.count <= PageClipboardPayload.maximumBytes {
                 let box = PageTextBox(x: 80, y: 80, width: 500, text: text)
                 paste(PageClipboardPayload(textBoxes: [box]), offset: 0, action: "Paste Text")

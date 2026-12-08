@@ -1123,6 +1123,10 @@ enum WorkspaceDiagnostics {
         try press("Hide drawing toolbar", key: "t", keyCode: 17, expecting: { !presentation.toolsVisible })
         try press("Show drawing toolbar", key: "t", keyCode: 17, expecting: { presentation.toolsVisible })
 
+        for id in ["page.clipboard.copy", "page.clipboard.paste"] {
+            guard let control = diagnosticControls.control(id) else { throw Failure(description: "Missing read-only toolbar control " + id) }
+            try check(!control.isEnabled && !control.perform(), "\(id) is disabled on a trashed page")
+        }
         try press("Full page", key: "f", keyCode: 3, expecting: { presentation.fullPage })
         store.sheetID = nil
         settle()
