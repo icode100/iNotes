@@ -48,8 +48,12 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The Mac build script and iPad project target **v1.6.1 / build 2037** for page
-and chapter reordering. The current public installer is **v1.6.0 / build 2036**. The user approved the Mac clipboard buttons after testing Clipboard
+The Mac build script, iPad project and public Mac installer use **v1.6.1 / build 2037**.
+[Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
+[Signed release run 35](https://github.com/icode100/iNotes/actions/runs/48246042322) ·
+[Verification](TESTING.md#inotes-161--page-and-chapter-reordering)
+
+The user approved the Mac clipboard buttons after testing Clipboard
 QA 1. Native run 82 checked the rebuild source. Signed run 34 published
 the update on the existing v1.6.0 release, then timed out reading back the
 versioned feed. The independent downloads returned the expected signed bytes
@@ -256,7 +260,7 @@ before publishing; runs 13/14/15 published 2015/2016/2017. Runs 16 and 17 built
 published 2021. Run 20 published 2022. Run 21 reserved 2023 before publication. Run 22
 published 2024, and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033. Runs 32 through 34 published same-version builds 2034 through 2036. Recheck the public feed and workflow counter before tagging. A rerun does not
+v1.6.0 build 2033. Runs 32 through 34 published same-version builds 2034 through 2036. Run 35 published v1.6.1 build 2037. Recheck the public feed and workflow counter before tagging. A rerun does not
 increase its build number. The local v1.1.0 QA apps use separate
 identities, QA builds 1 and 2, temporary libraries and
 disconnected updaters. User QA passed the initial candidate; the final Pen-only

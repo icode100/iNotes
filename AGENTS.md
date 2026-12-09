@@ -247,12 +247,12 @@ versioned feed URL. Independent downloads verified both public feeds,
 the installer and the three earlier builds.
 [Build 2036 verification](docs/TESTING.md#inotes-160--build-2036--mac-clipboard-toolbar)
 
-**v1.6.1** is the requested release for dragging pages and chapters into a
-new order. After testing Reorder QA 1, the user reported drag lag. Reorder
-QA 2 reduces work during pointer movement and when committing a drop. On
-8 December 2026 the user tested QA 2, confirmed that dragging pages and
-chapters felt smooth, and authorized pushing the source and publishing v1.6.1.
-[Local verification](docs/TESTING.md#inotes-161--page-and-chapter-reordering)
+**v1.6.1 / build 2037** was published on **9 December 2026** from
+`2cbd787212ea29ce3cb9cb91dfd3da9c1db9914e`. After reporting lag in Reorder
+QA 1, the user tested QA 2 on 8 December, confirmed smooth page and chapter
+dragging and approved publication. Native run 84 passed on its third attempt.
+Signed release run 35 published the installer, checksum and Sparkle feed.
+[Build 2037 verification](docs/TESTING.md#inotes-161--page-and-chapter-reordering)
 
 ## Priorities
 
@@ -896,6 +896,7 @@ Run 33 published the object locks rebuild 2035 after the user approved QA 2
 and Native run 80 passed on `61e50097`.
 Run 34 published the clipboard rebuild 2036 after the user approved Clipboard
 QA 1 and Native run 82 checked `25a65c77`.
+Run 35 published v1.6.1/build 2037 from `2cbd7872` after Native run 84 passed.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -903,7 +904,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (35) should produce build 2037. Recheck the feed and counter
+signed-release run (36) should produce build 2038. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

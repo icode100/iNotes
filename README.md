@@ -1,18 +1,16 @@
 # iNotes
 
-**iNotes 1.6.0, build 2036** adds **Copy** and **Paste** beside Undo and Redo
-in the Mac drawing toolbar. Use them to exchange text and images with other
-Mac apps or to copy selected objects between iNotes pages. Both buttons are
-also available in the customizable floating toolbar.
+**iNotes 1.6.1, build 2037** lets you drag pages and chapters into a new order.
+Drag a numbered page button to either side of another page in the same chapter
+or topic, or drag a row in **Browse pages**. To reorder chapters, drag a chapter
+name above or below another chapter in the workbook sidebar. With Auto Save
+off, press **⌘S** to keep the new order.
 
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2036-arm64.dmg) ·
-[1.6.0 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.0)
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-arm64.dmg) ·
+[1.6.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.1)
 
-In the **v1.6.1 local QA build**, drag a numbered page button to either side
-of another page in the same chapter or topic. You can also drag rows in
-**Browse pages**. To reorder a workbook, drag a chapter name above or below
-another chapter in the sidebar. With Auto Save off, press **⌘S** to keep the
-new order.
+Build 2036 added **Copy** and **Paste** beside Undo and Redo in the Mac drawing
+toolbar and the customizable floating toolbar.
 
 Build 2035 added individual locks for images, shapes, tables and arrows on
 Mac. Hover over an object and click the padlock beside **+** to keep it in
@@ -236,10 +234,9 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use **1.6.0, build 2036**.
-[Rebuild source](https://github.com/icode100/iNotes/commit/25a65c770af95a18b1d8b5df5e60990da01cfd2b) ·
-[Native run 82](https://github.com/icode100/iNotes/actions/runs/47991342090) ·
-[Signed release run 34](https://github.com/icode100/iNotes/actions/runs/47993495980)
+The public installer and local packaging defaults use **1.6.1, build 2037**.
+[Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
+[Signed release run 35](https://github.com/icode100/iNotes/actions/runs/48246042322)
 
 Build 2035 introduced object locks.
 [Build 2035 installer](https://github.com/icode100/iNotes/releases/download/v1.6.0/iNotes-1.6.0-build2035-arm64.dmg) ·

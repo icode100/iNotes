@@ -7,6 +7,41 @@ that dragging pages and chapters felt smooth, and approved the source push
 and publication of v1.6.1. The release source and tests matched the QA 2
 build snapshot.
 
+### Public build 2037 — 9 December 2026
+
+[Signed run 35](https://github.com/icode100/iNotes/actions/runs/48246042322)
+published the Apple silicon installer, checksum and signed feed from the
+annotated `v1.6.1` tag. The run passed the core tests, 1,414 native editor
+checks, 2,455 workspace checks, 33 PDF/ZIP checks and update signature checks.
+
+The independently downloaded DMG was 37,559,616 bytes with SHA-256
+`ec8279d3d6cd69b11f4a81b4df7f36106d66765896c5795d16054e52b8990cb9`.
+The checksum file and GitHub asset digest matched. The latest and versioned
+feeds were byte-identical and both the feed and installer passed Ed25519
+verification with the project's public key. The verifier rejected a changed
+feed, an unsigned feed, a changed installer and a different key.
+
+On macOS 27.2.1 the read-only mounted installer passed strict code signature
+verification. Its production app reported 1.6.1/build 2037. Using isolated
+notes, the Mac pointer fixture passed on the page strip, Browse pages and chapter
+sidebar. Persistence, backup rotation and all 33 PDF/ZIP checks passed.
+The user's hands-on drag assessment applies to QA 2.
+
+### Hosted checks on the approved source
+
+On 8 December, [Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3)
+passed on `2cbd787212ea29ce3cb9cb91dfd3da9c1db9914e`. It passed 162 core
+tests, 1,414 native editor checks, 2,455 workspace checks, the Mac pointer
+fixture for all three reorder surfaces, 33 PDF/ZIP checks and mounted-DMG
+verification. The iPad simulator target compiled and the artifact upload passed.
+
+The first two attempts failed to acquire a GitHub-hosted Mac. The alternate
+Xcode 27 runner also failed to acquire a worker. The macOS 15 fallback acquired
+a worker and passed all 162 core tests, then Xcode 26.3's asset catalog agent
+crashed while compiling the app icon. The successful retry used the original
+macOS 26 workflow and approved source. [Xcode 27 run](https://github.com/icode100/iNotes/actions/runs/48098896801) ·
+[macOS 15 run](https://github.com/icode100/iNotes/actions/runs/48099569223)
+
 ### QA 2 — drag responsiveness
 
 The user tested QA 1 and reported lag when picking up an item and moving it
