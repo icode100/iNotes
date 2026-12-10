@@ -199,6 +199,7 @@ enum WorkspaceDiagnostics {
         preferences.set("pinned", forKey: "pageNavigationMode")
         preferences.set("classic", forKey: "workspaceTheme")
         let store = NotesStore(directory: temporary, preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let first = store.selectedSheet, let chapter = first.parentID,
               let book = store.library.node(id: chapter)?.parentID else { throw LibraryError.nodeNotFound }
         store.create(.sheet, title: "Second", parent: chapter)
@@ -355,6 +356,118 @@ enum WorkspaceDiagnostics {
         return "Mac pointer fixture passed: page selection at 2pt jitter, one 3pt pickup at 1ms synthetic timestamps on page strip, chapter and Browse pages, mapped insertion indicators across rows, cancellation, native pasteboard drop and manual-save isolation."
     }
 
+    static func runWorkspaceCacheChecks() throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-page-cache-\(UUID())")
+        let suite = "io.inotes.workspace-cache-checks.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            preferences.removePersistentDomain(forName: suite)
+        }
+        preferences.set(false, forKey: "autoSaveEnabled")
+        var fixture = NoteLibrary()
+        let otherWorkbook = try fixture.create(kind: .workbook, title: "Unrelated")
+        let book = try fixture.create(kind: .workbook, title: "Notebook")
+        let chapter = try fixture.create(kind: .chapter, title: "Chapter", parentID: book)
+        let sibling = try fixture.create(kind: .chapter, title: "Sibling", parentID: book)
+        let topic = try fixture.create(kind: .topic, title: "Topic", parentID: chapter)
+        let nested = try fixture.create(kind: .topic, title: "Nested", parentID: topic)
+        _ = try fixture.create(kind: .sheet, title: "Earlier", parentID: nested)
+        let last = try fixture.create(kind: .sheet, title: "Last", parentID: nested)
+        guard var lastPage = fixture.node(id: last) else { throw LibraryError.nodeNotFound }
+        lastPage.body = "Restored workspace fixture"
+        try fixture.update(lastPage)
+        let inTrash = try fixture.create(kind: .sheet, title: "Removed", parentID: sibling)
+        try fixture.trash(id: inTrash)
+        let libraryURL = directory.appendingPathComponent("Library.json")
+        try LibraryRepository(url: libraryURL).save(fixture)
+        let initial = try LibraryArchive.read(from: libraryURL)
+        let open = { NotesStore(directory: directory, preferences: preferences) }
+
+        func require(_ condition: Bool, _ reason: String) throws {
+            guard condition else { throw Failure(description: "Workspace cache: " + reason) }
+        }
+        func mounted(_ store: NotesStore, _ test: (WorkspaceDiagnosticControls) throws -> Void) throws {
+            let controls = WorkspaceDiagnosticControls()
+            let host = NSHostingController(rootView: ContentView().environmentObject(store)
+                .environmentObject(InputDeviceMonitor()).defaultAppStorage(preferences)
+                .environment(\.workspaceDiagnosticControls, controls))
+            let bounds = NSRect(x: -6400, y: -6400, width: 1300, height: 800)
+            let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable, .closable],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = host
+            window.makeKeyAndOrderFront(nil)
+            window.setFrame(bounds, display: false)
+            defer { controls.removeAll(); window.orderOut(nil); window.close() }
+            try test(controls)
+        }
+        func wait(_ reason: String, until predicate: () -> Bool) throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + 3
+            while !predicate(), ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            try require(predicate(), reason)
+        }
+        func blank(_ store: NotesStore, _ controls: WorkspaceDiagnosticControls) throws {
+            try wait("expected the empty workspace and collapsed workbook rows") {
+                store.sheetID == nil && store.folderID == nil
+                    && controls.control("workspace-empty-page")?.value == "Choose a chapter or topic"
+                    && [book, otherWorkbook].allSatisfy { controls.control("folder-disclosure-\($0)")?.value == "collapsed" }
+            }
+        }
+        func pageBody(in view: NSView) -> String? {
+            if let page = view as? UnifiedMacPageView { return page.textView.string }
+            return view.subviews.lazy.compactMap { pageBody(in: $0) }.first
+        }
+
+        _ = NSApplication.shared
+        let first = open()
+        try mounted(first) { controls in
+            try blank(first, controls)
+            first.chooseFolder(nested, directPagesOnly: true)
+            first.sheetID = last
+        }
+        try require(first.prepareForQuit(), "closing a clean fixture failed")
+        first.handleSceneDeactivation(background: true)
+        try require(first.prepareForQuit(), "repeated background and quit callbacks failed after caching the page")
+        let restored = open()
+        try require(restored.sheetID == last && restored.folderID == nested, "wrong page or containing folder on reopen")
+        try mounted(restored) { controls in
+            try wait("the nested path did not open independently of unrelated folders") {
+                [book, chapter, topic, nested].allSatisfy { controls.control("folder-disclosure-\($0)")?.value == "expanded" }
+                    && [otherWorkbook, sibling].allSatisfy { controls.control("folder-disclosure-\($0)")?.value == "collapsed" }
+            }
+            try wait("the saved page body did not appear in the native editor") {
+                guard let root = controls.control("folder-disclosure-\(book)")?.view?.window?.contentView else { return false }
+                return pageBody(in: root) == lastPage.body
+            }
+            try require(restored.update(last) { $0.body = "Pending manual edit" }, "fixture edit failed")
+            try wait("clear button did not appear in the workspace toolbar") { controls.control("clear-workspace-cache") != nil }
+            try require(controls.control("clear-workspace-cache")?.perform() == true, "clear button did not run its action")
+            try blank(restored, controls)
+        }
+        try require(restored.library.node(id: last)?.body == "Pending manual edit" && restored.hasUnsavedChanges,
+                    "clearing navigation lost or saved a pending note edit")
+        try require(try LibraryArchive.read(from: libraryURL) == initial, "navigation or clear rewrote note contents")
+        let cacheURL = restored.workspaceCacheURL
+        try require(!FileManager.default.fileExists(atPath: cacheURL.path), "clear left the cache on disk")
+        let cleared = open()
+        try require(cleared.folderID == nil && cleared.sheetID == nil, "a cleared page returned on relaunch")
+
+        let savedLibrary = try LibraryArchive.decode(initial)
+        for (kind, invalid) in [("malformed", "malformed"), ("unknown", UUID().uuidString),
+                                ("chapter", chapter.uuidString), ("trashed", inTrash.uuidString)] {
+            try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(invalid.utf8).write(to: cacheURL, options: .atomic)
+            let stale = open()
+            try require(stale.sheetID == nil && stale.folderID == nil, "\(kind) cache opened a page or folder")
+            try require(stale.library == savedLibrary, "\(kind) cache changed the loaded notebook")
+            try require(try LibraryArchive.read(from: libraryURL) == initial, "\(kind) cache changed the saved archive")
+        }
+        return "Workspace cache checks passed: empty launch, nested last-page restore, collapsed siblings, toolbar clear, unsaved edit preservation, relaunch and stale IDs."
+    }
+
     static func run() throws -> String {
         var checks = try autoreleasepool { try FloatingToolbarDiagnostics.run() }
         var geometryHistory: [String] = []
@@ -457,6 +570,7 @@ enum WorkspaceDiagnostics {
             preferences.removePersistentDomain(forName: suite)
         }
         try check(store.errorMessage == nil, "temporary library opens without recovery or permission errors")
+        try store.selectWelcomePageForDiagnostics()
         guard let sheetID = store.selectedSheet?.id else {
             throw Failure(description: "Temporary workspace has no selected sheet")
         }
@@ -580,6 +694,7 @@ enum WorkspaceDiagnostics {
             let defaultsDirectory = directory.appendingPathComponent("defaults-relaunch")
             let reopened = NotesStore(directory: defaultsDirectory, preferences: preferences)
             try check(reopened.notebookDefaults == defaults, "Tool, paper and custom zoom defaults survive a new store instance")
+            try reopened.selectWelcomePageForDiagnostics()
             reopened.create(.sheet, parent: reopened.selectedSheet?.parentID)
             try check(reopened.selectedSheet?.paperStyle == .ruled && reopened.selectedSheet?.pageTemplate == .leftMargin
                       && reopened.selectedSheet?.templateLinePattern == .dashed && reopened.selectedSheet?.title.isEmpty == true,

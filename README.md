@@ -185,6 +185,7 @@ macOS full screen when the window is in a full-screen Space.
 - Page numbers appear with creation dates in the page browser and header. Active pages are numbered consecutively within each chapter or topic and renumber after reordering, moving, deletion, and restoration. New pages open immediately with an empty underlined title. The breadcrumb identifies the containing chapter or topic.
 - Text and handwriting share one scrollable, zoomable page. Select Text, pen, straight line, pencil, marker, highlighter, or eraser without hiding either text or ink. Native rich text includes headings, formatting, lists, links, spell checking, and undo/redo.
 - **Text** routes every pointer, including a pen tablet or Apple Pencil, to the text caret and text selection. Choose a drawing tool for handwriting. Typing in Text mode keeps ordinary letters as text.
+- **Text Box** in the build 2039 candidate lets you click or tap a spot on the page and type there. Choose **Select** to move the box later, or **Text** to edit it. The button sits beside **Text** in the page toolbar.
 - **Select** draws a rectangular selection; **Lasso** follows a freehand outline. Select typed text, pen strokes, positioned text boxes, equations, images and diagrams together, then move, copy, cut, paste, duplicate, delete, or undo the selection. Moving or pasting selected typed text creates a positioned rich-text box on the same paper.
 - On Mac, select an existing shape or table and choose **Fill → Filled** to tint it with its outline color, or **No fill** to clear it. You can change several shapes together. **Fill new shapes** in the Shapes palette sets the default for the next shape.
 - **⌘A / Select All** from the page editor selects body text, ink, text boxes, equations, images and diagrams together with any tool selected. Search, title, and equation-source fields retain their own native Select All behavior.
@@ -224,6 +225,7 @@ in notes, titles, search, or the equation editor remain text.
 | Highlighter | H |
 | Eraser | E |
 | Text | T |
+| Text Box (build 2039 candidate) | Shift-T |
 | Straight Line | Shift+L |
 | Shapes and tables (Mac) | S |
 
@@ -238,7 +240,11 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use **1.6.1, build 2038**.
+The public installer is **1.6.1, build 2038**. The local candidate targets
+build 2039. It reopens the last page and shows its workbook, chapter and
+enclosing topics in the sidebar. Choose **Clear last-page cache** in the
+workspace toolbar to return to **Choose a chapter or topic**. Selecting a
+page again sets a new starting point for the next launch.
 [Native run 88](https://github.com/icode100/iNotes/actions/runs/48477455888) ·
 [Signed release run 36](https://github.com/icode100/iNotes/actions/runs/48485911364)
 

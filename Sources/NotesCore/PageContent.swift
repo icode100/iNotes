@@ -117,6 +117,15 @@ public struct PageTextBox: Identifiable, Codable, Equatable, Sendable {
         self.id = id; self.x = x; self.y = y; self.width = width
         self.text = text; self.rtfData = rtfData
     }
+
+    /// Anchor a new box at the click or tap, narrowing it at the right edge of the paper.
+    public init(at point: InkPoint, pageWidth: Double) {
+        self.init()
+        let minimumWidth = 20.0
+        x = max(0, min(point.x, pageWidth - minimumWidth, InkGeometryLimits.maximumCoordinate))
+        y = max(0, min(point.y, InkGeometryLimits.maximumCoordinate))
+        width = max(minimumWidth, min(width, pageWidth - x))
+    }
 }
 
 /// One transaction and undo snapshot for operations spanning text and ink.

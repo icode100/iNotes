@@ -1,5 +1,61 @@
 # Validation
 
+## iNotes 1.6.1 — build 2039 candidate — last-page restoration
+
+### Text Box QA 2 — 10 December 2026
+
+This candidate includes last-page restoration and direct placement of text
+boxes. The Mac fixture uses a page with existing text and drawing objects.
+It clicks with Text Box armed, checks the stored coordinates and native
+first responder, types into the new box, saves, and reopens the archive.
+It also exercises rejected placement and the complete typing and insertion
+undo/redo sequence. The geometry check round-tripped boxes at the origin,
+in the page interior, and at two positions near the right edge.
+
+On macOS 27.2.1 the packaged ARM64 app passed 1,445 editor checks (including
+483 diagram and page-object checks), 2,455 workspace checks, the last-page
+cache fixture and 33 PDF/ZIP checks. All 162 core tests passed. The app uses
+isolated sample notes, QA build 2 and bundle ID `io.inotes.qa.v161.textbox2`.
+Its signed executable SHA-256 is
+`29069cf2a5d604745152a560871f41bd0015b266462facb9d46712236b9c1a07`.
+The delivered bundle at `dist/iNotes 1.6.1 Text Box QA 2.app` passed strict
+signature verification. The 26 iPad app sources passed Debug and Release
+Mac Catalyst type-checks. iPad touch and keyboard runtime testing remains pending. The user tested
+both text boxes and last-page restoration in the combined local Mac app on
+10 December 2026 and approved the source push and build 2039 release.
+
+### Workspace Cache QA 1 — 10 December 2026
+
+The isolated Mac app uses bundle ID `io.inotes.qa.v161.workspacecache1`,
+QA build 1 and a sample library with two workbooks. It launches with an
+empty cache. Its updater is disconnected. Production keeps the last page's
+36-byte UUID at `~/Library/Caches/iNotes/LastPage`. The QA app keeps its
+bookmark under the isolated library's `Caches/iNotes` directory.
+
+The Mac fixture opened a saved library with Auto Save off and an empty cache,
+then selected the second page in a nested topic. It reopened the library in
+a fresh store and checked the native editor's text, all four enclosing
+folders and the collapsed sibling branches. It invoked the toolbar action
+with an unsaved edit and checked the empty-workspace prompt, the unsaved text
+in memory, the original archive bytes and the absence of the cache file. It
+also exercised malformed, unknown, folder and trashed-page bookmarks.
+
+An initial editor run exposed a crash when more than one lifecycle callback
+waited on the same cache write. The store now drains the serial queue and
+releases the pending work item. The cache fixture exercises repeated
+background and quit preparation before checking the restored page.
+
+The final packaged ARM64 executable passed the focused cache fixture, 1,425
+native editor checks, 2,455 workspace checks, page and chapter drag checks,
+the store and backup suites, and 33 PDF/ZIP checks on macOS 27.2.1. All 162
+core tests passed. Its SHA-256 is
+`d2abe2b13d1ecfe87835c518f731a2d7c5217ea4b3b23a2df72b4beb667ba438`.
+The bundle passed strict code-signature verification at
+`dist/iNotes 1.6.1 Workspace Cache QA 1.app`. Local packaging reused existing
+icon resources. Command Line Tools type-checked all 26 iPad target sources
+for Mac Catalyst in Debug and Release. iPad simulator runtime and hands-on
+Mac relaunch testing remain pending.
+
 ## iNotes 1.6.1 — build 2038 — tool changes and object selection
 
 ### Selection QA 1 — 10 December 2026

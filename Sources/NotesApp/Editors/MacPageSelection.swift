@@ -177,6 +177,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
     var onPasteError: ((String) -> Void)?
     var onEquationEdit: ((NoteEquation) -> Void)?
     var onObjectPlacement: (() -> Void)?
+    var onTextBoxPlacement: (() -> Void)?
     let history = PageUndoManager()
     private var observer: NSObjectProtocol?
     private var isApplying = false
@@ -246,6 +247,20 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         selection = selected
         page.selectionView.needsDisplay = true
         onObjectPlacement?()
+    }
+
+    func insertTextBox(at point: InkPoint) {
+        guard let page, page.activeTool == .textBox, page.inkView.isInputEnabled,
+              page.bounds.contains(CGPoint(x: point.x, y: point.y)) else { return }
+        let box = PageTextBox(at: point, pageWidth: page.bounds.width)
+        var updated = content
+        updated.textBoxes.append(box)
+        guard commit(updated, action: "Insert Text Box") else { return }
+        page.activeTool = .text
+        onTextBoxPlacement?()
+        if let editor = page.textBoxViews[box.id]?.editor {
+            page.window?.makeFirstResponder(editor)
+        }
     }
 
     func select(polygon: [InkPoint], extending: Bool = false) {
@@ -521,7 +536,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
                 hasToolIndependentSelection = false
                 switch page.activeTool {
                 case .text: page.window?.makeFirstResponder(page.textView)
-                case .select, .lasso, .diagram: break
+                case .select, .lasso, .diagram, .textBox: break
                 default: page.window?.makeFirstResponder(page.inkView)
                 }
             }
@@ -871,7 +886,7 @@ final class MacPageSelectionView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     override func resetCursorRects() {
-        guard let tool = controller?.page?.activeTool, tool == .select || tool == .lasso || tool == .diagram else { return }
+        guard let tool = controller?.page?.activeTool, tool.usesSelectionOverlay else { return }
         addCursorRect(bounds, cursor: tool == .select ? .arrow : .crosshair)
         for divider in tableDividers() { addCursorRect(divider.hitRect, cursor: divider.cursor) }
     }
@@ -928,6 +943,11 @@ final class MacPageSelectionView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let controller, controller.page?.inkView.isInputEnabled == true else { return }
         let point = pagePoint(event)
+        if controller.page?.activeTool == .textBox {
+            controller.clearToolIndependentSelection()
+            start = point
+            return
+        }
         if controller.page?.activeTool == .diagram {
             controller.clearToolIndependentSelection()
             window?.makeFirstResponder(self)
@@ -1003,7 +1023,7 @@ final class MacPageSelectionView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start, let controller else { return }
+        guard let start, let controller, controller.page?.activeTool != .textBox else { return }
         let point = pagePoint(event)
         if let divider = resizingDivider, let before {
             guard controller.page?.activeTool == .select, controller.page?.inkView.isInputEnabled == true,
@@ -1045,7 +1065,9 @@ final class MacPageSelectionView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard let start, let controller else { return }
         let end = pagePoint(event)
-        if let divider = resizingDivider {
+        if controller.page?.activeTool == .textBox {
+            controller.insertTextBox(at: end)
+        } else if let divider = resizingDivider {
             if let before, lastPreview != nil, controller.content == before,
                controller.page?.activeTool == .select, controller.page?.inkView.isInputEnabled == true,
                controller.singleSelectedDiagramID == divider.tableID {

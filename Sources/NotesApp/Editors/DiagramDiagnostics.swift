@@ -37,7 +37,8 @@ private struct DiagramDiagnosticEditor: View {
             onInkChange: { strokes, native in store.update(sheetID) { $0.strokes = strokes; $0.pencilKitData = native } },
             onPageChange: { value in store.update(sheetID) { $0.pageContent = value } },
             onPageValidate: { !state.rejectChanges && store.validatePageChange(sheetID, content: $0) },
-            onObjectPlacement: { state.placementCount += 1; state.tool = .select }, toolbarHistory: state.toolbarHistory)
+            onObjectPlacement: { state.placementCount += 1; state.tool = .select },
+            onTextBoxPlacement: { state.tool = .text }, toolbarHistory: state.toolbarHistory)
             .observingDiagramSelection(state.diagramSelectionStyle)
             .disabled(state.readOnly)
     }
@@ -88,6 +89,7 @@ enum DiagramDiagnostics {
         let suite = "io.inotes.diagram-diagnostics.\(UUID())"
         guard let preferences = UserDefaults(suiteName: suite) else { throw Failure(description: "Missing diagram fixture preferences") }
         let store = NotesStore(directory: directory, preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let sheetID = store.selectedSheet?.id else { throw Failure(description: "Missing disposable diagram sheet") }
         guard let imageContext = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
@@ -642,6 +644,52 @@ enum DiagramDiagnostics {
         let mixedAnchorChecks = try MixedAnchorDiagnostics.run(page: page, controller: controller, store: store,
             sheetID: sheetID, event: event, tool: { state.tool = $0 }, passive: { passive() })
         checks += mixedAnchorChecks
+        state.tool = .textBox
+        passive()
+        let beforeBox = try saved()
+        let boxPoint = InkPoint(x: 377, y: 302)
+        let location = NSPoint(x: boxPoint.x, y: boxPoint.y)
+        func clickForTextBox() throws {
+            let down = try event(.leftMouseDown, boxPoint)
+            guard let target = page.inputView(at: location, event: down),
+                  target === page.selectionView else { throw Failure(description: "Text Box did not receive the page click") }
+            target.mouseDown(with: down)
+            target.mouseUp(with: try event(.leftMouseUp, boxPoint))
+            passive()
+        }
+        controller.history.removeAllActions()
+        state.rejectChanges = true
+        try clickForTextBox()
+        try check(try saved() == beforeBox && state.tool == .textBox && !controller.history.canUndo,
+                  "Rejected text-box placement keeps the tool armed and the page and history intact")
+        state.rejectChanges = false
+        try clickForTextBox()
+        let afterBox = try saved()
+        guard let placed = afterBox.textBoxes.last else { throw Failure(description: "Text box was not placed") }
+        var expectedBox = beforeBox
+        expectedBox.textBoxes.append(placed)
+        try check(afterBox == expectedBox && placed.text.isEmpty && sameCoordinate(placed.x, boxPoint.x)
+            && sameCoordinate(placed.y, boxPoint.y), "A page click adds one empty box at the requested page coordinates")
+        try autoreleasepool {
+            guard let editor = page.textBoxViews[placed.id]?.editor else { throw Failure(description: "Missing text box editor") }
+            try check(state.tool == .text && page.activeTool == .text && editor.isEditable
+                && window.firstResponder === editor, "The new text box owns the typing caret immediately after placement")
+            nativeAction(editor) { editor.insertText("Margin note", replacementRange: editor.selectedRange()) }
+        }
+        let afterTyping = try saved()
+        try check(afterTyping.textBoxes.last?.text == "Margin note" && afterTyping.text == beforeBox.text,
+                  "Typing immediately publishes the new text box and preserves the page body")
+        try check(store.flush() && (try LibraryRepository(url: store.libraryURL).load())?.node(id: sheetID)?.pageContent == afterTyping,
+                  "The positioned text and its coordinates survive saving and reopening")
+        controller.history.undo(); passive()
+        try check(try saved().textBoxes.last?.text == "", "The first Undo removes the typing from the new box")
+        autoreleasepool { controller.history.undo(); passive() }
+        try check(try saved() == beforeBox && !controller.history.canUndo, "The next Undo removes the box in one step")
+        controller.history.redo(); passive()
+        try check(try saved() == afterBox, "Redo restores the original box and position")
+        controller.history.redo(); passive()
+        try check(try saved() == afterTyping && page.textBoxViews[placed.id]?.editor.string == "Margin note",
+                  "Redo restores typing in the recreated text box")
         checks += try ConnectorDiagnostics.run()
         checks += try QuickAddDiagnostics.run()
         print("Diagram native checks passed: \(checks) (offscreen creation, attached arrows, native resize/reconnect, table Save/undo, mixed clipboard and persistence; no physical input claim)")

@@ -490,6 +490,7 @@ enum QuickAddDiagnostics {
         let defaults = UserDefaults(suiteName: key)!
         defer { defaults.removePersistentDomain(forName: key); try? FileManager.default.removeItem(at: folder) }
         let store = NotesStore(directory: folder, preferences: defaults)
+        try store.selectWelcomePageForDiagnostics()
         guard let pageID = store.selectedSheet?.id else { throw Failure(description: "No temporary clipboard page") }
         store.update(pageID) { $0.pageContent = original }
         @MainActor func saved() -> PageContent? { store.library.node(id: pageID)?.pageContent }

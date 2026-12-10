@@ -99,6 +99,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
     var onInkChange: (([InkStroke], Data?) -> Bool)? = nil
     var onInputChange: ((String) -> Void)? = nil
     var onObjectPlacement: (() -> Void)? = nil
+    var onTextBoxPlacement: (() -> Void)? = nil
     var toolbarHistory: PageToolbarHistory?
     var zoomSession: PageZoomSession?
     var inkSelectionStyle: PageInkSelectionStyle?
@@ -117,7 +118,8 @@ struct UnifiedPageEditor: NSViewRepresentable {
          onTextChange: ((String, Data?) -> Void)? = nil, onInkChange: (([InkStroke], Data?) -> Bool)? = nil,
          onInputChange: ((String) -> Void)? = nil, onPageChange: ((PageContent) -> Void)? = nil,
          onEquationEdit: ((NoteEquation) -> Void)? = nil, onPageValidate: ((PageContent) -> Bool)? = nil, onPageError: ((String) -> Void)? = nil,
-         onObjectPlacement: (() -> Void)? = nil, toolbarHistory: PageToolbarHistory? = nil,
+         onObjectPlacement: (() -> Void)? = nil, onTextBoxPlacement: (() -> Void)? = nil,
+         toolbarHistory: PageToolbarHistory? = nil,
          zoomSession: PageZoomSession? = nil) {
         _text = text; _rtfData = rtfData; _strokes = strokes; _pencilKitData = pencilKitData
         _textBoxes = textBoxes; _equations = equations; _images = images; _diagrams = diagrams
@@ -129,6 +131,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         self.onTextChange = onTextChange; self.onInkChange = onInkChange; self.onInputChange = onInputChange
         self.onPageChange = onPageChange; self.onEquationEdit = onEquationEdit; self.onPageValidate = onPageValidate; self.onPageError = onPageError
         self.onObjectPlacement = onObjectPlacement
+        self.onTextBoxPlacement = onTextBoxPlacement
         self.toolbarHistory = toolbarHistory
         self.zoomSession = zoomSession
     }
@@ -245,6 +248,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         coordinator.selection.onValidate = onPageValidate
         coordinator.selection.onPasteError = onPageError
         coordinator.selection.onObjectPlacement = { [weak coordinator] in coordinator?.parent.onObjectPlacement?() }
+        coordinator.selection.onTextBoxPlacement = { [weak coordinator] in coordinator?.parent.onTextBoxPlacement?() }
         coordinator.selection.onRender = { [weak page, weak coordinator] content in
             guard let page, let coordinator else { return }
             coordinator.richText.parent = RichTextEditor(text: .constant(content.text), rtfData: .constant(content.rtfData), theme: theme,
@@ -273,7 +277,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         page.theme = theme
         page.textView.isEditable = isEnabled && tool == .text
         page.textView.isSelectable = isEnabled && tool == .text
-        page.inkView.showsTipCursor = tool != .text && tool != .select && tool != .lasso && tool != .diagram
+        page.inkView.showsTipCursor = tool != .text && !tool.usesSelectionOverlay
         page.inkView.tool = tool == .text ? .pen : tool
         page.inkView.colorHex = colorHex
         page.inkView.lineWidth = max(0.5, min(30, lineWidth))
@@ -628,6 +632,10 @@ enum UnifiedPageExport {
     }
 }
 
+extension InkTool {
+    var usesSelectionOverlay: Bool { self == .select || self == .lasso || self == .diagram || self == .textBox }
+}
+
 @MainActor
 final class UnifiedMacPageView: NSView {
     lazy var clipboardPasteboard = NSPasteboard.general
@@ -742,7 +750,7 @@ final class UnifiedMacPageView: NSView {
     func inputView(at location: NSPoint, event: NSEvent?) -> NSView? {
         guard bounds.contains(location) else { return nil }
         if let addButton = quickAdd?.buttonHit(at: location) { return addButton }
-        if activeTool == .select || activeTool == .lasso || activeTool == .diagram { return selectionView }
+        if activeTool.usesSelectionOverlay { return selectionView }
         if event?.type == .leftMouseDown {
             selectionController?.clearToolIndependentSelection()
         }
@@ -751,7 +759,9 @@ final class UnifiedMacPageView: NSView {
         // Both native text and handwriting remain visible on the same paper.
         if activeTool == .text {
             onInputChange?("Keyboard / text")
-            if let box = textBoxViews.values.first(where: { $0.frame.contains(location) }) { return box.editor }
+            if let box = subviews.reversed().first(where: { $0 is MacPageTextBoxView && $0.frame.contains(location) }) as? MacPageTextBoxView {
+                return box.editor
+            }
             if let equation = equationViews.values.first(where: { $0.frame.contains(location) }) { return equation }
             return textView
         }
@@ -770,7 +780,7 @@ final class UnifiedMacPageView: NSView {
             editor.isSelectable = editsText
         }
         if tool == .text { window?.makeFirstResponder(textView) }
-        else if tool == .select || tool == .lasso || tool == .diagram { window?.makeFirstResponder(selectionView) }
+        else if tool.usesSelectionOverlay { window?.makeFirstResponder(selectionView) }
         else { window?.makeFirstResponder(inkView) }
         refreshToolCursor()
     }
@@ -781,7 +791,7 @@ final class UnifiedMacPageView: NSView {
         switch activeTool {
         case .text: nil
         case .select: .arrow
-        case .lasso, .diagram: .crosshair
+        case .lasso, .diagram, .textBox: .crosshair
         default: inkView.tipCursor()
         }
     }
@@ -789,7 +799,7 @@ final class UnifiedMacPageView: NSView {
     func refreshToolCursor() {
         quickAdd?.hide()
         inkView.tool = activeTool == .text ? .pen : activeTool
-        inkView.showsTipCursor = activeTool != .text && activeTool != .select && activeTool != .lasso && activeTool != .diagram
+        inkView.showsTipCursor = activeTool != .text && !activeTool.usesSelectionOverlay
         updateTrackingAreas()
         updateDocumentCursor()
         let cursorViews: [NSView] = [textView, inkView, selectionView] + textBoxViews.values.map(\.editor)

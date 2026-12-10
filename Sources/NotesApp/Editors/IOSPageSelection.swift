@@ -250,11 +250,12 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
 
     func cancelPreview() { transientContent = nil; onRender?(content); page?.selectionView.setNeedsDisplay() }
 
-    func commit(_ value: PageContent, previous: PageContent? = nil, action: String) {
+    @discardableResult
+    func commit(_ value: PageContent, previous: PageContent? = nil, action: String) -> Bool {
         let before = previous ?? content
-        guard value != before else { cancelPreview(); return }
+        guard value != before else { cancelPreview(); return false }
         guard before.images.isEmpty, value.images.isEmpty, before.diagrams.isEmpty, value.diagrams.isEmpty,
-              onValidate?(value) ?? true else { cancelPreview(); return }
+              onValidate?(value) ?? true else { cancelPreview(); return false }
         clearNativeUndo()
         let needsGroup = history.groupingLevel == 0
         if needsGroup { history.beginUndoGrouping() }
@@ -269,6 +270,7 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
         onCommit?(value)
         isApplying = false
         page?.selectionView.setNeedsDisplay()
+        return true
     }
 
     private func clearNativeUndo() {

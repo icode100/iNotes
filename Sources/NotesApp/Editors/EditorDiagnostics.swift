@@ -1428,6 +1428,7 @@ enum EditorDiagnostics {
         let suite = "io.inotes.heading-field-diagnostics.\(UUID())"
         guard let preferences = UserDefaults(suiteName: suite) else { throw Failure(description: "Missing isolated heading preferences") }
         let store = NotesStore(directory: directory, preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let sheetID = store.selectedSheet?.id else { throw Failure(description: "Missing isolated heading sheet") }
         store.rename(sheetID, to: "")
         store.update(sheetID) {
@@ -1887,7 +1888,7 @@ enum EditorDiagnostics {
         for tool in InkTool.allCases {
             controller.perform(.clear)
             page.activeTool = tool; page.inkView.tool = tool == .text ? .pen : tool; page.focus(tool: tool)
-            let selecting = tool == .select || tool == .lasso || tool == .diagram
+            let selecting = tool == .select || tool == .lasso || tool == .diagram || tool == .textBox
             let first: NSResponder = tool == .text ? page.textView : (selecting ? page.selectionView : page.inkView)
             let target: NSResponder = tool == .text || selecting ? first : page
             try sendSelectAll(from: first, to: target, context: tool.rawValue)

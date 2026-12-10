@@ -262,7 +262,29 @@ fix on the existing v1.6.1 release, then timed out fetching the latest feed.
 Independent downloads returned matching signed feeds and verified both installers.
 [Build 2038 verification](docs/TESTING.md#inotes-161--build-2038--tool-changes-and-object-selection)
 
+The next same-version candidate targets **v1.6.1 / build 2039**. It remembers
+the last open page on this device. The user requested a toolbar action to
+forget that page and return to the empty workspace. The isolated Mac app
+passed the cache, editor and workspace checks and is ready for user testing.
+[Workspace Cache QA 1 results](docs/TESTING.md#inotes-161--build-2039-candidate--last-page-restoration)
+
+The user requested direct text box placement for the same candidate before
+publication. Use the existing positioned rich-text box format on editable
+Mac and iPad pages. A successful click or tap inserts one box, returns to
+Text and focuses its editor. A rejected placement keeps the tool armed.
+On 10 December 2026 the user tested QA 2, confirmed that text boxes and
+last-page restoration worked, and approved pushing the source and publishing
+v1.6.1 build 2039.
+[Text Box QA 2 verification](docs/TESTING.md#text-box-qa-2--10-december-2026)
+
 ## Priorities
+
+- Restore an active page by its stable ID and open its current workbook,
+  chapter and enclosing topics. Start with other sidebar branches collapsed.
+  A missing, invalid or unavailable page opens the existing “Choose a chapter
+  or topic” workspace. Clearing the last-page cache must preserve unsaved
+  edits, saved notebooks, backup history and page numbering. Keep the
+  bookmark separate from the library and scope QA caches to the QA library.
 
 - Changing page tools dismisses the page-object selection and cancels an
   unfinished selection drag without committing its preview. Returning to

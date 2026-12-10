@@ -621,6 +621,7 @@ struct ContentView: View {
     @ViewState private var navigationLeadingInset: CGFloat = 0
     @ViewState private var showPageBrowser = false
     @ViewState private var browserSelection: UUID?
+    @ViewState private var expandedFolderIDs: Set<UUID> = []
     @ViewState private var showZoomPopover = false
     @ViewState private var draggingZoomSlider = false
     @ViewState private var editingZoomPercentage = false
@@ -658,6 +659,14 @@ struct ContentView: View {
                         } description: {
                             Text(emptyPageDescription)
                         }
+                        #if os(macOS)
+                        .background {
+                            if let diagnosticControls {
+                                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "workspace-empty-page",
+                                                               value: emptyPageTitle)
+                            }
+                        }
+                        #endif
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -732,6 +741,14 @@ struct ContentView: View {
         }
         .onChange(of: store.search) { _, _ in reconcilePageSelection() }
         .onChange(of: store.visibleSheets.map(\.id)) { _, _ in reconcilePageSelection() }
+        .onChange(of: store.sheetID ?? store.folderID, initial: true) { _, id in
+            if let id { expandedFolderIDs.formUnion(store.workspaceFolderPath(for: id)) }
+        }
+        .onChange(of: store.workspaceCacheClearGeneration) { _, _ in
+            expandedFolderIDs.removeAll()
+            showPageBrowser = false
+            browserSelection = nil
+        }
         #if os(macOS)
         // The unified title bar owns the native Close, Minimize and Zoom buttons.
         // Full Page hides notebook actions while keeping that title bar in a window.
@@ -743,6 +760,19 @@ struct ContentView: View {
             if !presentation.fullPage {
                 ToolbarItemGroup(placement: .primaryAction) {
                     LibrarySaveButton(store: store, placement: .workspace)
+                    Button(action: store.clearWorkspaceCache) {
+                        Label("Clear last-page cache", systemImage: "arrow.counterclockwise.square")
+                    }
+                    .help("Forget the last open page and return to the empty workspace")
+                    .accessibilityIdentifier("clear-workspace-cache")
+                    #if os(macOS)
+                    .background {
+                        if let diagnosticControls {
+                            WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "clear-workspace-cache",
+                                                           action: store.clearWorkspaceCache)
+                        }
+                    }
+                    #endif
                     Button { presentation.toggleSheets() } label: {
                         Label(presentation.sheetsVisible ? "Hide page navigation" : "Show page navigation", systemImage: "ellipsis.rectangle")
                     }.help(presentation.sheetsVisible ? "Hide page navigation" : "Show page navigation")
@@ -965,7 +995,8 @@ struct ContentView: View {
     }
 
     private func folderRow(_ node: NoteNode) -> some View {
-        FolderTreeRow(node: node, choose: { store.chooseFolder($0, directPagesOnly: true) }, request: { nameRequest = $0 })
+        FolderTreeRow(node: node, expandedFolderIDs: $expandedFolderIDs,
+                      choose: { store.chooseFolder($0, directPagesOnly: true) }, request: { nameRequest = $0 })
     }
 
     private func searchField(focused: Bool) -> some View {
@@ -1296,6 +1327,10 @@ struct ContentView: View {
     }
 
     private func reconcilePageSelection() {
+        // Clearing the cache can also change the search and visible page list.
+        // Keep the empty landing screen until the user chooses where to go.
+        if store.sheetID == nil, store.folderID == nil, store.filter == .all,
+           store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         let pages = store.visibleSheets
         if let selected = store.sheetID, pages.contains(where: { $0.id == selected }) { return }
         if store.filter == .all, store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -1500,11 +1535,20 @@ struct FolderTreeRow: View {
     @EnvironmentObject private var store: NotesStore
     @Environment(\.showPageTemplates) private var showPageTemplates
     @Environment(\.colorScheme) private var colorScheme
+    #if os(macOS)
+    @Environment(\.workspaceDiagnosticControls) private var diagnosticControls
+    #endif
     @AppStorage("workspaceTheme") private var workspaceTheme = "classic"
     var node: NoteNode
+    @Binding var expandedFolderIDs: Set<UUID>
     var choose: (UUID) -> Void
     var request: (NameRequest) -> Void
-    @ViewState private var expanded = true
+    private var expansion: Binding<Bool> {
+        Binding(get: { expandedFolderIDs.contains(node.id) }, set: { open in
+            if open { expandedFolderIDs.insert(node.id) }
+            else { expandedFolderIDs.remove(node.id) }
+        })
+    }
 
     private var sidebarSecondary: AnyShapeStyle {
         WorkspaceTheme(preferenceValue: workspaceTheme).sidebarSecondary(isDark: colorScheme == .dark)
@@ -1512,13 +1556,13 @@ struct FolderTreeRow: View {
 
     var body: some View {
         let unsaved = store.showsUnsavedIndicator(for: node.id)
-        DisclosureGroup(isExpanded: $expanded) {
+        DisclosureGroup(isExpanded: expansion) {
             ForEach(store.children(node.id)) { child in
-                FolderTreeRow(node: child, choose: choose, request: request)
+                FolderTreeRow(node: child, expandedFolderIDs: $expandedFolderIDs, choose: choose, request: request)
             }
         } label: {
             HStack(spacing: 4) {
-                let chooseRow = { choose(node.id) }
+                let chooseRow = { expansion.wrappedValue = true; choose(node.id) }
                 Button(action: chooseRow) {
                     HStack(spacing: 8) {
                         Image(systemName: node.kind.symbol).frame(width: 18)
@@ -1555,7 +1599,7 @@ struct FolderTreeRow: View {
                     .modifier(SiblingReorderTarget(id: node.id, parentID: node.kind == .chapter ? node.parentID : nil,
                                                    surface: .chapter, title: node.title, click: chooseRow))
                 Button {
-                    expanded = true
+                    expansion.wrappedValue = true
                     request(NameRequest(kind: childKind, parent: node.id))
                 } label: { Image(systemName: "plus.circle").frame(width: 26, height: 30) }
                     .buttonStyle(.plain).foregroundStyle(sidebarSecondary)
@@ -1563,17 +1607,20 @@ struct FolderTreeRow: View {
                     .accessibilityLabel("Add \(childKind.displayName.lowercased()) to \(node.title)")
             }
         }
-        .onChange(of: store.folderID) { _, selected in reveal(selected) }
-        .onChange(of: store.sheetID) { _, selected in reveal(selected) }
+        #if os(macOS)
+        .background {
+            if let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "folder-disclosure-\(node.id)",
+                    value: expansion.wrappedValue ? "expanded" : "collapsed", action: { expansion.wrappedValue.toggle() })
+            }
+        }
+        #endif
         .onChange(of: store.children(node.id).map(\.id)) { previous, current in
-            if current.contains(where: { !previous.contains($0) }) { expanded = true }
+            if current.contains(where: { !previous.contains($0) }) { expansion.wrappedValue = true }
         }
     }
 
     private var childKind: NoteKind { node.kind == .workbook ? .chapter : .topic }
-    private func reveal(_ selected: UUID?) {
-        if let selected, store.isDescendant(selected, of: node.id) { expanded = true }
-    }
 }
 
 struct MoveMenu: View {

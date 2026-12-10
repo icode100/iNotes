@@ -53,7 +53,8 @@ struct FloatingToolbarChoice: Identifiable {
     static let factory = "default"
 
     static let drawingChoices: [(tool: InkTool, title: String, symbol: String)] = [
-        (.text, "Text", "textformat"), (.select, "Select", "cursorarrow"), (.lasso, "Lasso", "lasso"),
+        (.text, "Text", "textformat"), (.textBox, "Text Box", "textbox"),
+        (.select, "Select", "cursorarrow"), (.lasso, "Lasso", "lasso"),
         (.pen, "Pen", "pencil.tip"), (.line, "Straight line", "line.diagonal"), (.pencil, "Pencil", "pencil"),
         (.marker, "Marker", "paintbrush.pointed"), (.highlighter, "Highlighter", "highlighter"), (.eraser, "Eraser", "eraser")
     ]
@@ -74,7 +75,7 @@ struct FloatingToolbarChoice: Identifiable {
         var items = [button(.exitWorkspace, "Exit Full Page or Full Screen", "arrow.down.right.and.arrow.up.left", .page, visible: true)]
         items += drawingChoices.map {
             Self(tool: .drawing($0.tool), title: $0.title, symbol: $0.symbol,
-                 category: $0.tool == .text ? .text : .drawing, startsVisible: true)
+                 category: $0.tool == .text || $0.tool == .textBox ? .text : .drawing, startsVisible: true)
         }
         #if os(macOS)
         items += [button(.shapes, "Shapes and tables", "square.on.circle", .drawing, visible: true),

@@ -8,6 +8,9 @@ import AppKit
 struct iNotesApp: App {
     @StateObject private var store: NotesStore
     @StateObject private var inputDevice = InputDeviceMonitor()
+    // The store restores on launch. Zero means all workspace windows have
+    // since closed, so the first new window should also restore its last page.
+    @ViewState private var openWorkspaceCount: Int?
     @AppStorage("appearance") private var appearance = "system"
     #if os(macOS)
     @StateObject private var updater = AppUpdater()
@@ -22,6 +25,10 @@ struct iNotesApp: App {
             do {
                 let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-check-\(UUID())")
                 defer { try? FileManager.default.removeItem(at: temporary) }
+                if CommandLine.arguments.contains("--workspace-cache-test") {
+                    print(try WorkspaceDiagnostics.runWorkspaceCacheChecks())
+                    exit(0)
+                }
                 if CommandLine.arguments.contains("--reorder-pointer-test") {
                     print(try WorkspaceDiagnostics.runReorderPointerChecks())
                     exit(0)
@@ -56,6 +63,7 @@ struct iNotesApp: App {
                     print(try RuledTextDiagnostics.run())
                     print(try WorkspaceDiagnostics.run())
                     print(try autoreleasepool { try WorkspaceDiagnostics.runReorderPointerChecks() })
+                    print(try autoreleasepool { try WorkspaceDiagnostics.runWorkspaceCacheChecks() })
                 }
                 print(try StoreDiagnostics.run())
                 print(try StoreDiagnostics.runSheetNumberingChecks())
@@ -87,6 +95,11 @@ struct iNotesApp: App {
         WindowGroup {
             ContentView().environmentObject(store).environmentObject(inputDevice)
                 .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
+                .onAppear {
+                    if openWorkspaceCount == 0 { store.restoreWorkspaceFromCache() }
+                    openWorkspaceCount = (openWorkspaceCount ?? 0) + 1
+                }
+                .onDisappear { openWorkspaceCount = max(0, (openWorkspaceCount ?? 1) - 1) }
                 #if os(macOS)
                 .frame(minWidth: 880, minHeight: 580)
                 .onAppear {
@@ -238,6 +251,7 @@ enum StoreDiagnostics {
             preferences.removePersistentDomain(forName: suite)
         }
         let store = NotesStore(directory: directory, preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let source = store.selectedSheet else { throw LibraryError.nodeNotFound }
         var defaults = store.notebookDefaults
         defaults.paper = .grid
@@ -525,6 +539,7 @@ enum StoreDiagnostics {
             if !condition() { throw NSError(domain: "iNotes.HierarchyDiagnostics", code: 1, userInfo: [NSLocalizedDescriptionKey: reason]) }
         }
         let store = NotesStore(directory: directory, preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let original = store.selectedSheet, let originalParent = original.parentID else { throw LibraryError.nodeNotFound }
         store.update(original.id) { $0.body = "outside-needle" }
         try require(store.flush(), "Initial legitimate note saves")
@@ -613,6 +628,7 @@ enum StoreDiagnostics {
         try require(!AppUpdater.configuration(in: [:]).valid, "An unconfigured updater remains dormant")
         let store = NotesStore(directory: directory, preferences: preferences)
         try require(store.errorMessage == nil && !store.dirty, "New library must save successfully")
+        try store.selectWelcomePageForDiagnostics()
         guard let sheet = store.selectedSheet else { throw CocoaError(.fileReadCorruptFile) }
         store.update(sheet.id) {
             $0.body = "Integration test: नमस्ते 👋 café"; $0.tags = ["integration"]; $0.isFavorite = true

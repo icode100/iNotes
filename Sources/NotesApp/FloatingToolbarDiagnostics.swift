@@ -92,6 +92,7 @@ enum FloatingToolbarDiagnostics {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
+        try store.selectWelcomePageForDiagnostics()
         guard let pageID = store.selectedSheet?.id else { throw WorkspaceDiagnostics.Failure(description: "Missing disposable floating toolbar page") }
         let initialText = "Toolbar", seed = initialText + " fixture", suffix = " edited"
         store.update(pageID) { $0.body = initialText; $0.richTextRTF = nil }
@@ -951,7 +952,7 @@ enum FloatingToolbarDiagnostics {
         let catalog = FloatingToolbarChoice.all
         let factory = FloatingToolbarChoice.visibleIDs(in: FloatingToolbarChoice.factory)
         try check(Set(catalog.map(\.id)).count == catalog.count &&
-                  ["fill", "textSize", "save", "copy", "paste"].allSatisfy(factory.contains) && !factory.contains("selection"),
+                  ["fill", "textSize", "draw.textBox", "save", "copy", "paste"].allSatisfy(factory.contains) && !factory.contains("selection"),
                   "each configurable button has a stable ID and the default ring includes Copy, Paste, Save, Fill and Text size")
         let preference = FloatingToolbarChoice.preferenceKey
         defaults.set("", forKey: preference)

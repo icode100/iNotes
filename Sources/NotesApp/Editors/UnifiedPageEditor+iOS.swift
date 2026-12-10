@@ -36,6 +36,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
     var onPageValidate: ((PageContent) -> Bool)? = nil
     var onPageError: ((String) -> Void)? = nil
     var onObjectPlacement: (() -> Void)? = nil
+    var onTextBoxPlacement: (() -> Void)? = nil
     var toolbarHistory: PageToolbarHistory?
     var inkSelectionStyle: PageInkSelectionStyle?
     var textFormatting: PageTextFormatting?
@@ -52,7 +53,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
          onTextChange: ((String, Data?) -> Void)? = nil, onInkChange: (([InkStroke], Data?) -> Void)? = nil,
          onInputChange: ((String) -> Void)? = nil, onPageChange: ((PageContent) -> Void)? = nil,
          onEquationEdit: ((NoteEquation) -> Void)? = nil, onPageValidate: ((PageContent) -> Bool)? = nil, onPageError: ((String) -> Void)? = nil,
-         onObjectPlacement: (() -> Void)? = nil, toolbarHistory: PageToolbarHistory? = nil,
+         onObjectPlacement: (() -> Void)? = nil, onTextBoxPlacement: (() -> Void)? = nil, toolbarHistory: PageToolbarHistory? = nil,
          zoomSession: PageZoomSession? = nil) {
         _text = text; _rtfData = rtfData; _strokes = strokes; _pencilKitData = pencilKitData
         _textBoxes = textBoxes; _equations = equations; _images = images; _diagrams = diagrams; self.tool = tool; self.colorHex = colorHex
@@ -63,6 +64,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
         self.onTextChange = onTextChange; self.onInkChange = onInkChange; self.onInputChange = onInputChange
         self.onPageChange = onPageChange; self.onEquationEdit = onEquationEdit; self.onPageValidate = onPageValidate; self.onPageError = onPageError
         self.onObjectPlacement = onObjectPlacement
+        self.onTextBoxPlacement = onTextBoxPlacement
         self.toolbarHistory = toolbarHistory
         self.zoomSession = zoomSession
     }
@@ -117,6 +119,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
         private var adjustingPicker = false
         private var undoObservers: [NSObjectProtocol] = []
         private var lineGesture: PencilLineGestureRecognizer?
+        private lazy var textBoxTap = UITapGestureRecognizer(target: self, action: #selector(handleTextBoxTap(_:)))
         private let linePreview = CAShapeLayer()
         #if DEBUG
         private var didRunDiagnostics = false
@@ -188,12 +191,14 @@ struct UnifiedPageEditor: UIViewRepresentable {
             lineGesture.isEnabled = false
             view.page.canvas.addGestureRecognizer(lineGesture)
             self.lineGesture = lineGesture
+            textBoxTap.isEnabled = false
+            view.page.addGestureRecognizer(textBoxTap)
             linePreview.fillColor = nil
             linePreview.lineCap = .round
             view.page.layer.addSublayer(linePreview)
             view.page.onPencil = { [weak self, weak view] in
                 guard let self, let view else { return }
-                guard self.supportsPageEditing, self.parent.tool != .text else { return }
+                guard self.supportsPageEditing, self.parent.tool != .text, self.parent.tool != .textBox else { return }
                 self.parent.onInputChange?("Apple Pencil")
                 guard self.parent.tool != .select && self.parent.tool != .lasso && self.parent.tool != .diagram else { return }
                 self.picker.setVisible(true, forFirstResponder: view.page.canvas)
@@ -243,7 +248,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             view.page.selectionEnabled = selecting
             view.page.selectionInputAllowed = enabled
             view.page.refreshSelectionPresentation()
-            view.panGestureRecognizer.minimumNumberOfTouches = parent.tool == .text || selecting ? 2 : 1
+            view.panGestureRecognizer.minimumNumberOfTouches = parent.tool == .text || parent.tool == .textBox || selecting ? 2 : 1
             view.page.paper.style = parent.paper
             view.page.paper.theme = theme
             view.page.paper.pageTemplate = parent.pageTemplate
@@ -284,8 +289,9 @@ struct UnifiedPageEditor: UIViewRepresentable {
             }
             appliedTheme = theme
             configureTool(on: view.page.canvas, theme: theme)
-            view.page.canvas.drawingGestureRecognizer.isEnabled = enabled && !rejectedDrawing && parent.tool != .text && parent.tool != .line && parent.tool != .diagram && !selecting
+            view.page.canvas.drawingGestureRecognizer.isEnabled = enabled && !rejectedDrawing && parent.tool != .text && parent.tool != .textBox && parent.tool != .line && parent.tool != .diagram && !selecting
             lineGesture?.isEnabled = enabled && !rejectedDrawing && parent.tool == .line
+            textBoxTap.isEnabled = enabled && !rejectedDrawing && parent.tool == .textBox
             view.page.selectionInputAllowed = enabled && !rejectedDrawing
             view.page.refreshSelectionPresentation()
             renderObjects(content, on: view, theme: theme, enabled: enabled)
@@ -378,7 +384,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             bindToolbarHistory()
         }
 
-        private func focus(_ tool: InkTool, in view: UnifiedPageScrollView) {
+        private func focus(_ tool: InkTool, in view: UnifiedPageScrollView, textEditor: UITextView? = nil) {
             guard view.isUserInteractionEnabled, supportsPageEditing else { return }
             guard view.window != nil else { pendingFocus = tool; return }
             pendingFocus = nil
@@ -389,17 +395,19 @@ struct UnifiedPageEditor: UIViewRepresentable {
             page.selectionView.tool = tool
             page.selectionInputAllowed = !rejectedDrawing
             page.refreshSelectionPresentation()
-            view.panGestureRecognizer.minimumNumberOfTouches = tool == .text || page.selectionEnabled ? 2 : 1
-            page.canvas.drawingGestureRecognizer.isEnabled = !rejectedDrawing && tool != .text && tool != .line && tool != .diagram && !page.selectionEnabled
+            view.panGestureRecognizer.minimumNumberOfTouches = tool == .text || tool == .textBox || page.selectionEnabled ? 2 : 1
+            page.canvas.drawingGestureRecognizer.isEnabled = !rejectedDrawing && tool != .text && tool != .textBox && tool != .line && tool != .diagram && !page.selectionEnabled
             lineGesture?.isEnabled = !rejectedDrawing && tool == .line
-            if tool == .diagram {
+            textBoxTap.isEnabled = !rejectedDrawing && tool == .textBox
+            if tool == .diagram || tool == .textBox {
                 page.endEditing(true)
                 picker.setVisible(false, forFirstResponder: page.canvas)
                 page.canvas.resignFirstResponder()
+                if tool == .textBox { page.becomeFirstResponder() }
             } else if tool == .text {
                 picker.setVisible(false, forFirstResponder: page.canvas)
                 page.canvas.resignFirstResponder()
-                let editor = page.activeTextView ?? page.textView
+                let editor = textEditor ?? page.activeTextView ?? page.textView
                 editor.becomeFirstResponder()
                 editor.undoManager?.levelsOfUndo = 50
             } else if page.selectionEnabled {
@@ -427,7 +435,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             configuredDisplayInk = color
             let width = max(0.5, min(30, parent.lineWidth))
             switch tool {
-            case .text, .select, .lasso, .diagram: break
+            case .text, .textBox, .select, .lasso, .diagram: break
             case .pen, .line: canvas.tool = PKInkingTool(.pen, color: color, width: width * InkStyle.pen.widthMultiplier)
             case .pencil: canvas.tool = PKInkingTool(.pencil, color: color, width: width * InkStyle.pencil.widthMultiplier)
             case .marker: canvas.tool = PKInkingTool(.marker, color: color, width: width * InkStyle.marker.widthMultiplier)
@@ -452,7 +460,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
 
         private func showToolsIfNeeded() {
             guard supportsPageEditing, let view, view.window != nil, view.isUserInteractionEnabled,
-                  parent.tool != .text && parent.tool != .select && parent.tool != .lasso && parent.tool != .diagram else { return }
+                  parent.tool != .text && parent.tool != .textBox && parent.tool != .select && parent.tool != .lasso && parent.tool != .diagram else { return }
             picker.setVisible(true, forFirstResponder: view.page.canvas)
             view.page.canvas.becomeFirstResponder()
             view.page.canvas.undoManager?.levelsOfUndo = 50
@@ -466,6 +474,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             picker.removeObserver(view.page.canvas)
             picker.removeObserver(self)
             if let lineGesture { view.page.canvas.removeGestureRecognizer(lineGesture) }
+            view.page.removeGestureRecognizer(textBoxTap)
             view.page.canvas.undoManager?.removeAllActions(withTarget: view.page.canvas)
             linePreview.removeFromSuperlayer()
             view.page.onPencil = nil
@@ -482,6 +491,26 @@ struct UnifiedPageEditor: UIViewRepresentable {
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
             guard scrollView === view else { return nil }
             return view?.page
+        }
+
+        @objc private func handleTextBoxTap(_ tap: UITapGestureRecognizer) {
+            guard tap.state == .ended, let view else { return }
+            placeTextBox(at: tap.location(in: view.page), in: view)
+        }
+
+        private func placeTextBox(at point: CGPoint, in view: UnifiedPageScrollView) {
+            let page = view.page
+            guard page.selectionView.tool == .textBox, page.selectionInputAllowed, page.isUserInteractionEnabled,
+                  supportsPageEditing, !nativeToolActive, page.bounds.contains(point) else { return }
+            page.beginPageInteraction()
+            let box = PageTextBox(at: InkPoint(x: point.x, y: point.y), pageWidth: page.bounds.width)
+            var candidate = selection.content
+            candidate.textBoxes.append(box)
+            guard selection.commit(candidate, action: "Insert Text Box"),
+                  let object = page.textBoxViews[box.id] else { return }
+            object.configure(box: box, theme: appliedTheme ?? parent.theme, editable: true, paper: parent.paper)
+            focus(.text, in: view, textEditor: object.editor)
+            parent.onTextBoxPlacement?()
         }
 
         func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with zoomView: UIView?) {
@@ -1456,6 +1485,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
                 coordinator.update(testView, enabled: true)
                 coordinator.focus(tool, in: testView)
                 if tool == .text { page.textView.selectAll(nil) }
+                else if tool == .textBox { page.selectAll(nil) }
                 else if tool == .select || tool == .lasso { page.selectionView.selectAll(nil) }
                 else { page.canvas.selectAll(nil) }
                 try require(controller.selection.strokes == Set(source.strokes.map(\.id)) && controller.selection.nativeStrokes == [0],
@@ -1782,8 +1812,42 @@ struct UnifiedPageEditor: UIViewRepresentable {
             coordinator.selection.commit(moved, action: "Move toolbar fixture")
             try require(coordinator.toolbarUndoManager() === coordinator.selection.history,
                 "An atomic selection transaction takes precedence over retained native histories")
+            coordinator.parent.tool = .textBox
+            coordinator.parent.onTextBoxPlacement = { [weak coordinator] in coordinator?.parent.tool = .text }
+            coordinator.parent.onPageValidate = { _ in false }
+            coordinator.update(fixture, enabled: true)
+            let point = CGPoint(x: 530, y: 650)
+            let beforePlacement = saved
+            try require(page.inputHitTest(at: point, isPencil: true) === page && coordinator.textBoxTap.isEnabled
+                && !page.canvas.drawingGestureRecognizer.isEnabled, "Text Box routes a page tap away from handwriting")
+            coordinator.placeTextBox(at: point, in: fixture)
+            try require(saved == beforePlacement && coordinator.parent.tool == .textBox, "Rejected placement leaves the page and tool intact")
+            coordinator.parent.onPageValidate = { _ in true }
+            coordinator.update(fixture, enabled: true)
+            coordinator.placeTextBox(at: point, in: fixture)
+            coordinator.update(fixture, enabled: true)
+            guard let placed = saved.textBoxes.last, let object = page.textBoxViews[placed.id] else { throw CocoaError(.featureUnsupported) }
+            try require(saved.textBoxes.count == beforePlacement.textBoxes.count + 1 && placed.x == point.x && placed.y == point.y
+                && placed.text.isEmpty && object.editor.isFirstResponder && coordinator.parent.tool == .text,
+                "One page tap places an empty box at the tap and leaves its native editor ready to type")
+            let afterPlacement = saved
+            toolbar.undo()
+            try require(saved == beforePlacement, "Placement undo removes only the new box")
+            toolbar.redo()
+            try require(saved == afterPlacement, "Placement redo restores the box with its original identity and coordinates")
+            guard let restoredBox = page.textBoxViews[placed.id] else { throw CocoaError(.featureUnsupported) }
+            try require(restoredBox.editor.becomeFirstResponder(), "The restored box is editable")
+            restoredBox.editor.insertText("A page annotation")
+            restoredBox.persistNativeUndo()
+            try require(saved.textBoxes.last?.text == "A page annotation" && saved.text == beforePlacement.text,
+                "Native input into the placed box preserves the body text")
             coordinator.update(fixture, enabled: false)
             try require(coordinator.toolbarUndoManager() == nil, "Read-only pages cannot route toolbar Undo or Redo")
+            let beforeDisabledPlacement = saved
+            coordinator.parent.tool = .textBox
+            coordinator.update(fixture, enabled: false)
+            coordinator.placeTextBox(at: point, in: fixture)
+            try require(!coordinator.textBoxTap.isEnabled && saved == beforeDisabledPlacement, "Read-only pages reject text-box placement")
             return checks
         }
 
@@ -2263,6 +2327,7 @@ final class UnifiedPencilPage: UIView {
     var textToolSelected = false
     var selectionEnabled = false
     var selectionInputAllowed = true
+    override var canBecomeFirstResponder: Bool { true }
     var prepareForPageSelection: (() -> Bool)?
     var theme: PageTheme { paper.theme }
     var activeTextView: UITextView? {
@@ -2335,11 +2400,12 @@ final class UnifiedPencilPage: UIView {
         if event?.allTouches?.contains(where: { $0.phase == .began }) == true {
             beginPageInteraction()
         }
+        if selectionView.tool == .textBox { return self }
         if textToolSelected {
             for object in equationViews.values.reversed() where object.frame.contains(point) {
                 if let hit = object.hitTest(convert(point, to: object), with: event) { return hit }
             }
-            for object in textBoxViews.values.reversed() where object.frame.contains(point) {
+            for case let object as IOSTextBoxView in subviews.reversed() where object.frame.contains(point) {
                 if let hit = object.hitTest(convert(point, to: object), with: event) { return hit }
             }
             // Even the page margin belongs to text while Text is selected.

@@ -429,6 +429,7 @@ struct SheetDetail: View {
                                   onPageValidate: { store.validatePageChange(sheet.id, content: $0) },
                                   onPageError: { store.errorMessage = $0 },
                                   onObjectPlacement: { selectedTool = InkTool.select.rawValue },
+                                  onTextBoxPlacement: { selectedTool = InkTool.text.rawValue },
                                   toolbarHistory: pageHistory, zoomSession: zoomSession)
                     .observingInkSelection(selectedInkStyle)
                     .observingTextFormatting(textFormatting)
@@ -707,12 +708,18 @@ struct SheetDetail: View {
     }
 
     private func toolButton(_ tool: InkTool, title: String, symbol: String, floating: Bool = false) -> some View {
-        Button { selectTool(tool) } label: {
+        let hint: String
+        switch tool {
+        case .textBox: hint = "Choose a spot on the page to place a text box and start typing."
+        case .line: hint = "Draw a straight line. Nearby horizontal and vertical lines snap into place; hold Shift on Mac to lock an axis."
+        default: hint = "\(title) tool."
+        }
+        return Button { selectTool(tool) } label: {
             Image(systemName: symbol).font(.system(size: 15)).frame(width: 30, height: 30)
                 .background(inkTool == tool ? workspaceAccent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .floatingHitArea(floating)
         }.buttonStyle(.plain)
-            .help((tool == .line ? "Draw a straight line. Nearby horizontal and vertical lines snap into place; hold Shift on Mac to lock an axis." : "\(title) tool.") + " " + ToolShortcuts.help(for: tool))
+            .help(hint + " " + ToolShortcuts.help(for: tool))
             .accessibilityLabel("\(title) tool")
             .accessibilityValue(inkTool == tool ? "Selected" : "Not selected")
     }

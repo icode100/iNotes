@@ -1,5 +1,6 @@
 import SwiftUI
 import NotesCore
+import Darwin
 #if os(macOS)
 import AppKit
 #endif
@@ -41,7 +42,14 @@ private final class LocalLibraryWriter: @unchecked Sendable {
 final class NotesStore: ObservableObject {
     @Published var library = NoteLibrary()
     @Published var folderID: UUID?
-    @Published var sheetID: UUID?
+    @Published var sheetID: UUID? {
+        didSet {
+            guard let sheetID, sheetID != oldValue, sheetID != rememberedPageID,
+                  let position = nodePositions[sheetID], position.kind == .sheet, !position.isTrashed else { return }
+            rememberWorkspacePage(sheetID)
+        }
+    }
+    @Published private(set) var workspaceCacheClearGeneration: UInt = 0
     @Published var filter: LibraryFilter = .all
     @Published private(set) var notebookDefaults: NotebookDefaults
     @Published private(set) var autoSaveEnabled: Bool
@@ -66,6 +74,10 @@ final class NotesStore: ObservableObject {
     private let preferences: UserDefaults
     private let backupOwnerID: UUID
     let libraryURL: URL
+    let workspaceCacheURL: URL
+    private static let workspaceCacheQueue = DispatchQueue(label: "io.inotes.workspace-cache", qos: .utility)
+    private var rememberedPageID: UUID?
+    private var pendingCacheWrite: DispatchWorkItem?
     private var saveTask: Task<Void, Never>?
     private var scheduledSave: ContinuousClock.Instant?
     private var lastBackgroundSave: ContinuousClock.Instant?
@@ -73,6 +85,7 @@ final class NotesStore: ObservableObject {
     // Only structural transactions rebuild this small-field index. A text or ink edit
     // marks its page and parents without looking at any other page's contents.
     private struct NodePosition: Equatable {
+        let kind: NoteKind
         let parentID: UUID?
         let order: Int
         let sheetNumber: Int?
@@ -81,6 +94,7 @@ final class NotesStore: ObservableObject {
         let defaultPageTemplateID: UUID?
 
         init(_ node: NoteNode) {
+            kind = node.kind
             parentID = node.parentID
             order = node.order
             sheetNumber = node.sheetNumber
@@ -163,14 +177,18 @@ final class NotesStore: ObservableObject {
         self.autoSaveEnabled = (preferences.object(forKey: "autoSaveEnabled") as? Bool) ?? true
         self.notebookDefaults = NotebookDefaults.load(from: preferences)
         let base: URL
-        if let directory {
-            base = directory
-        } else if let override = ProcessInfo.processInfo.environment["INOTES_DATA_DIR"] {
-            base = URL(fileURLWithPath: override, isDirectory: true)
+        let cacheRoot: URL
+        if let override = directory ?? ProcessInfo.processInfo.environment["INOTES_DATA_DIR"].map({
+            URL(fileURLWithPath: $0, isDirectory: true)
+        }) {
+            base = override
+            cacheRoot = override.appendingPathComponent("Caches", isDirectory: true)
         } else {
             base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("iNotes", isDirectory: true)
+            cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         }
+        workspaceCacheURL = cacheRoot.appendingPathComponent("iNotes", isDirectory: true).appendingPathComponent("LastPage")
         libraryURL = base.appendingPathComponent("Library.json")
         // A separate identity per local library keeps QA libraries and other
         // installations from rotating each other's history in a shared folder.
@@ -197,7 +215,7 @@ final class NotesStore: ObservableObject {
                 dirty = true
                 if autoSaveEnabled { _ = flush() } else { saveStatus = "Unsaved changes" }
             }
-            sheetID = library.nodes.first(where: { $0.kind == .sheet && !$0.isTrashed })?.id
+            restoreWorkspaceFromCache()
         } catch {
             canSave = false
             recoveryAvailable = writer.hasBackup()
@@ -205,6 +223,83 @@ final class NotesStore: ObservableObject {
             errorMessage = "Your original library has been left untouched. \(error.localizedDescription)\nUse File → Show Library in Finder to preserve or repair it, then restart iNotes."
         }
         restoreBackupFolders()
+    }
+
+    func workspaceFolderPath(for id: UUID) -> Set<UUID> {
+        var folders = Set<UUID>()
+        var next: UUID? = id
+        while let current = next, let position = nodePositions[current] {
+            guard !position.isTrashed else { return [] }
+            if position.kind != .sheet { folders.insert(current) }
+            next = position.parentID
+        }
+        return folders
+    }
+
+    func restoreWorkspaceFromCache() {
+        guard canSave else { return }
+        search = ""
+        filter = .all
+        let url = workspaceCacheURL
+        let cachedID = Self.workspaceCacheQueue.sync { () -> UUID? in
+            guard let bytes = try? BoundedFileReader.read(from: url, maximumBytes: 36), bytes.count == 36,
+                  let string = String(data: bytes, encoding: .utf8) else { return nil }
+            return UUID(uuidString: string)
+        }
+        if let id = cachedID, let position = nodePositions[id], position.kind == .sheet,
+           !position.isTrashed, !workspaceFolderPath(for: id).isEmpty {
+            rememberedPageID = id
+            folderID = position.parentID
+            sheetID = id
+        } else {
+            rememberedPageID = nil
+            folderID = nil
+            sheetID = nil
+            // A cached UUID that no longer resolves must stay forgotten even if
+            // its page is later restored from Trash.
+            if cachedID != nil { try? removeWorkspaceCacheFile() }
+        }
+    }
+
+    private func rememberWorkspacePage(_ id: UUID) {
+        rememberedPageID = id
+        pendingCacheWrite?.cancel()
+        let url = workspaceCacheURL
+        let work = DispatchWorkItem {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(id.uuidString.utf8).write(to: url, options: .atomic)
+            } catch {
+                // The OS may purge or disable the optional cache. Page edits and saves remain available.
+            }
+        }
+        pendingCacheWrite = work
+        Self.workspaceCacheQueue.async(execute: work)
+    }
+
+    private func removeWorkspaceCacheFile() throws {
+        pendingCacheWrite?.cancel()
+        let url = workspaceCacheURL
+        try Self.workspaceCacheQueue.sync {
+            guard unlink(url.path) == 0 || errno == ENOENT else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        rememberedPageID = nil
+        pendingCacheWrite = nil
+    }
+
+    func clearWorkspaceCache() {
+        do {
+            try removeWorkspaceCacheFile()
+            search = ""
+            filter = .all
+            folderID = nil
+            sheetID = nil
+            workspaceCacheClearGeneration &+= 1
+        } catch {
+            errorMessage = "Could not clear the last-page cache. \(error.localizedDescription)"
+        }
     }
 
     var selectedSheet: NoteNode? { library.nodes.first { $0.id == sheetID } }
@@ -487,6 +582,9 @@ final class NotesStore: ObservableObject {
             editRevision &+= 1
             recordNodeEdits(editedIndices, in: candidate)
             library = candidate
+            if editedIndices == nil, let id = rememberedPageID, nodePositions[id]?.isTrashed != false {
+                try? removeWorkspaceCacheFile()
+            }
             dirty = true
             lastEditTime = .now
             saveStatus = autoSaveEnabled ? "Saving…" : "Unsaved changes"
@@ -638,7 +736,7 @@ final class NotesStore: ObservableObject {
             dirty = false
             saveStatus = "Previous version restored"
             errorMessage = nil
-            sheetID = library.nodes.first { $0.kind == .sheet && !$0.isTrashed }?.id
+            restoreWorkspaceFromCache()
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -831,6 +929,12 @@ final class NotesStore: ObservableObject {
     }
 
     func prepareForQuit(saveUnsaved: Bool = false) -> Bool {
+        if pendingCacheWrite != nil {
+            // Background, updater and termination callbacks may each flush the
+            // same navigation. Drain the serial queue after all submitted writes.
+            Self.workspaceCacheQueue.sync {}
+            pendingCacheWrite = nil
+        }
         if autoSaveEnabled || saveUnsaved {
             guard commitPendingTags(for: Array(tagDrafts.keys)), flush() else { return false }
         } else {
@@ -941,6 +1045,12 @@ final class NotesStore: ObservableObject {
 
 #if os(macOS)
 extension NotesStore {
+    func selectWelcomePageForDiagnostics() throws {
+        guard let page = library.nodes.first(where: { $0.kind == .sheet && !$0.isTrashed }),
+              let parent = page.parentID else { throw LibraryError.nodeNotFound }
+        chooseFolder(parent, directPagesOnly: true)
+    }
+
     private static func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
         guard try condition() else { throw NSError(domain: "iNotes.AutosaveChecks", code: 1,
                                                     userInfo: [NSLocalizedDescriptionKey: message]) }
@@ -967,6 +1077,7 @@ extension NotesStore {
             try? FileManager.default.removeItem(at: root)
         }
         let store = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let id = store.selectedSheet?.id else { throw LibraryError.nodeNotFound }
         let reader = LibraryRepository(url: store.libraryURL)
         let gate = hold(store.writer.queue)
@@ -1099,6 +1210,7 @@ extension NotesStore {
         defer { preferences.removePersistentDomain(forName: suite) }
         let directory = root.appendingPathComponent("manual-library")
         let store = NotesStore(directory: directory, preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let id = store.sheetID else { throw LibraryError.nodeNotFound }
         let reader = LibraryRepository(url: store.libraryURL)
         try check(store.autoSaveEnabled, "Auto Save is enabled for a new preference domain")
@@ -1201,6 +1313,7 @@ extension NotesStore {
             let actual = Set(store.library.nodes.map(\.id).filter { store.showsUnsavedIndicator(for: $0) })
             try check(actual == expected, description)
         }
+        try store.selectWelcomePageForDiagnostics()
         guard let pageA = store.selectedSheet, let chapter = pageA.parentID,
               let workbook = store.library.node(id: chapter)?.parentID else { throw LibraryError.nodeNotFound }
         let a = pageA.id
@@ -1269,6 +1382,7 @@ extension NotesStore {
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
         let store = NotesStore(directory: root.appendingPathComponent("provider-order-library"), preferences: preferences)
+        try store.selectWelcomePageForDiagnostics()
         guard let pageID = store.sheetID else { throw LibraryError.nodeNotFound }
         let folder = root.appendingPathComponent("provider-order-folder", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1363,6 +1477,7 @@ enum BackupDiagnostics {
         try require(restored.managedBackupDirectory(for: .googleDrive)?.resolvingSymlinksInPath() == googleDirectory.resolvingSymlinksInPath(), "Managed history ownership persists after restarting")
         store.backupNow(to: .googleDrive)
         try require(try FileManager.default.contentsOfDirectory(at: googleDirectory, includingPropertiesForKeys: nil).count == 1, "Repeated Back up now skips an identical archive")
+        try store.selectWelcomePageForDiagnostics()
         guard let sheet = store.selectedSheet else { throw LibraryError.nodeNotFound }
         store.iCloudFolder = root.appendingPathComponent("Unavailable")
         store.update(sheet.id) { $0.body += "\nAutomatic Google backup survives an unavailable iCloud folder." }
