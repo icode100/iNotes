@@ -254,10 +254,13 @@ dragging and approved publication. Native run 84 passed on its third attempt.
 Signed release run 35 published the installer, checksum and Sparkle feed.
 [Build 2037 verification](docs/TESTING.md#inotes-161--page-and-chapter-reordering)
 
-The selection fix targets **v1.6.1 / build 2038** as a same-version rebuild.
-On 10 December the user confirmed the selection fix worked in Selection QA 1
-and requested a separate investigation of Auto Save writes. The user then
-approved pushing the source and publishing the same-version selection rebuild.
+**v1.6.1 / build 2038** was published on **10 December 2026** from
+`42fee1ac06b5f8a07a4d77a5873683331190a2a7`. The user tested Selection QA 1
+and approved the same-version rebuild. Native run 88 verified the Mac app
+and compiled the iPad simulator target. Signed run 36 published the selection
+fix on the existing v1.6.1 release, then timed out fetching the latest feed.
+Independent downloads returned matching signed feeds and verified both installers.
+[Build 2038 verification](docs/TESTING.md#inotes-161--build-2038--tool-changes-and-object-selection)
 
 ## Priorities
 
@@ -908,6 +911,7 @@ and Native run 80 passed on `61e50097`.
 Run 34 published the clipboard rebuild 2036 after the user approved Clipboard
 QA 1 and Native run 82 checked `25a65c77`.
 Run 35 published v1.6.1/build 2037 from `2cbd7872` after Native run 84 passed.
+Run 36 published v1.6.1/build 2038 from `42fee1ac` after Native run 88 passed.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -915,7 +919,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (36) should produce build 2038. Recheck the feed and counter
+signed-release run (37) should produce build 2039. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

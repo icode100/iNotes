@@ -48,7 +48,15 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public Mac installer is **v1.6.1 / build 2037**. The Mac build script and iPad project target build 2038 for the selection fix.
+The public Mac installer, Mac build script and iPad project use **v1.6.1 / build 2038**.
+Run 36 published the rebuild, then timed out reading back the latest feed.
+Independent downloads verified matching signed feeds and the installer.
+[Build 2038 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2038-arm64.dmg) ·
+[Native run 88](https://github.com/icode100/iNotes/actions/runs/48477455888) ·
+[Signed release run 36](https://github.com/icode100/iNotes/actions/runs/48485911364) ·
+[Build 2038 verification](TESTING.md#inotes-161--build-2038--tool-changes-and-object-selection)
+
+The original v1.6.1 tag identifies the source for the [build 2037 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-arm64.dmg).
 [Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
 [Signed release run 35](https://github.com/icode100/iNotes/actions/runs/48246042322) ·
 [Verification](TESTING.md#inotes-161--page-and-chapter-reordering)
@@ -260,7 +268,9 @@ before publishing; runs 13/14/15 published 2015/2016/2017. Runs 16 and 17 built
 published 2021. Run 20 published 2022. Run 21 reserved 2023 before publication. Run 22
 published 2024, and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033. Runs 32 through 34 published same-version builds 2034 through 2036. Run 35 published v1.6.1 build 2037. Recheck the public feed and workflow counter before tagging. A rerun does not
+v1.6.0 build 2033. Runs 32 through 34 published same-version builds 2034 through 2036.
+Run 35 published v1.6.1 build 2037. Run 36 published build 2038 on the same release.
+Recheck the public feed and workflow counter before tagging. A rerun does not
 increase its build number. The local v1.1.0 QA apps use separate
 identities, QA builds 1 and 2, temporary libraries and
 disconnected updaters. User QA passed the initial candidate; the final Pen-only

@@ -1,13 +1,17 @@
 # iNotes
 
-**iNotes 1.6.1, build 2037** lets you drag pages and chapters into a new order.
+**iNotes 1.6.1, build 2038** clears the page selection when you switch tools.
+If you switch while dragging a selected object, the object returns to its saved
+position. Click one object in a selected group to select just that object.
+
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2038-arm64.dmg) ·
+[1.6.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.1)
+
+Build 2037 added page and chapter reordering.
 Drag a numbered page button to either side of another page in the same chapter
 or topic, or drag a row in **Browse pages**. To reorder chapters, drag a chapter
 name above or below another chapter in the workbook sidebar. With Auto Save
 off, press **⌘S** to keep the new order.
-
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-arm64.dmg) ·
-[1.6.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.1)
 
 Build 2036 added **Copy** and **Paste** beside Undo and Redo in the Mac drawing
 toolbar and the customizable floating toolbar.
@@ -234,7 +238,11 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer is **1.6.1, build 2037**. Local packaging targets the selection fix in build 2038.
+The public installer and local packaging defaults use **1.6.1, build 2038**.
+[Native run 88](https://github.com/icode100/iNotes/actions/runs/48477455888) ·
+[Signed release run 36](https://github.com/icode100/iNotes/actions/runs/48485911364)
+
+The original v1.6.1 tag identifies the [build 2037 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-arm64.dmg).
 [Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
 [Signed release run 35](https://github.com/icode100/iNotes/actions/runs/48246042322)
 

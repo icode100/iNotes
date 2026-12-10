@@ -44,6 +44,15 @@ does not publish a release.
 
 ## Build and sign a local update
 
+**1.6.1 / build 2038** clears the selection when the user switches tools.
+The approved source passed the hosted Native checks. Signed run 36 published the
+build-specific installer and checksum and updated the feed on the v1.6.1 release.
+Its final latest-feed readback timed out. Both public feed URLs subsequently
+returned identical signed bytes for build 2038.
+[Build 2038 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2038-arm64.dmg) ·
+[Signed release run 36](https://github.com/icode100/iNotes/actions/runs/48485911364) ·
+[Build 2038 verification](TESTING.md#inotes-161--build-2038--tool-changes-and-object-selection)
+
 **1.6.1 / build 2037** was published on 9 December 2026. It adds page and chapter
 reordering on Mac. The annotated tag identifies the approved source at `2cbd7872`.
 [Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
@@ -261,7 +270,7 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=1.6.1 BUILD_NUMBER=2037 bash scripts/build-macos.sh
+VERSION=1.6.1 BUILD_NUMBER=2038 bash scripts/build-macos.sh
 VERSION=1.6.1 bash scripts/verify-macos.sh
 VERSION=1.6.1 bash scripts/generate-appcast.sh
 VERSION=1.6.1 bash scripts/test-update-signatures.sh
@@ -282,7 +291,8 @@ Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and
 viewport-height assertion and reserved v1.4.1/build 2023.
 Run 22 published 2024 and run 23 published 2025. Run 24 published build 2026 and run 25 published build 2027.
 Runs 26 through 30 published v1.5.1 builds 2028 through 2032. Run 31 published
-v1.6.0 build 2033. Runs 32 through 34 published builds 2034 through 2036 on the same release. Run 35 published v1.6.1 build 2037.
+v1.6.0 build 2033. Runs 32 through 34 published builds 2034 through 2036 on the same release.
+Run 35 published v1.6.1 build 2037. Run 36 published build 2038 on the same release.
 Recheck the public feed and workflow counter before tagging. Failed builds
 2014, 2018, 2019 and 2023 remain reserved alongside
 original installers and QA slots.

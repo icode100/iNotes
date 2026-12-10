@@ -1,8 +1,9 @@
 # Validation
 
-## iNotes 1.6.1 — Selection QA 1, 10 December 2026
+## iNotes 1.6.1 — build 2038 — tool changes and object selection
 
-This local candidate targets a same-version rebuild after public build 2037.
+### Selection QA 1 — 10 December 2026
+
 The isolated Mac app is `dist/iNotes 1.6.1 Selection QA 1.app`, bundle
 `io.inotes.qa.v161.selection1`, QA build 1. Its sample notebook contains a
 rectangle and a table. The updater is disconnected. The signed ARM64 QA
@@ -19,8 +20,40 @@ after the initial sandboxed run encountered temporary-file access errors.
 The 26 iPad app sources passed Debug and Release Mac Catalyst type-checks.
 This run used Command Line Tools and reused the packaged icon resources.
 The user confirmed the selection fix worked on 10 December and then
-approved the same-version release. iPad runtime tests, hosted checks and
-publication are pending.
+approved the same-version release. Hands-on testing covered the local Mac app.
+
+### Hosted Native checks
+
+[Native run 88](https://github.com/icode100/iNotes/actions/runs/48477455888)
+passed on its first attempt at
+`42fee1ac06b5f8a07a4d77a5873683331190a2a7`. The run passed 162 core tests,
+1,423 native editor checks (470 diagram), 2,455 workspace checks, 33 PDF/ZIP
+checks and mounted-installer verification. The iPad simulator app compiled.
+
+### Signed release and public downloads — 10 December 2026
+
+[Signed run 36](https://github.com/icode100/iNotes/actions/runs/48485911364)
+built the Apple silicon installer on the same source and passed 162 core tests,
+1,423 native editor checks, 2,455 workspace checks, 33 PDF/ZIP checks and the
+update signature checks. It published the build-specific installer, checksum
+and signed feed on the existing v1.6.1 release. It read back the versioned
+feed, then finished with a failure after its 120-second latest-feed readback
+timed out.
+
+Independent downloads from the versioned and latest URLs returned identical
+feeds with SHA-256 `2ae7950b898e64ae2e40f551fa4ca5a9f7e18a1b892c506d4b32ff68894f97b5`.
+The build 2038 installer was 37,559,915 bytes with SHA-256
+`c2463c411a369c4f2353b3b83bdd90964077b05d6701f0ccea24c08989db5fe4`.
+The public installer and feed passed Ed25519 verification against the
+project key. The original v1.6.1 tag still points to the build 2037 source
+and the original installer retained its published digest.
+
+On macOS 27.2.1 the read-only mounted public installer passed strict code
+signature verification. Its ARM64 app reported build 2038 and passed 470
+diagram checks, including clicking one group member and switching to Pencil
+during a drag. Tests using isolated notes passed 84 page numbering and store
+checks, 16 updater checks, backup rotation, persistence and all 33 PDF/ZIP
+checks.
 
 ### Local archive write measurement, 10 December 2026
 
