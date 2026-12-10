@@ -262,11 +262,12 @@ fix on the existing v1.6.1 release, then timed out fetching the latest feed.
 Independent downloads returned matching signed feeds and verified both installers.
 [Build 2038 verification](docs/TESTING.md#inotes-161--build-2038--tool-changes-and-object-selection)
 
-The next same-version candidate targets **v1.6.1 / build 2039**. It remembers
+**v1.6.1 / build 2039** was published on 10 December 2026 from
+`adc8824742174db658f7474d8ea2393e5118171c`. It remembers
 the last open page on this device. The user requested a toolbar action to
 forget that page and return to the empty workspace. The isolated Mac app
-passed the cache, editor and workspace checks and is ready for user testing.
-[Workspace Cache QA 1 results](docs/TESTING.md#inotes-161--build-2039-candidate--last-page-restoration)
+passed the cache, editor and workspace checks.
+[Workspace Cache QA 1 results](docs/TESTING.md#inotes-161--build-2039--last-page-restoration-and-text-boxes)
 
 The user requested direct text box placement for the same candidate before
 publication. Use the existing positioned rich-text box format on editable
@@ -934,6 +935,7 @@ Run 34 published the clipboard rebuild 2036 after the user approved Clipboard
 QA 1 and Native run 82 checked `25a65c77`.
 Run 35 published v1.6.1/build 2037 from `2cbd7872` after Native run 84 passed.
 Run 36 published v1.6.1/build 2038 from `42fee1ac` after Native run 88 passed.
+Run 37 published build 2039 after Native run 91 passed.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -941,7 +943,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (37) should produce build 2039. Recheck the feed and counter
+signed-release run (38) should produce build 2040. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

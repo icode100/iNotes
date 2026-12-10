@@ -48,7 +48,9 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public Mac installer is **v1.6.1 / build 2038**. The Mac build script and iPad project target build 2039 for last-page restoration and text box placement.
+The public Mac installer is **v1.6.1 / build 2039**, with last-page restoration and text box placement. [Native run 91](https://github.com/icode100/iNotes/actions/runs/48497742961) · [Signed release run 37](https://github.com/icode100/iNotes/actions/runs/48499678851)
+
+Build 2038 cleared the selection when switching page tools.
 Run 36 published the rebuild, then timed out reading back the latest feed.
 Independent downloads verified matching signed feeds and the installer.
 [Build 2038 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2038-arm64.dmg) ·

@@ -1,6 +1,21 @@
 # Validation
 
-## iNotes 1.6.1 — build 2039 candidate — last-page restoration
+## iNotes 1.6.1 — build 2039 — last-page restoration and text boxes
+
+### Hosted and public build 2039 — 10 December 2026
+
+Native run 90 stopped when Xcode could not type-check the workspace view.
+The release source split the SwiftUI expression and extracted the file import
+handler. The approved local QA covered the preceding build. Hosted Native
+checks on `adc8824742174db658f7474d8ea2393e5118171c` passed, including the iPad simulator
+compile. Signed run 37 published the assets, then timed out during its 120-second readback of the versioned feed. [Native run 91](https://github.com/icode100/iNotes/actions/runs/48497742961) · [Signed release run 37](https://github.com/icode100/iNotes/actions/runs/48499678851)
+
+Independent downloads returned identical signed feeds. The public installer
+was 37,494,152 bytes with SHA-256 `cad08ac59a564eb404d829e6af9437fd00f7a2c989cd13bd30b85c22384ab57d`.
+The feed and DMG passed Ed25519 verification. The mounted Apple silicon app
+passed the workspace-cache, diagram (including text box placement), backup
+and export checks. The original tag and the build 2037 and 2038 installers
+retained their identities and digests.
 
 ### Text Box QA 2 — 10 December 2026
 
