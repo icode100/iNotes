@@ -634,7 +634,7 @@ struct ContentView: View {
         _presentation = StateObject(wrappedValue: presentation ?? EditorPresentation())
     }
 
-    var body: some View {
+    private var workspaceNavigation: some View {
         let sheet = store.selectedSheet
         let zoom = sheet.map { presentation.zoomSession(for: $0.id, in: store) }
         return NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -756,6 +756,10 @@ struct ContentView: View {
         #else
         .toolbar(presentation.fullPage ? .hidden : .visible, for: .navigationBar)
         #endif
+    }
+
+    private var workspaceWithToolbar: some View {
+        workspaceNavigation
         .toolbar {
             if !presentation.fullPage {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -818,6 +822,10 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    var body: some View {
+        workspaceWithToolbar
         .sheet(item: $nameRequest) { request in
             NameDialog(request: request) { title in
                 if let id = request.renameID { store.rename(id, to: title) }
@@ -850,21 +858,7 @@ struct ContentView: View {
         .alert("iNotes needs your attention", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("OK") { store.errorMessage = nil }
         } message: { Text(store.errorMessage ?? "") }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: backupFolderDestination == nil ? [.iNotesArchive, .json] : [.folder], allowsMultipleSelection: false) { result in
-            defer { backupFolderDestination = nil }
-            do {
-                guard let url = try result.get().first else { return }
-                if let destination = backupFolderDestination {
-                    store.rememberBackupFolder(url, for: destination)
-                    return
-                }
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                store.importArchive(try LibraryArchive.read(from: url))
-            } catch {
-                if (error as NSError).code != NSUserCancelledError { store.errorMessage = error.localizedDescription }
-            }
-        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: backupFolderDestination == nil ? [.iNotesArchive, .json] : [.folder], allowsMultipleSelection: false, onCompletion: handleFileImport)
         .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .iNotesArchive, defaultFilename: "iNotes Backup") { result in
             if case .failure(let error) = result { store.errorMessage = error.localizedDescription }
         }
@@ -875,6 +869,22 @@ struct ContentView: View {
             columnVisibility = .all
             showPageBrowser = false
             searchFocused = true
+        }
+    }
+
+    private func handleFileImport(_ result: Result<[URL], Error>) {
+        defer { backupFolderDestination = nil }
+        do {
+            guard let url = try result.get().first else { return }
+            if let destination = backupFolderDestination {
+                store.rememberBackupFolder(url, for: destination)
+                return
+            }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            store.importArchive(try LibraryArchive.read(from: url))
+        } catch {
+            if (error as NSError).code != NSUserCancelledError { store.errorMessage = error.localizedDescription }
         }
     }
 
