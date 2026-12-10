@@ -1,5 +1,38 @@
 # Validation
 
+## iNotes 1.6.1 — Selection QA 1, 10 December 2026
+
+This local candidate targets a same-version rebuild after public build 2037.
+The isolated Mac app is `dist/iNotes 1.6.1 Selection QA 1.app`, bundle
+`io.inotes.qa.v161.selection1`, QA build 1. Its sample notebook contains a
+rectangle and a table. The updater is disconnected. The signed ARM64 QA
+executable SHA-256 is `81f4826b574d44e4bbdd904b0cd3ddbe84cd3e1b91530c6f5f6193f161d57a7f`.
+
+The mounted editor fixture clicked one member of a selection, started moving
+it, switched to Pencil, delivered the late mouse-up and returned to Select.
+It verified a single selected shape after the click, immediate dismissal on
+switch, ink focus, the saved geometry and the prior undo action. The packaged
+QA app passed 1,425 editor checks (470 diagram), 2,455 workspace checks and
+33 PDF/ZIP checks. All 162 core tests passed with isolated temporary storage
+after the initial sandboxed run encountered temporary-file access errors.
+
+The 26 iPad app sources passed Debug and Release Mac Catalyst type-checks.
+This run used Command Line Tools and reused the packaged icon resources.
+The user confirmed the selection fix worked on 10 December and then
+approved the same-version release. iPad runtime tests, hosted checks and
+publication are pending.
+
+### Local archive write measurement, 10 December 2026
+
+A separate test used the release-configuration repository writer on APFS
+with a 1,050,041-byte synthetic library containing an attachment. After
+seeding the file, saving unchanged content added zero process-accounted
+write bytes. Replacing a three-character workbook title with another of
+the same length added 16,384 bytes. Extending that title by one character
+added 1,052,672 bytes. Another unchanged save added zero bytes. Each revision
+reopened correctly. This test isolates local archive writes and excludes
+autosave timing, provider backups and physical SSD measurements.
+
 ## iNotes 1.6.1 — page and chapter reordering
 
 On 8 December 2026 the user tested the isolated Reorder QA 2 app, confirmed

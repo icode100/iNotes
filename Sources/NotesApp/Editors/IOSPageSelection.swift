@@ -107,6 +107,12 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
     /// that tool normally; Select and Lasso keep their regular draggable selection.
     func dismissTemporarySelection() {
         guard selectionIsTemporary else { return }
+        dismissPageSelection()
+    }
+
+    func dismissPageSelection() {
+        if hasPreview { cancelPreview() }
+        guard selectionIsTemporary || !selection.isEmpty else { return }
         selectionIsTemporary = false
         selection = IOSPageSelection()
         page?.refreshSelectionPresentation()
@@ -526,7 +532,14 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
 @MainActor
 final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
     weak var controller: IOSPageSelectionController?
-    var tool: InkTool = .select
+    var tool: InkTool = .select {
+        didSet {
+            guard tool != oldValue else { return }
+            resetGesture()
+            controller?.dismissPageSelection()
+            setNeedsDisplay()
+        }
+    }
     private var polygon: [InkPoint] = []
     private var start: InkPoint?
     private var before: PageContent?

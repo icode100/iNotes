@@ -234,7 +234,7 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer and local packaging defaults use **1.6.1, build 2037**.
+The public installer is **1.6.1, build 2037**. Local packaging targets the selection fix in build 2038.
 [Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
 [Signed release run 35](https://github.com/icode100/iNotes/actions/runs/48246042322)
 

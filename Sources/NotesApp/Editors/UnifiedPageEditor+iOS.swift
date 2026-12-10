@@ -218,6 +218,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             let theme = nativeToolActive ? (appliedTheme ?? parent.theme) : parent.theme
             let incoming = PageContent(text: parent.text, rtfData: parent.rtfData, strokes: parent.strokes,
                                        pencilKitData: parent.pencilKitData, textBoxes: parent.textBoxes, equations: parent.equations, images: parent.images, diagrams: parent.diagrams)
+            view.page.selectionView.tool = parent.tool
             if !selection.hasPreview { selection.load(incoming) }
             let content = selection.displayedContent
             selection.onEquationEdit = supportsPageEditing ? parent.onEquationEdit : nil
@@ -240,7 +241,6 @@ struct UnifiedPageEditor: UIViewRepresentable {
             view.page.textToolSelected = parent.tool == .text
             let selecting = parent.tool == .select || parent.tool == .lasso
             view.page.selectionEnabled = selecting
-            view.page.selectionView.tool = parent.tool
             view.page.selectionInputAllowed = enabled
             view.page.refreshSelectionPresentation()
             view.panGestureRecognizer.minimumNumberOfTouches = parent.tool == .text || selecting ? 2 : 1

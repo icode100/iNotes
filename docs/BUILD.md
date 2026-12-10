@@ -48,7 +48,7 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The Mac build script, iPad project and public Mac installer use **v1.6.1 / build 2037**.
+The public Mac installer is **v1.6.1 / build 2037**. The Mac build script and iPad project target build 2038 for the selection fix.
 [Native run 84, attempt 3](https://github.com/icode100/iNotes/actions/runs/48091636872/attempts/3) ·
 [Signed release run 35](https://github.com/icode100/iNotes/actions/runs/48246042322) ·
 [Verification](TESTING.md#inotes-161--page-and-chapter-reordering)

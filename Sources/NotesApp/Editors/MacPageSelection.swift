@@ -221,8 +221,14 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
     /// tool. The next page gesture or explicit tool choice resumes that tool.
     func clearToolIndependentSelection() {
         guard hasToolIndependentSelection else { return }
+        dismissPageSelection()
+    }
+
+    func dismissPageSelection() {
+        page?.selectionView.endGesture()
+        if hasPreview { cancelPreview() }
         hasToolIndependentSelection = false
-        cancelPreview()
+        guard !selection.isEmpty else { return }
         selection = MacPageSelection()
         page?.selectionView.needsDisplay = true
     }
@@ -1063,6 +1069,10 @@ final class MacPageSelectionView: NSView {
             if let value = lastPreview, let before {
                 controller.selection = moveSelection
                 controller.commit(value, previous: before, action: "Move Selection")
+            } else if controller.page?.activeTool == .select, hypot(end.x - start.x, end.y - start.y) < 4 {
+                // A drag moves the group. A click picks the object under the pointer,
+                // including inside the previous group's bounding box.
+                controller.select(at: end, extending: event.modifierFlags.contains(.shift))
             }
         } else if hypot(end.x - start.x, end.y - start.y) < 4 { controller.select(at: end, extending: event.modifierFlags.contains(.shift)) }
         else { controller.select(polygon: polygon, extending: event.modifierFlags.contains(.shift)) }

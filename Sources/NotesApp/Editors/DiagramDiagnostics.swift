@@ -254,6 +254,25 @@ enum DiagramDiagnostics {
             "Table creation retains requested dimensions and bounded editable cells")
         try check(state.tool == .select && page.activeTool == .select && state.placementCount == 2,
             "Explicitly re-arming Shapes inserts the next object and returns the toolbar to Select again")
+        let beforeSwitch = try saved()
+        let undoBeforeSwitch = controller.history.undoActionName
+        let shapeCenter = InkPoint(x: shape.x + shape.width / 2, y: shape.y + shape.height / 2)
+        controller.selection = MacPageSelection(diagrams: [shape.id, table.id])
+        page.selectionView.mouseDown(with: try event(.leftMouseDown, shapeCenter))
+        page.selectionView.mouseUp(with: try event(.leftMouseUp, shapeCenter))
+        try check(controller.selection.diagrams == [shape.id], "A plain click on one group member selects it alone")
+        page.selectionView.mouseDown(with: try event(.leftMouseDown, shapeCenter))
+        page.selectionView.mouseDragged(with: try event(.leftMouseDragged, end))
+        try check(controller.hasPreview, "The selected shape has an uncommitted drag preview")
+        state.tool = .pencil; passive()
+        page.selectionView.mouseUp(with: try event(.leftMouseUp, end))
+        try check(controller.selection.isEmpty && !controller.hasPreview && page.activeTool == .pencil
+            && window.firstResponder === page.inkView && !controller.canRecolorSelection,
+            "Switching to Pencil discards the preview and releases the selection before the next input")
+        state.tool = .select; passive()
+        try check(try saved() == beforeSwitch && controller.selection.isEmpty
+            && controller.history.undoActionName == undoBeforeSwitch,
+            "Returning to Select restores neither the discarded drag nor the old selection")
         state.kind = .connector; state.tool = .diagram; passive()
         try check(controller.insertDiagram(from: PageDiagramGeometry.anchorPoint(on: shape, side: .right),
             to: PageDiagramGeometry.anchorPoint(on: table, side: .left)), "The actual connector action inserts an arrow")

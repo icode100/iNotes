@@ -254,7 +254,18 @@ dragging and approved publication. Native run 84 passed on its third attempt.
 Signed release run 35 published the installer, checksum and Sparkle feed.
 [Build 2037 verification](docs/TESTING.md#inotes-161--page-and-chapter-reordering)
 
+The selection fix targets **v1.6.1 / build 2038** as a same-version rebuild.
+On 10 December the user confirmed the selection fix worked in Selection QA 1
+and requested a separate investigation of Auto Save writes. The user then
+approved pushing the source and publishing the same-version selection rebuild.
+
 ## Priorities
+
+- Changing page tools dismisses the page-object selection and cancels an
+  unfinished selection drag without committing its preview. Returning to
+  Select starts with no selected objects. A plain Mac click picks one object
+  even within a selected group. Dragging the group still moves its members
+  together. Preserve explicit Shift selection and Command-A from writing tools.
 
 - A numbered page button or a row in Browse pages can move a page before or
   after a sibling in the same chapter or topic. Drag a chapter label in the

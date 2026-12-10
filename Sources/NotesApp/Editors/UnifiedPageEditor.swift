@@ -227,6 +227,8 @@ struct UnifiedPageEditor: NSViewRepresentable {
         toolbarHistory?.bind { [weak history = coordinator.selection.history] in isEnabled ? history : nil }
         let value = PageContent(text: text, rtfData: rtfData, strokes: strokes, pencilKitData: pencilKitData, textBoxes: textBoxes, equations: equations, images: images, diagrams: diagrams)
         coordinator.selection.load(value)
+        page.inkView.isInputEnabled = isEnabled
+        page.activeTool = tool
         // A drag is a transient page snapshot until mouse-up. A SwiftUI
         // toolbar/theme/layout refresh must render that same snapshot, rather
         // than replacing its objects or promoted body text with saved values.
@@ -262,12 +264,10 @@ struct UnifiedPageEditor: NSViewRepresentable {
                 pencilKitData = content.pencilKitData; textBoxes = content.textBoxes; equations = content.equations; images = content.images; diagrams = content.diagrams
             }
         }
-        page.inkView.isInputEnabled = isEnabled
         coordinator.selection.diagramSelectionStyle = diagramSelectionStyle
         diagramSelectionStyle?.bind(coordinator.selection)
         page.diagramOptions = MacDiagramOptions(kind: diagramKind, route: connectorRoute, arrowHeads: arrowHeads,
                                                rows: tableRows, columns: tableColumns, fill: diagramFill)
-        page.activeTool = tool
         coordinator.selection.inkSelectionStyle = inkSelectionStyle
         inkSelectionStyle?.bind(coordinator.selection)
         page.theme = theme
@@ -651,6 +651,7 @@ final class UnifiedMacPageView: NSView {
     var activeTool: InkTool = .pen {
         didSet {
             guard activeTool != oldValue else { return }
+            selectionController?.dismissPageSelection()
             focus(tool: activeTool)
         }
     }
