@@ -94,11 +94,11 @@ func makePencilReflection(shoulder: CGFloat) -> CGImage {
 struct PencilLayout {
     let plate: CGRect
 
-    private static let shoulderHeight: CGFloat = 0.534
+    private static let shoulderHeight: CGFloat = 0.502
     private static let tipHeight: CGFloat = 0.244
     private static let reflection = makePencilReflection(shoulder: (shoulderHeight - tipHeight) / (1 - tipHeight))
     private var center: CGFloat { plate.midX }
-    private var halfWidth: CGFloat { plate.width * 0.158 }
+    private var halfWidth: CGFloat { plate.width * 0.139 }
     private var shoulder: CGFloat { plate.minY + plate.height * Self.shoulderHeight }
     private var tip: CGFloat { plate.minY + plate.height * Self.tipHeight }
 
@@ -112,12 +112,13 @@ struct PencilLayout {
     func drawPencil(in context: CGContext, shadow: Bool, dark: Bool) {
         let left = center - halfWidth
         let right = center + halfWidth
-        let bend = plate.width * 0.029
-        let nose = plate.width * 0.021
-        let taper = plate.minY + plate.height * 0.426
-        let noseShoulder = tip + plate.height * 0.022
-        let shoulderControl = shoulder - plate.height * 0.041
-        let taperControl = taper + plate.height * 0.024
+        let bend = halfWidth * 0.110
+        let nose = plate.width * 0.033
+        let taper = plate.minY + plate.height * 0.445
+        let noseShoulder = tip + plate.height * 0.037
+        let noseControl = tip + plate.height * 0.016
+        let shoulderControl = shoulder - plate.height * 0.023
+        let taperControl = taper + plate.height * 0.014
         let path = CGMutablePath()
         path.move(to: CGPoint(x: left, y: plate.maxY))
         path.addLine(to: CGPoint(x: left, y: shoulder))
@@ -126,11 +127,11 @@ struct PencilLayout {
                       control2: CGPoint(x: left + bend * 0.44, y: taperControl))
         path.addLine(to: CGPoint(x: center - nose, y: noseShoulder))
         path.addCurve(to: CGPoint(x: center, y: tip),
-                      control1: CGPoint(x: center - nose * 0.62, y: tip + plate.height * 0.010),
+                      control1: CGPoint(x: center - nose * 0.62, y: noseControl),
                       control2: CGPoint(x: center - nose * 0.32, y: tip))
         path.addCurve(to: CGPoint(x: center + nose, y: noseShoulder),
                       control1: CGPoint(x: center + nose * 0.32, y: tip),
-                      control2: CGPoint(x: center + nose * 0.62, y: tip + plate.height * 0.010))
+                      control2: CGPoint(x: center + nose * 0.62, y: noseControl))
         path.addLine(to: CGPoint(x: right - bend, y: taper))
         path.addCurve(to: CGPoint(x: right, y: shoulder),
                       control1: CGPoint(x: right - bend * 0.44, y: taperControl),
