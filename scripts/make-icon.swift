@@ -1,115 +1,199 @@
 import AppKit
 import Foundation
 
-guard CommandLine.arguments.count == 2 || (CommandLine.arguments.count == 3 && CommandLine.arguments[2] == "--foreground") else {
-    fatalError("Usage: swift scripts/make-icon.swift /path/to/iNotes.iconset [--foreground]")
-}
-let foregroundOnly = CommandLine.arguments.count == 3
-let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-// Original vector artwork: one faceted pencil on a quiet, luminous macOS tile.
-// ICNS preserves the existing macOS 14+ fallback. No fonts or bitmap inputs.
-func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> NSColor {
-    NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+enum Artwork {
+    case light
+    case dark
+    case pencil
+    case ink
 }
 
-func polygon(_ points: [NSPoint]) -> NSBezierPath {
-    let path = NSBezierPath()
-    guard let first = points.first else { return path }
-    path.move(to: first)
-    for point in points.dropFirst() { path.line(to: point) }
-    path.close()
+func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> CGColor {
+    NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha).cgColor
+}
+
+let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+func gradient(_ colors: [CGColor], locations: [CGFloat]? = nil) -> CGGradient {
+    CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: locations)!
+}
+
+func shade(_ path: CGPath, in context: CGContext, with colors: [CGColor], locations: [CGFloat]? = nil,
+           from start: CGPoint, to end: CGPoint) {
+    context.saveGState()
+    context.addPath(path)
+    context.clip()
+    context.drawLinearGradient(gradient(colors, locations: locations), start: start, end: end,
+                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    context.restoreGState()
+}
+
+func fill(_ path: CGPath, in context: CGContext, with color: CGColor) {
+    context.setFillColor(color)
+    context.addPath(path)
+    context.fillPath()
+}
+
+func drawPlate(_ rect: CGRect, in context: CGContext, dark: Bool) -> CGPath {
+    let radius = rect.width * 0.255
+    let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    let pearl = dark ? color(0.21, 0.23, 0.27) : color(0.99, 0.99, 1)
+    let shadeColor = dark ? color(0.07, 0.084, 0.109) : color(0.81, 0.84, 0.92)
+    let upperLeft = CGPoint(x: rect.minX, y: rect.maxY)
+    let lowerRight = CGPoint(x: rect.maxX, y: rect.minY)
+
+    context.saveGState()
+    context.setShadow(offset: CGSize(width: 0, height: -13), blur: 26,
+                      color: color(0.08, 0.11, 0.17, dark ? 0.38 : 0.26))
+    fill(path, in: context, with: shadeColor)
+    context.restoreGState()
+
+    shade(path, in: context, with: [pearl, shadeColor], from: upperLeft, to: lowerRight)
+    context.saveGState()
+    context.addPath(path)
+    context.clip()
+    let softLight = gradient([color(0.93, 0.96, 1, dark ? 0.12 : 0.47), color(0.93, 0.96, 1, 0)])
+    context.drawRadialGradient(softLight, startCenter: upperLeft, startRadius: 0,
+                               endCenter: upperLeft, endRadius: rect.width * 0.72, options: [])
+    context.restoreGState()
+
+    let rim = CGPath(roundedRect: rect.insetBy(dx: 2, dy: 2),
+                     cornerWidth: radius - 2, cornerHeight: radius - 2, transform: nil)
+    let rimBand = rim.copy(strokingWithWidth: 3.5, lineCap: .round, lineJoin: .round, miterLimit: 4)
+    shade(rimBand, in: context,
+          with: [color(1, 1, 1, dark ? 0.30 : 0.82), color(0.76, 0.81, 0.92, dark ? 0.05 : 0.15)],
+          from: upperLeft, to: lowerRight)
     return path
 }
 
-func drawIcon(pixels: Int, foregroundOnly: Bool = false) throws -> Data {
+struct PencilLayout {
+    let plate: CGRect
+
+    private var center: CGFloat { plate.midX }
+    private var halfWidth: CGFloat { plate.width * 0.150 }
+    private var shoulder: CGFloat { plate.minY + plate.height * 0.470 }
+    private var tip: CGFloat { plate.minY + plate.height * 0.241 }
+
+    func drawInk(in context: CGContext, with ink: CGColor, pixels: Int) {
+        let thickness = max(plate.height * 0.017, 560 / CGFloat(pixels))
+        context.setFillColor(ink)
+        context.fill(CGRect(x: plate.minX, y: tip - thickness * 0.42,
+                            width: center - plate.minX, height: thickness))
+    }
+
+    func drawPencil(in context: CGContext, shadow: Bool, dark: Bool) {
+        let left = center - halfWidth
+        let right = center + halfWidth
+        let turn = plate.width * 0.010
+        let nose = plate.width * 0.015
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: left, y: plate.maxY))
+        path.addLine(to: CGPoint(x: left, y: shoulder + turn))
+        path.addQuadCurve(to: CGPoint(x: left + turn, y: shoulder - turn),
+                          control: CGPoint(x: left, y: shoulder))
+        path.addLine(to: CGPoint(x: center - nose, y: tip + nose * 0.78))
+        path.addQuadCurve(to: CGPoint(x: center, y: tip),
+                          control: CGPoint(x: center - nose * 0.54, y: tip))
+        path.addQuadCurve(to: CGPoint(x: center + nose, y: tip + nose * 0.78),
+                          control: CGPoint(x: center + nose * 0.54, y: tip))
+        path.addLine(to: CGPoint(x: right - turn, y: shoulder - turn))
+        path.addQuadCurve(to: CGPoint(x: right, y: shoulder + turn),
+                          control: CGPoint(x: right, y: shoulder))
+        path.addLine(to: CGPoint(x: right, y: plate.maxY))
+        path.closeSubpath()
+
+        let gold = color(1, 0.765, 0.015)
+        if shadow {
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: 9, height: -8), blur: 19,
+                              color: color(0.10, 0.07, 0.03, dark ? 0.37 : 0.22))
+            fill(path, in: context, with: gold)
+            context.restoreGState()
+        }
+
+        // Wide transitions across the lacquer create reflections without adding
+        // ruled lines or outlines to the barrel.
+        shade(path, in: context,
+              with: [color(1, 0.74, 0.01), color(1, 0.855, 0.28), color(1, 0.918, 0.51),
+                     color(1, 0.812, 0.095), gold, color(0.92, 0.640, 0.008), color(0.87, 0.565, 0)],
+              locations: [0, 0.10, 0.23, 0.43, 0.64, 0.91, 1],
+              from: CGPoint(x: left, y: shoulder), to: CGPoint(x: right, y: shoulder))
+
+        context.saveGState()
+        context.clip(to: CGRect(x: left, y: tip, width: right - left, height: shoulder - tip))
+        shade(path, in: context,
+              with: [color(0.92, 0.61, 0.01, 0.27), color(1, 0.77, 0.01, 0.08), color(0.91, 0.57, 0.01, 0.31)],
+              locations: [0, 0.53, 1],
+              from: CGPoint(x: left, y: shoulder), to: CGPoint(x: right, y: tip))
+        context.restoreGState()
+
+        context.saveGState()
+        context.addPath(path)
+        context.clip()
+        let crown = gradient([color(1, 0.98, 0.70, 0.54), color(1, 0.98, 0.70, 0)])
+        context.drawLinearGradient(crown, start: CGPoint(x: center, y: plate.maxY),
+                                   end: CGPoint(x: center, y: plate.maxY - 5), options: [])
+        context.restoreGState()
+    }
+}
+
+func drawIcon(pixels: Int, artwork: Artwork) throws -> Data {
     guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                        isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
           let graphics = NSGraphicsContext(bitmapImageRep: bitmap) else { throw CocoaError(.fileWriteUnknown) }
-    NSGraphicsContext.saveGraphicsState()
-    defer { NSGraphicsContext.restoreGraphicsState() }
-    NSGraphicsContext.current = graphics
     let context = graphics.cgContext
     context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
     let scale = CGFloat(pixels) / 1024
     context.scaleBy(x: scale, y: scale)
     context.setShouldAntialias(true)
 
-    if !foregroundOnly {
-    let tile = NSBezierPath(roundedRect: NSRect(x: 76, y: 76, width: 872, height: 872), xRadius: 196, yRadius: 196)
-    NSGradient(colorsAndLocations:
-        (color(0.77, 0.85, 0.89), 0),
-        (color(0.91, 0.95, 0.97), 0.48),
-        (color(0.99, 1.00, 1.00), 1))!.draw(in: tile, angle: 85)
-    context.saveGState()
-    tile.addClip()
-    let rim = NSBezierPath(roundedRect: NSRect(x: 80, y: 80, width: 864, height: 864), xRadius: 192, yRadius: 192)
-    color(1, 1, 1, 0.75).setStroke()
-    rim.lineWidth = 4
-    rim.stroke()
-    context.restoreGState()
+    let canvas = CGRect(x: 0, y: 0, width: 1024, height: 1024)
+    switch artwork {
+    case .pencil:
+        // Icon Composer supplies the plate mask and shadow around these layers.
+        PencilLayout(plate: canvas).drawPencil(in: context, shadow: false, dark: false)
+    case .ink:
+        PencilLayout(plate: canvas).drawInk(in: context, with: color(1, 1, 1), pixels: pixels)
+    case .light, .dark:
+        let plate = canvas.insetBy(dx: 96, dy: 96)
+        let dark = artwork == .dark
+        let path = drawPlate(plate, in: context, dark: dark)
+        context.saveGState()
+        context.addPath(path)
+        context.clip()
+        let layout = PencilLayout(plate: plate)
+        let ink = dark ? color(221.0 / 255, 231.0 / 255, 244.0 / 255) : color(0, 0, 0)
+        layout.drawInk(in: context, with: ink, pixels: pixels)
+        layout.drawPencil(in: context, shadow: true, dark: dark)
+        context.restoreGState()
     }
 
-    context.saveGState()
-    context.translateBy(x: 512, y: 512)
-    context.rotate(by: .pi / 4)
-
-    let silhouette = NSBezierPath()
-    silhouette.move(to: NSPoint(x: -405, y: 0))
-    silhouette.line(to: NSPoint(x: -270, y: -72))
-    silhouette.line(to: NSPoint(x: 320, y: -72))
-    silhouette.curve(to: NSPoint(x: 360, y: -32), controlPoint1: NSPoint(x: 342, y: -72), controlPoint2: NSPoint(x: 360, y: -54))
-    silhouette.line(to: NSPoint(x: 360, y: 32))
-    silhouette.curve(to: NSPoint(x: 320, y: 72), controlPoint1: NSPoint(x: 360, y: 54), controlPoint2: NSPoint(x: 342, y: 72))
-    silhouette.line(to: NSPoint(x: -270, y: 72))
-    silhouette.close()
-
-    context.saveGState()
-    if !foregroundOnly {
-        context.setShadow(offset: CGSize(width: 0, height: -12), blur: 19, color: color(0.08, 0.18, 0.24, 0.24).cgColor)
-    }
-    color(0.16, 0.33, 0.41).setFill()
-    silhouette.fill()
-    context.restoreGState()
-
-    context.saveGState()
-    silhouette.addClip()
-    // Broad lacquer faces remain distinct when the icon is tiny.
-    color(0.12, 0.29, 0.38).setFill()
-    NSBezierPath(rect: NSRect(x: -270, y: -72, width: 520, height: 48)).fill()
-    NSGradient(starting: color(0.18, 0.40, 0.48), ending: color(0.31, 0.58, 0.64))!
-        .draw(in: NSRect(x: -270, y: -24, width: 520, height: 56), angle: 90)
-    color(0.44, 0.67, 0.72).setFill()
-    NSBezierPath(rect: NSRect(x: -270, y: 32, width: 520, height: 40)).fill()
-    color(1, 1, 1, 0.25).setFill()
-    NSBezierPath(rect: NSRect(x: -270, y: 62, width: 505, height: 3)).fill()
-
-    // A small silver ferrule and pale cap keep the pencil generic.
-    NSGradient(colorsAndLocations:
-        (color(0.50, 0.61, 0.66), 0), (color(0.94, 0.98, 0.99), 0.65),
-        (color(0.71, 0.81, 0.85), 1))!.draw(in: NSRect(x: 235, y: -72, width: 39, height: 144), angle: 90)
-    NSGradient(starting: color(0.67, 0.77, 0.81), ending: color(0.94, 0.98, 0.99))!
-        .draw(in: NSRect(x: 274, y: -72, width: 86, height: 144), angle: 90)
-    color(0.35, 0.48, 0.54, 0.30).setFill()
-    NSBezierPath(rect: NSRect(x: 269, y: -72, width: 3, height: 144)).fill()
-
-    let wood = polygon([NSPoint(x: -405, y: 0), NSPoint(x: -270, y: -72), NSPoint(x: -270, y: 72)])
-    NSGradient(starting: color(0.75, 0.60, 0.40), ending: color(0.95, 0.84, 0.64))!.draw(in: wood, angle: 90)
-    let graphite = polygon([NSPoint(x: -405, y: 0), NSPoint(x: -350, y: -29.3), NSPoint(x: -350, y: 29.3)])
-    NSGradient(starting: color(0.10, 0.15, 0.19), ending: color(0.24, 0.32, 0.37))!.draw(in: graphite, angle: 90)
-
-    context.restoreGState()
-    context.restoreGState()
     guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
     return png
+}
+
+let arguments = CommandLine.arguments
+let usage = "Usage: swift scripts/make-icon.swift /path/to/output [--dark-preview | --foreground | --adaptive-assets]"
+guard arguments.count == 2 || arguments.count == 3 else { fatalError(usage) }
+let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+let artwork: Artwork
+switch arguments.count == 3 ? arguments[2] : "" {
+case "": artwork = .light
+case "--dark-preview": artwork = .dark
+case "--foreground": artwork = .pencil
+case "--adaptive-assets":
+    try drawIcon(pixels: 1024, artwork: .pencil).write(to: directory.appendingPathComponent("Pencil.png"), options: .atomic)
+    try drawIcon(pixels: 1024, artwork: .ink).write(to: directory.appendingPathComponent("Ink.png"), options: .atomic)
+    exit(0)
+default: fatalError(usage)
 }
 
 for size in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let suffix = scale == 2 ? "@2x" : ""
         let file = directory.appendingPathComponent("icon_\(size)x\(size)\(suffix).png")
-        try drawIcon(pixels: size * scale, foregroundOnly: foregroundOnly).write(to: file, options: .atomic)
+        try drawIcon(pixels: size * scale, artwork: artwork).write(to: file, options: .atomic)
     }
 }

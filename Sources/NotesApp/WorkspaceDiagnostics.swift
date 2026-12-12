@@ -14,6 +14,7 @@ final class WorkspaceDiagnosticControls {
         fileprivate(set) var hover: ((CGPoint?) -> Void)?
         fileprivate(set) var source: (() -> NSItemProvider)?
         fileprivate(set) var drop: (([NSItemProvider], CGPoint) -> Bool)?
+        fileprivate var setText: ((String) -> Void)?
         fileprivate(set) var isEnabled: Bool
         fileprivate(set) var value: String?
         fileprivate let mountOrder: Int
@@ -38,16 +39,29 @@ final class WorkspaceDiagnosticControls {
             return true
         }
 
+        @discardableResult
+        func replaceText(with text: String) -> Bool {
+            guard isEnabled, let view, view.window != nil, !view.isHiddenOrHasHiddenAncestor, let setText else { return false }
+            setText(text)
+            return true
+        }
+
         fileprivate func clearActions() {
             action = nil
             hover = nil
             source = nil
             drop = nil
+            setText = nil
         }
     }
 
     private var mounted: [String: [ObjectIdentifier: Control]] = [:]
     private var nextMountOrder = 0
+    let rendersOpaqueWorkspaceChrome: Bool
+
+    init(rendersOpaqueWorkspaceChrome: Bool = false) {
+        self.rendersOpaqueWorkspaceChrome = rendersOpaqueWorkspaceChrome
+    }
 
     func removeAll() {
         for entries in mounted.values { for control in entries.values { control.clearActions() } }
@@ -62,7 +76,8 @@ final class WorkspaceDiagnosticControls {
     }
 
     fileprivate func register(_ identifier: String, view: NSView, enabled: Bool, value: String?, action: (() -> Void)?,
-                              source: (() -> NSItemProvider)?, drop: (([NSItemProvider], CGPoint) -> Bool)?, hover: ((CGPoint?) -> Void)?) {
+                              source: (() -> NSItemProvider)?, drop: (([NSItemProvider], CGPoint) -> Bool)?,
+                              hover: ((CGPoint?) -> Void)?, setText: ((String) -> Void)?) {
         let ownerID = ObjectIdentifier(view)
         let control: Control
         if let existing = mounted[identifier]?[ownerID] {
@@ -77,6 +92,7 @@ final class WorkspaceDiagnosticControls {
         control.hover = hover
         control.source = source
         control.drop = drop
+        control.setText = setText
     }
 
     fileprivate func remove(_ identifier: String, owner: NSView) {
@@ -111,6 +127,7 @@ struct WorkspaceDiagnosticControlProbe: NSViewRepresentable {
     var source: (() -> NSItemProvider)? = nil
     var drop: (([NSItemProvider], CGPoint) -> Bool)? = nil
     var hover: ((CGPoint?) -> Void)? = nil
+    var setText: ((String) -> Void)? = nil
 
     func makeNSView(context: Context) -> ProbeView {
         let view = ProbeView(frame: .zero)
@@ -126,7 +143,7 @@ struct WorkspaceDiagnosticControlProbe: NSViewRepresentable {
         if view.controls !== controls || view.registeredID != identifier { view.detach() }
         view.controls = controls; view.registeredID = identifier
         controls.register(identifier, view: view, enabled: enabled, value: value, action: action,
-                          source: source, drop: drop, hover: hover)
+                          source: source, drop: drop, hover: hover, setText: setText)
     }
 
     @MainActor
@@ -354,6 +371,576 @@ enum WorkspaceDiagnostics {
             throw Failure(description: "Browser drag dismissed the popover or changed the selected page.")
         }
         return "Mac pointer fixture passed: page selection at 2pt jitter, one 3pt pickup at 1ms synthetic timestamps on page strip, chapter and Browse pages, mapped insertion indicators across rows, cancellation, native pasteboard drop and manual-save isolation."
+    }
+
+    static func runDockWindowChecks() throws -> String {
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        guard delegate.applicationDockMenu(application)?.items.first?.isEnabled == false else {
+            throw Failure(description: "Dock menu enabled New Window before the SwiftUI scene registered.")
+        }
+
+        var windowsRequested = 0
+        delegate.openWorkbooksWindow = { windowsRequested += 1 }
+        guard let menu = delegate.applicationDockMenu(application), menu.items.count == 1,
+              let item = menu.items.first, item.title == "New Window", item.isEnabled,
+              item.target === delegate, let action = item.action else {
+            throw Failure(description: "Dock menu is missing its enabled native New Window command.")
+        }
+        for count in 1...2 {
+            guard application.sendAction(action, to: item.target, from: item), windowsRequested == count else {
+                throw Failure(description: "Dock New Window did not request one fresh Workbooks window per selection.")
+            }
+        }
+        return "Dock window checks passed: native New Window menu item routes each selection to the Workbooks opener."
+    }
+
+    static func runWorkbookWindowChecks() throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-workbook-windows-\(UUID())")
+        let suite = "io.inotes.workbook-window-checks.\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            preferences.removePersistentDomain(forName: suite)
+        }
+        preferences.set(false, forKey: "autoSaveEnabled")
+        preferences.set(PageNavigationMode.pinned.rawValue, forKey: "pageNavigationMode")
+        var fixture = NoteLibrary()
+        let first = try fixture.create(kind: .workbook, title: "First notebook")
+        let second = try fixture.create(kind: .workbook, title: "Second notebook")
+        let firstChapter = try fixture.create(kind: .chapter, title: "Chapter A", parentID: first)
+        let secondChapter = try fixture.create(kind: .chapter, title: "Chapter B", parentID: second)
+        let topic = try fixture.create(kind: .topic, title: "Résumé Exposé", parentID: firstChapter)
+        let firstPage = try fixture.create(kind: .sheet, title: "Shared title", parentID: firstChapter)
+        let secondPage = try fixture.create(kind: .sheet, title: "Shared title", parentID: secondChapter)
+        let firstTrash = try fixture.create(kind: .sheet, title: "First Trash", parentID: firstChapter)
+        let secondTrash = try fixture.create(kind: .sheet, title: "Second Trash", parentID: secondChapter)
+        guard var deleted = fixture.node(id: firstTrash) else { throw LibraryError.nodeNotFound }
+        deleted.tags = ["archived"]
+        try fixture.update(deleted)
+        try fixture.trash(id: firstTrash)
+        try fixture.trash(id: secondTrash)
+        for (id, text) in [(firstPage, "First notebook page"), (secondPage, "Second notebook page")] {
+            guard var page = fixture.node(id: id) else { throw LibraryError.nodeNotFound }
+            page.body = text
+            page.isFavorite = true
+            page.paperStyle = .blank
+            page.tags = ["Weekly review"]
+            try fixture.update(page)
+        }
+        let repository = LibraryRepository(url: directory.appendingPathComponent("Library.json"))
+        try repository.save(fixture)
+        let store = NotesStore(directory: directory, preferences: preferences)
+
+        func require(_ condition: Bool, _ reason: String) throws {
+            guard condition else { throw Failure(description: "Workbook window: " + reason) }
+        }
+        func wait(_ reason: String, until predicate: () -> Bool) throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + 3
+            while !predicate(), ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            try require(predicate(), reason)
+        }
+        func visible(_ filter: LibraryFilter, search: String = "", in workbook: UUID) -> [UUID] {
+            store.visibleSheets(filter: filter, search: search, folderID: nil, in: workbook).map(\.id)
+        }
+        try require(visible(.all, in: first) == [firstPage] && visible(.all, in: second) == [secondPage], "All pages crossed workbook boundaries")
+        try require(visible(.all, search: "Shared", in: first) == [firstPage]
+                    && visible(.all, search: "Shared", in: second) == [secondPage], "Search crossed workbook boundaries")
+        try require(visible(.favorites, in: first) == [firstPage]
+                    && visible(.favorites, in: second) == [secondPage], "Favorites crossed workbook boundaries")
+        try require(visible(.trash, in: first) == [firstTrash] && visible(.trash, in: second) == [secondTrash], "Trash crossed workbook boundaries")
+
+        func navigationIDs(_ query: String, filter: LibraryFilter = .all,
+                           in workbook: UUID? = nil, kind: NoteKind? = nil) -> [UUID] {
+            store.navigationSearch(query, filter: filter, in: workbook, kind: kind).map(\.id)
+        }
+        try require(navigationIDs("notebook", kind: .workbook) == [first, second]
+                    && navigationIDs("chapter a", in: first) == [firstChapter]
+                    && navigationIDs("resume expo", in: first) == [topic]
+                    && navigationIDs("resume expo", in: second).isEmpty,
+                    "name search must find only the matching hierarchy items in scope")
+        try require(navigationIDs("  WEEKLY review ", in: first) == [firstPage]
+                    && navigationIDs("weekly review", filter: .favorites, in: second) == [secondPage]
+                    && navigationIDs("shared title", in: first).isEmpty
+                    && navigationIDs("notebook page", in: first).isEmpty,
+                    "navigation search should use page tags and keep page titles and body out of the index")
+        try require(navigationIDs("archived", in: first).isEmpty
+                    && navigationIDs("archived", filter: .trash, in: first) == [firstTrash]
+                    && navigationIDs("archived", filter: .trash, in: second).isEmpty,
+                    "tagged deleted pages must remain in the owning workbook's Trash")
+        store.rename(topic, to: "Révisions expérimentales")
+        try require(navigationIDs("resume expo", in: first).isEmpty && navigationIDs("revisions exp", in: first) == [topic],
+                    "a rename did not refresh the warm index")
+        let owner = UUID()
+        store.stageTags("new checkpoint", for: firstPage, owner: owner)
+        try require(navigationIDs("new checkpoint", in: first).isEmpty, "unaccepted tag drafts entered the index")
+        try require(store.finishTagEditing(for: firstPage, owner: owner)
+                    && navigationIDs("weekly review", in: first).isEmpty && navigationIDs("new checkpoint", in: first) == [firstPage],
+                    "accepted tag replacement did not update the warm index")
+        try require(store.move(topic, to: secondChapter, selectInLegacyWorkspace: false)
+                    && navigationIDs("revisions exp", in: first).isEmpty && navigationIDs("revisions exp", in: second) == [topic]
+                    && store.move(topic, to: firstChapter, selectInLegacyWorkspace: false),
+                    "an accepted move did not update search across workbooks")
+
+        _ = NSApplication.shared
+        func mounted(_ book: UUID, color: ColorScheme, offset: CGFloat,
+                     opaqueChrome: Bool = false) -> (NSWindow, WorkspaceDiagnosticControls) {
+            let controls = WorkspaceDiagnosticControls(rendersOpaqueWorkspaceChrome: opaqueChrome)
+            let host = NSHostingController(rootView: WorkbookWindow(workbookID: .constant(book))
+                .environmentObject(store).environmentObject(InputDeviceMonitor()).defaultAppStorage(preferences)
+                .environment(\.colorScheme, color)
+                .environment(\.workspaceDiagnosticControls, controls))
+            let bounds = NSRect(x: -6400 + offset, y: -6400, width: 1300, height: 800)
+            let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable, .closable],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = host
+            window.makeKeyAndOrderFront(nil)
+            window.setFrame(bounds, display: false)
+            return (window, controls)
+        }
+        func findPage(in view: NSView) -> UnifiedMacPageView? {
+            if let page = view as? UnifiedMacPageView { return page }
+            return view.subviews.lazy.compactMap { findPage(in: $0) }.first
+        }
+        let (firstWindow, firstControls) = mounted(first, color: .light, offset: 0)
+        let (secondWindow, secondControls) = mounted(second, color: .dark, offset: 1300)
+        defer {
+            for (window, controls) in [(firstWindow, firstControls), (secondWindow, secondControls)] {
+                controls.removeAll(); window.orderOut(nil); window.close()
+            }
+        }
+        try wait("workbook chapters did not mount") {
+            firstControls.control("workspace-folder-\(firstChapter)") != nil
+                && secondControls.control("workspace-folder-\(secondChapter)") != nil
+        }
+        try require(firstControls.control("workspace-folder-\(secondChapter)") == nil
+                    && secondControls.control("workspace-folder-\(firstChapter)") == nil, "another workbook appeared in a window's sidebar")
+        func verifySidebar(in window: NSWindow, controls: WorkspaceDiagnosticControls, appearance: String) throws {
+            guard let root = window.contentView,
+                  let panel = controls.control("workspace-sidebar-panel")?.frame(in: root),
+                  let well = controls.control("workspace-sidebar-well")?.frame(in: root) else {
+                throw Failure(description: "Missing mounted \(appearance) sidebar panel")
+            }
+            let gutters = [panel.minX - well.minX, well.maxX - panel.maxX,
+                           panel.minY - well.minY, well.maxY - panel.maxY]
+            try require(gutters.allSatisfy { abs($0 - 11) <= 1 }, "\(appearance) sidebar gutters: \(gutters)")
+            guard controls.rendersOpaqueWorkspaceChrome else { return }
+
+            guard let image = root.bitmapImageRepForCachingDisplay(in: well) else {
+                throw Failure(description: "Missing rendered \(appearance) sidebar")
+            }
+            root.cacheDisplay(in: well, to: image)
+            func sample(x: CGFloat, y: CGFloat) throws -> NSColor {
+                let column = Int(x * CGFloat(image.pixelsWide) / well.width)
+                let row = Int(y * CGFloat(image.pixelsHigh) / well.height)
+                guard let color = image.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else {
+                    throw Failure(description: "Missing \(appearance) sidebar pixel (\(column), \(row))")
+                }
+                return color
+            }
+            func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+                max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                    abs(a.blueComponent - b.blueComponent))
+            }
+            let outside = try sample(x: 3, y: well.height / 2)
+            let edge = try sample(x: gutters[0] + 3, y: well.height / 2)
+            let corner = try sample(x: gutters[0] + 3, y: gutters[2] + 2)
+            let edgeContrast = distance(edge, outside)
+            let cornerContrast = distance(corner, outside)
+            try require(edgeContrast >= 0.035 && cornerContrast < edgeContrast * 0.75,
+                        "\(appearance) sidebar does not visibly round away into its gutter: edge=\(edgeContrast) corner=\(cornerContrast)")
+        }
+        try verifySidebar(in: firstWindow, controls: firstControls, appearance: "light")
+        try verifySidebar(in: secondWindow, controls: secondControls, appearance: "dark")
+        try require(firstControls.control("workspace-folder-\(firstChapter)")?.perform() == true
+                    && secondControls.control("workspace-folder-\(secondChapter)")?.perform() == true, "a mounted chapter could not be selected")
+        try wait("selecting a chapter in a second window replaced an editor") {
+            firstWindow.contentView.flatMap(findPage(in:))?.textView.string == "First notebook page"
+                && secondWindow.contentView.flatMap(findPage(in:))?.textView.string == "Second notebook page"
+        }
+        func verifyFloatingPanes(in window: NSWindow, controls: WorkspaceDiagnosticControls, appearance: String) throws {
+            try wait("\(appearance) panes did not settle over the paper") {
+                guard let root = window.contentView, let scroll = findPage(in: root)?.enclosingScrollView else { return false }
+                return controls.control("floating-page-heading") != nil && controls.control("floating-page-tools") != nil
+                    && controls.control("page-carousel") != nil && scroll.contentInsets.top > 0
+            }
+            guard let root = window.contentView, let page = findPage(in: root),
+                  let scroll = page.enclosingScrollView as? PageZoomScrollView,
+                  let sidebar = controls.control("workspace-sidebar-panel")?.frame(in: root),
+                  let heading = controls.control("floating-page-heading")?.frame(in: root),
+                  let tools = controls.control("floating-page-tools")?.frame(in: root),
+                  let footer = controls.control("page-carousel")?.frame(in: root),
+                  let addPage = controls.control("page-carousel-add")?.frame(in: root) else {
+                throw Failure(description: "Missing mounted \(appearance) floating panes")
+            }
+            let clip = scroll.contentView
+            let viewport = clip.convert(clip.bounds, to: root).insetBy(dx: -1, dy: -1)
+            try require([sidebar, heading, tools, footer].allSatisfy(viewport.contains),
+                        "\(appearance) pane replaces part of the editor viewport (page=\(viewport), sidebar=\(sidebar), heading=\(heading), tools=\(tools), footer=\(footer))")
+            try require(controls.control("page-navigation-reservation") == nil && scroll.contentInsets.bottom > footer.height,
+                        "\(appearance) pinned pages should float and let the paper end scroll into view")
+            let paperAtOpen = page.convert(page.bounds, to: root)
+            try require(paperAtOpen.minX >= sidebar.maxX - 1 && !paperAtOpen.intersects(tools),
+                        "\(appearance) first-open paper starts under a pane (paper=\(paperAtOpen), sidebar=\(sidebar), tools=\(tools))")
+
+            scroll.applyZoom(.scale(2.5))
+            clip.scroll(to: NSPoint(x: 64, y: 64))
+            scroll.reflectScrolledClipView(clip)
+            let paper = page.convert(page.bounds, to: root)
+            try require([sidebar, heading, tools, footer].allSatisfy { paper.contains(NSPoint(x: $0.midX, y: $0.midY)) },
+                        "\(appearance) paper cannot scroll beneath the floating panes")
+
+            func hit(at point: NSPoint) -> NSView? { root.hitTest(root.convert(point, to: root.superview)) }
+            let sidebarGutter = NSPoint(x: sidebar.minX - 4, y: sidebar.midY)
+            let topSeam = NSPoint(x: heading.midX,
+                y: heading.midY < tools.midY ? (heading.maxY + tools.minY) / 2 : (tools.maxY + heading.minY) / 2)
+            let aboveFooter = NSPoint(x: footer.midX, y: tools.midY < footer.midY ? footer.minY - 4 : footer.maxY + 4)
+            for (name, point) in [("sidebar gutter", sidebarGutter), ("title/toolbar seam", topSeam), ("footer gutter", aboveFooter)] {
+                let target = hit(at: point)
+                try require(target === page.inkView,
+                            "\(appearance) \(name) blocks ink input (hit=\(String(describing: target.map { type(of: $0) })))")
+            }
+            let addTarget = hit(at: NSPoint(x: addPage.midX, y: addPage.midY))
+            try require(addTarget != nil && addTarget !== page.inkView, "\(appearance) Add Page control passed its hit through to the paper")
+        }
+        try verifyFloatingPanes(in: firstWindow, controls: firstControls, appearance: "light")
+        try verifyFloatingPanes(in: secondWindow, controls: secondControls, appearance: "dark")
+
+        func verifyPageShadows(in window: NSWindow, appearance: String, scale: Double) throws {
+            guard let root = window.contentView, let page = findPage(in: root), page.paperView.paper == .blank,
+                  let scroll = page.enclosingScrollView as? PageZoomScrollView else {
+                throw Failure(description: "Missing blank \(appearance) sheet for the edge check")
+            }
+            scroll.applyZoom(.scale(scale))
+            let clip = scroll.contentView
+            clip.scroll(to: NSPoint(x: -1000, y: 100))
+            scroll.reflectScrolledClipView(clip)
+            let viewport = clip.convert(clip.bounds, to: root)
+            let paper = page.convert(page.bounds, to: root)
+            let strip = NSRect(x: floor(paper.minX) - 6, y: floor(viewport.midY),
+                               width: ceil(paper.width) + 13, height: 4)
+            guard viewport.contains(strip), paper.minY < strip.minY, paper.maxY > strip.maxY,
+                  let image = root.bitmapImageRepForCachingDisplay(in: strip) else {
+                throw Failure(description: "Both \(appearance) page edges should be exposed at \(scale) zoom")
+            }
+            root.cacheDisplay(in: strip, to: image)
+            func tone(at x: CGFloat) throws -> CGFloat {
+                let pixel = Int((x - strip.minX) * CGFloat(image.pixelsWide) / strip.width)
+                guard let color = image.colorAt(x: pixel, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
+                    throw Failure(description: "Missing \(appearance) paper-edge pixel")
+                }
+                return (color.redComponent + color.greenComponent + color.blueComponent) / 3
+            }
+            for (edge, inward) in [(paper.minX, 1.0), (paper.maxX, -1.0)] {
+                let inside = try tone(at: edge + inward * 1.25)
+                let body = try tone(at: edge + inward * 18)
+                let outside = try tone(at: edge - inward * 4)
+                let contrast = page.theme.isDark ? inside - body : body - inside
+                try require(contrast > 0.04,
+                            "\(appearance) shadow misses the actual blank paper edge (contrast=\(contrast), body=\(body), outside=\(outside), edge=\(edge), zoom=\(scale))")
+            }
+        }
+        func verifyRoundedEnds(in window: NSWindow, appearance: String, samplePixels: Bool) throws {
+            guard let root = window.contentView, let page = findPage(in: root),
+                  let scroll = page.enclosingScrollView as? PageZoomScrollView else {
+                throw Failure(description: "Missing blank \(appearance) sheet for the corner check")
+            }
+            try require(page.layer?.cornerRadius == 28 && page.layer?.masksToBounds == true
+                        && page.layer?.shouldRasterize == false && !page.paperView.isOpaque,
+                        "\(appearance) paper and its content do not share a native rounded clip")
+            scroll.applyZoom(.scale(0.38))
+            let clip = scroll.contentView
+            func tone(at local: NSPoint) throws -> CGFloat {
+                let point = page.convert(local, to: root)
+                let sample = NSRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2)
+                guard clip.convert(clip.bounds, to: root).contains(sample),
+                      let image = root.bitmapImageRepForCachingDisplay(in: sample) else {
+                    throw Failure(description: "\(appearance) page edge is obscured at \(local)")
+                }
+                root.cacheDisplay(in: sample, to: image)
+                guard let color = image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
+                    throw Failure(description: "Missing \(appearance) page corner pixel")
+                }
+                return (color.redComponent + color.greenComponent + color.blueComponent) / 3
+            }
+            for bottom in [false, true] {
+                let edge = bottom ? page.bounds.maxY : page.bounds.minY
+                let inward: CGFloat = bottom ? -1 : 1
+                clip.scroll(to: NSPoint(x: -1000, y: bottom ? page.bounds.maxY : -1000))
+                scroll.reflectScrolledClipView(clip)
+                let body: CGFloat = samplePixels ? try tone(at: NSPoint(x: page.bounds.midX, y: edge + inward * 27)) : 0
+                if samplePixels {
+                    let shade = try tone(at: NSPoint(x: page.bounds.midX, y: edge + inward * 3))
+                    let contrast = page.theme.isDark ? shade - body : body - shade
+                    try require(contrast > 0.04, "\(appearance) paper is missing its \(bottom ? "bottom" : "top") shadow (contrast=\(contrast))")
+                }
+                for right in [false, true] {
+                    let side = right ? page.bounds.maxX : page.bounds.minX
+                    let across: CGFloat = right ? -1 : 1
+                    let cutout = NSPoint(x: side + across * 2.5, y: edge + inward * 2.5)
+                    let inside = NSPoint(x: side + across * 12, y: edge + inward * 12)
+                    if samplePixels {
+                        let outside = NSPoint(x: cutout.x, y: edge - inward * 6)
+                        let cutoutTone = try tone(at: cutout)
+                        let outsideTone = try tone(at: outside)
+                        try require(abs(cutoutTone - outsideTone) < 0.02 && abs(cutoutTone - body) > 0.025,
+                                    "\(appearance) corner at \(cutout) did not round into the gutter (cutout=\(cutoutTone), desk=\(outsideTone), paper=\(body))")
+                        let bend = try tone(at: NSPoint(x: side + across * 10.5, y: edge + inward * 10.5))
+                        let bendContrast = page.theme.isDark ? bend - body : body - bend
+                        try require(bendContrast > 0.04,
+                                    "\(appearance) shadow does not follow the rounded corner at \(cutout) (contrast=\(bendContrast))")
+                    }
+                    try require(page.inputView(at: cutout, event: nil) == nil
+                                && page.isInPaperGutter(at: page.convert(cutout, to: nil))
+                                && page.inputView(at: inside, event: nil) === page.inkView,
+                                "\(appearance) rounded corner at \(cutout) disagrees with the ink and cursor boundary")
+                }
+            }
+        }
+        func verifyClippedContent(in window: NSWindow, appearance: String) throws {
+            guard let page = window.contentView.flatMap(findPage(in:)),
+                  let scroll = page.enclosingScrollView as? PageZoomScrollView else {
+                throw Failure(description: "Missing \(appearance) paper for the content clip")
+            }
+            final class CornerSample: NSView {
+                override func draw(_ dirtyRect: NSRect) {
+                    NSColor.systemRed.setFill()
+                    dirtyRect.intersection(bounds).fill()
+                }
+            }
+            scroll.contentView.scroll(to: NSPoint(x: -1000, y: -1000))
+            let mark = CornerSample(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
+            page.addSubview(mark, positioned: .above, relativeTo: page.selectionView)
+            defer { mark.removeFromSuperview() }
+            func pixel(in rect: NSRect) throws -> NSColor {
+                guard let image = page.bitmapImageRepForCachingDisplay(in: rect) else {
+                    throw Failure(description: "Missing \(appearance) local content sample")
+                }
+                page.cacheDisplay(in: rect, to: image)
+                guard let pixel = image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
+                    throw Failure(description: "Missing \(appearance) local content pixel")
+                }
+                return pixel
+            }
+            let cutout = try pixel(in: NSRect(x: 0, y: 0, width: 4, height: 4))
+            let interior = try pixel(in: NSRect(x: 16, y: 16, width: 4, height: 4))
+            try require(cutout.alphaComponent < 0.05 && interior.alphaComponent > 0.95
+                        && interior.redComponent - interior.blueComponent > 0.45,
+                        "\(appearance) rounded paper did not clip only the part of a native layer outside the curve")
+        }
+        try verifyRoundedEnds(in: firstWindow, appearance: "light", samplePixels: false)
+        try verifyRoundedEnds(in: secondWindow, appearance: "dark", samplePixels: false)
+
+        // Native Liquid Glass uses the window compositor. AppKit's offscreen
+        // bitmap cache can return transparent pixels even outside those panes.
+        // Use a separate opaque workspace for the same strict pixel assertions.
+        func verifyOpaqueWorkspace(_ book: UUID, chapter: UUID, color: ColorScheme, appearance: String, offset: CGFloat) throws {
+            let (window, controls) = mounted(book, color: color, offset: offset, opaqueChrome: true)
+            defer { controls.removeAll(); window.orderOut(nil); window.close() }
+            try wait("\(appearance) opaque sidebar did not mount") { controls.control("workspace-folder-\(chapter)") != nil }
+            try verifySidebar(in: window, controls: controls, appearance: appearance)
+            try require(controls.control("workspace-folder-\(chapter)")?.perform() == true, "\(appearance) opaque page did not open")
+            try wait("\(appearance) opaque paper did not mount") { window.contentView.flatMap(findPage(in:)) != nil }
+            for scale in [0.50, 0.63] { try verifyPageShadows(in: window, appearance: appearance, scale: scale) }
+            try verifyRoundedEnds(in: window, appearance: appearance, samplePixels: true)
+            try verifyClippedContent(in: window, appearance: appearance)
+        }
+        try verifyOpaqueWorkspace(first, chapter: firstChapter, color: .light, appearance: "light", offset: 2600)
+        try verifyOpaqueWorkspace(second, chapter: secondChapter, color: .dark, appearance: "dark", offset: 3900)
+
+        // Exercise the same regular workbook on both sides of horizontal
+        // overflow at the user's zoom, with the actual floating footer mounted.
+        guard let root = firstWindow.contentView, let page = findPage(in: root),
+              let scroll = page.enclosingScrollView as? PageZoomScrollView else {
+            throw Failure(description: "Missing workbook scrollbar")
+        }
+        let handle = "page-navigation-handle"
+        let carousel = "page-carousel"
+        let pin = "page-navigation-pin"
+        let narrowSize = root.bounds.size
+        func frameInWindow(_ id: String) -> NSRect? {
+            firstControls.control(id)?.frame(in: root).map { root.convert($0, to: nil) }
+        }
+        func press(_ id: String) throws {
+            try require(firstControls.control(id)?.perform() == true, "could not activate \(id)")
+        }
+        func waitForScrollRoom(_ overflowing: Bool) throws {
+            // The zoom session publishes the scroller clearance on a later
+            // run-loop turn. Observe its propagation to the paper scroll limit
+            // before measuring the independent control and scrollbar frames.
+            let lane = scroll.horizontalScroller.map {
+                NSScroller.scrollerWidth(for: $0.controlSize, scrollerStyle: scroll.scrollerStyle)
+            } ?? 0
+            let expected = 80 + (overflowing ? lane : 0)
+            try wait("paper scroll room did not settle to \(expected) points") {
+                abs(scroll.contentInsets.bottom - expected) <= 1
+            }
+        }
+        func checkBottom(_ id: String, aboveScroller: Bool = true) throws {
+            guard let control = frameInWindow(id), let scroller = scroll.horizontalScroller else {
+                throw Failure(description: "Missing compact workbook control \(id)")
+            }
+            let editor = scroll.convert(scroll.bounds, to: nil)
+            let track = scroller.convert(scroller.bounds, to: nil)
+            if aboveScroller {
+                try require(abs(track.minY - editor.minY) <= 1,
+                            "scrollbar floats above the bottom edge (track=\(track), editor=\(editor))")
+            }
+            let gap = control.minY - (aboveScroller ? track.maxY : editor.minY)
+            try require(abs(gap - 11) <= 1,
+                        "\(id) needs an 11-point bottom gutter (gap=\(gap), track=\(track), editor=\(editor))")
+        }
+        scroll.scrollerStyle = .overlay
+        scroll.applyZoom(.scale(0.75))
+        guard let horizontal = scroll.horizontalScroller else { throw Failure(description: "Missing overlay scrollbar") }
+        try wait("narrow workbook did not overflow at 75 percent") {
+            horizontal.knobProportion < 0.99 && frameInWindow(carousel) != nil
+        }
+        try waitForScrollRoom(true)
+        try checkBottom(carousel)
+        let clip = scroll.contentView
+        clip.scroll(to: CGPoint(x: 0, y: page.bounds.maxY))
+        scroll.reflectScrolledClipView(clip)
+        let paperEnd = page.convert(page.bounds, to: nil).minY
+        try require(paperEnd >= (frameInWindow(carousel)?.maxY ?? .infinity) + 5,
+                    "the bottom of the paper cannot scroll clear of the pinned footer")
+
+        try press(pin)
+        try wait("unpinning does not show the collapsed handle") {
+            frameInWindow(handle) != nil && frameInWindow(carousel) == nil
+        }
+        try checkBottom(handle)
+        func hoverTracker(in view: NSView) -> PageNavigationHoverRegion.TrackingView? {
+            if let tracker = view as? PageNavigationHoverRegion.TrackingView { return tracker }
+            return view.subviews.lazy.compactMap { hoverTracker(in: $0) }.first
+        }
+        guard let tracker = hoverTracker(in: root) else { throw Failure(description: "Missing workbook hover tracker") }
+        let hoverFrame = tracker.convert(tracker.bounds, to: nil)
+        let trackFrame = horizontal.convert(horizontal.bounds, to: nil)
+        try require(abs(hoverFrame.minY - trackFrame.maxY) <= 1, "hover tracking starts at the top of the scrollbar")
+        func hover(_ type: NSEvent.EventType, y: CGFloat) throws {
+            guard let event = NSEvent.enterExitEvent(with: type, location: CGPoint(x: hoverFrame.midX, y: y),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: firstWindow.windowNumber,
+                context: nil, eventNumber: 1, trackingNumber: 0, userData: nil) else {
+                throw Failure(description: "Could not create a workbook footer tracking event")
+            }
+            if type == .mouseEntered { tracker.mouseEntered(with: event) }
+            else { tracker.mouseExited(with: event) }
+        }
+        try hover(.mouseEntered, y: hoverFrame.minY + 3)
+        try wait("hover does not reveal the workbook footer") { frameInWindow(carousel) != nil }
+        try checkBottom(carousel)
+        try hover(.mouseExited, y: hoverFrame.maxY + 10)
+        try wait("leaving the footer does not collapse it") { frameInWindow(carousel) == nil }
+
+        let wideWidth = narrowSize.width + 300
+        firstWindow.setContentSize(NSSize(width: wideWidth, height: narrowSize.height))
+        try wait("widening the same window did not fit the 75-percent page") {
+            scroll.bounds.width >= wideWidth - 1 && page.visibleRect.width >= page.bounds.width - 1
+        }
+        try waitForScrollRoom(false)
+        try checkBottom(handle, aboveScroller: false)
+        firstWindow.setContentSize(narrowSize)
+        scroll.scrollerStyle = .legacy
+        try wait("narrowing did not restore a persistent scrollbar") {
+            scroll.bounds.width <= narrowSize.width + 1 && (scroll.horizontalScroller?.knobProportion ?? 1) < 0.99
+        }
+        try waitForScrollRoom(true)
+        func dragScrollbar(_ mode: String) throws {
+            guard let scroller = scroll.horizontalScroller, !scroller.isHiddenOrHasHiddenAncestor else {
+                throw Failure(description: "Missing native workbook scrollbar in \(mode)")
+            }
+            let knob = scroller.rect(for: .knob)
+            let start = scroller.convert(CGPoint(x: knob.midX, y: knob.midY), to: nil)
+            let hit = root.hitTest(root.superview?.convert(start, from: nil) ?? start)
+            try require(!knob.isEmpty && (hit === scroller || hit?.isDescendant(of: scroller) == true),
+                        "\(mode) footer covers the scrollbar knob")
+            let end = CGPoint(x: start.x + (scroller.doubleValue > 0.5 ? -36 : 36), y: start.y)
+            func event(_ type: NSEvent.EventType, _ location: CGPoint) throws -> NSEvent {
+                guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: firstWindow.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else {
+                    throw Failure(description: "Could not create a workbook scrollbar drag event")
+                }
+                return event
+            }
+            let before = scroll.documentVisibleRect.minX
+            NSApp.postEvent(try event(.leftMouseUp, end), atStart: true)
+            NSApp.postEvent(try event(.leftMouseDragged, end), atStart: true)
+            firstWindow.sendEvent(try event(.leftMouseDown, start))
+            try require(abs(scroll.documentVisibleRect.minX - before) > 1, "\(mode) scrollbar drag did not pan the paper")
+        }
+        try checkBottom(handle)
+        try dragScrollbar("collapsed")
+        try press(handle)
+        try wait("handle action does not show the workbook footer") { frameInWindow(carousel) != nil }
+        try checkBottom(carousel)
+        try dragScrollbar("revealed")
+        try press(pin)
+        try wait("pinning the workbook footer did not hide the hover handle") {
+            frameInWindow(handle) == nil && frameInWindow(carousel) != nil
+        }
+        try checkBottom(carousel)
+        try dragScrollbar("pinned")
+
+        let searchInput = "workspace-search"
+        let topicResult = "navigation-search-result-\(topic)"
+        let firstResult = "navigation-search-result-\(firstPage)"
+        let secondResult = "navigation-search-result-\(secondPage)"
+        func searchWorkbook(_ query: String) throws {
+            try require(firstControls.control(searchInput)?.replaceText(with: query) == true,
+                        "the workbook search input is unavailable")
+        }
+        try searchWorkbook("new checkpoint")
+        try wait("the search bar did not show the local tag result") { frameInWindow(firstResult) != nil }
+        try require(frameInWindow(secondResult) == nil && findPage(in: root) === page,
+                    "search exposed a result from another workbook or replaced the editor while typing")
+        try searchWorkbook("Shared title")
+        try wait("a title-only result appeared in the tag search") {
+            firstControls.control(searchInput)?.value == "Shared title" && frameInWindow(firstResult) == nil
+        }
+        try searchWorkbook("revisions exp")
+        try wait("the search bar did not show the matching nested topic") { frameInWindow(topicResult) != nil }
+        try press(topicResult)
+        try wait("the topic result did not open its folder and clear the query") {
+            firstControls.control(searchInput)?.value == ""
+                && firstControls.control("workspace-folder-\(topic)") != nil && findPage(in: root) == nil
+        }
+        try searchWorkbook("new checkpoint")
+        try wait("the tag result was lost after opening an empty topic") { frameInWindow(firstResult) != nil }
+        try press(firstResult)
+        try wait("selecting the tag result did not open the matching page") {
+            firstControls.control(searchInput)?.value == "" && findPage(in: root)?.textView.string == "First notebook page"
+        }
+        try wait("the bottom bar did not expose Browse pages") { frameInWindow("page-browser-button") != nil }
+        try press("page-browser-button")
+        let browseSearch = "browse-pages-search"
+        let browseResult = "browse-pages-result-\(firstPage)"
+        try wait("the page browser did not open its own search field") { firstControls.control(browseSearch) != nil }
+        try require(firstControls.control(browseSearch)?.replaceText(with: "unmatched body query") == true,
+                    "the page browser rejected its query")
+        try wait("a nonmatching page stayed in Browse pages") {
+            firstControls.control(browseSearch)?.value == "unmatched body query" && firstControls.control(browseResult) == nil
+        }
+        try require(firstControls.control(browseSearch)?.replaceText(with: "first notebook page") == true,
+                    "the page browser rejected the content query")
+        try wait("the page browser did not retain full-text matching") { firstControls.control(browseResult) != nil }
+        try press(browseResult)
+
+        try require(store.folderID == nil && store.sheetID == nil, "window selection mutated global navigation")
+        let reopened = NotesStore(directory: directory, preferences: preferences)
+        try require(reopened.cachedWorkspacePage(for: first) == firstPage
+                    && reopened.cachedWorkspacePage(for: second) == secondPage, "last-page caches did not restore independently")
+        try require(reopened.clearWorkspacePage(for: first)
+                    && reopened.cachedWorkspacePage(for: first) == nil
+                    && reopened.cachedWorkspacePage(for: second) == secondPage, "clearing a cached page affected another workbook")
+        store.emptyTrash(in: first)
+        try require(store.library.node(id: firstTrash) == nil && store.library.node(id: secondTrash)?.isTrashed == true,
+                    "emptying one workbook's Trash changed another workbook")
+        return "Workbook window checks passed: independent editors, rounded blank-paper edges and ink bounds, native scrollbar drags, indexed names and tags, Browse pages full text, Favorites, Trash, and per-workbook last-page cache."
     }
 
     static func runWorkspaceCacheChecks() throws -> String {

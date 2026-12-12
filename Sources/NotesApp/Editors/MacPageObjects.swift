@@ -96,7 +96,7 @@ extension UnifiedMacPageView {
             let view = textBoxViews[box.id] ?? MacPageTextBoxView(frame: .zero)
             view.editor.pageUndoManager = selectionController?.history
             if view.superview == nil {
-                view.editor.pageCursorProvider = { [weak self] in self?.activePageCursor }
+                view.editor.pageCursorProvider = { [weak self] point in self?.overridingTextCursor(at: point) }
                 view.editor.onPagePaste = { [weak self] in self?.handlePagePaste() ?? false }
                 view.editor.canPastePage = { [weak self] in self?.canPastePage() ?? false }
                 view.editor.onPageSelectAll = { [weak self] in self?.selectAllPageContent() ?? false }

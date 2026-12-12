@@ -126,6 +126,22 @@ final class PageThemeTests: XCTestCase {
         XCTAssertEqual(PageTheme.dark.resolvedInkHex("#202020"), PageTheme.dark.textHex)
     }
 
+    func testBlackDrawingInkIsLiteralOnEveryPaper() throws {
+        let black = "#000000"
+        let graphite = "#30343B"
+        for theme in PageTheme.allCases {
+            XCTAssertEqual(theme.resolvedDrawingHex(black), black)
+            XCTAssertEqual(theme.resolvedDrawingHex("#000"), black)
+            XCTAssertEqual(theme.canonicalInkHex(theme.resolvedDrawingHex(black)), black)
+            XCTAssertEqual(theme.resolvedDrawingHex(graphite), theme.isDark ? theme.textHex : graphite)
+            XCTAssertEqual(theme.resolvedDrawingHex("#102040"), theme.resolvedInkHex("#102040"))
+        }
+        let stroke = InkStroke(points: [InkPoint(x: 12, y: 20), InkPoint(x: 32, y: 20)], colorHex: black)
+        let clipboard = PageClipboardPayload(strokes: [stroke])
+        let pasted = try PageClipboardPayload.decodeValidated(JSONEncoder().encode(clipboard))
+        XCTAssertEqual(pasted.strokes, [stroke])
+    }
+
     func testCustomDarkHuesLightenButBrightColorsStayUnchanged() {
         let navy = PageTheme.dark.resolvedInkHex("#102040")
         let components = channels(navy)
@@ -151,7 +167,7 @@ final class PageThemeTests: XCTestCase {
     func testThemeResolutionNeverRewritesArchivedStrokes() throws {
         var library = NoteLibrary.sample()
         var note = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
-        note.strokes = palette.enumerated().map { index, hex in
+        note.strokes = (palette + ["#000000"]).enumerated().map { index, hex in
             InkStroke(points: [InkPoint(x: Double(index * 10), y: 20, pressure: 0.7)], colorHex: hex, style: .pen)
         }
         try library.update(note)
@@ -159,7 +175,7 @@ final class PageThemeTests: XCTestCase {
         for _ in 0..<20 {
             for stroke in note.strokes {
                 for theme in PageTheme.allCases {
-                    _ = theme.resolvedInkHex(stroke.colorHex)
+                    _ = theme.resolvedDrawingHex(stroke.colorHex)
                 }
             }
         }

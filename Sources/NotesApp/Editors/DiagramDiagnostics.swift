@@ -9,6 +9,7 @@ import ImageIO
 private final class DiagramDiagnosticState: ObservableObject {
     @Published var tool = InkTool.diagram
     @Published var kind = PageDiagram.Kind.rectangle
+    @Published var roundedTableCorners = false
     @Published var theme = PageTheme.light
     @Published var readOnly = false
     var rejectChanges = false
@@ -33,6 +34,7 @@ private struct DiagramDiagnosticEditor: View {
             diagrams: store.binding(sheetID, \.diagrams, fallback: []),
             tool: state.tool, colorHex: "#D52C4E", lineWidth: 3, paper: .blank, theme: state.theme,
             diagramKind: state.kind, connectorRoute: .elbow, arrowHeads: .both, tableRows: 2, tableColumns: 3,
+            roundedTableCorners: state.roundedTableCorners,
             onTextChange: { text, rtf in store.update(sheetID) { $0.body = text; $0.richTextRTF = rtf } },
             onInkChange: { strokes, native in store.update(sheetID) { $0.strokes = strokes; $0.pencilKitData = native } },
             onPageChange: { value in store.update(sheetID) { $0.pageContent = value } },
@@ -247,13 +249,13 @@ enum DiagramDiagnostics {
             && controller.history.undoActionName == rejectedUndoAction && !controller.history.canRedo,
             "A rejected placement retains the armed tool, selection, exact page and native undo action")
         state.rejectChanges = false
-        state.kind = .table; state.tool = .diagram; passive()
+        state.kind = .table; state.roundedTableCorners = true; state.tool = .diagram; passive()
         try check(controller.insertDiagram(from: InkPoint(x: 550, y: 360), to: InkPoint(x: 850, y: 540)),
             "The actual diagram insertion action creates a table")
         passive()
         guard let table = try saved().diagrams.first(where: { $0.kind == .table }) else { throw Failure(description: "Missing table") }
-        try check(table.rows == 2 && table.columns == 3 && table.cells.count == 6,
-            "Table creation retains requested dimensions and bounded editable cells")
+        try check(table.hasRoundedTableCorners && table.rows == 2 && table.columns == 3 && table.cells.count == 6,
+            "Rounded table creation retains style, requested dimensions and bounded editable cells")
         try check(state.tool == .select && page.activeTool == .select && state.placementCount == 2,
             "Explicitly re-arming Shapes inserts the next object and returns the toolbar to Select again")
         let beforeSwitch = try saved()

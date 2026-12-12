@@ -1,5 +1,391 @@
 # Validation
 
+## iNotes v2 workbook preview — 12 December 2026
+
+The isolated ARM64 preview uses its own bundle identifier and disposable
+library under `.build/inotes-v2-qa/notes-3`. The updater feed is disconnected.
+Mac deployment-target 14 and Mac Catalyst source checks passed. The latter
+compiled the shared app and NotesCore with UIKit and PencilKit against the
+local Mac SDK. The iPad simulator build and adaptive icon compilation need
+full Xcode.
+
+The standalone core run completed **172 tests with zero failures** on
+macOS 27.2.1. New cases covered isolated workbook histories, page/workbook
+recovery copies, interrupted publication and retry, missing/corrupt objects,
+out-of-order object arrival, two-version protection, and the shared quota.
+The Rust-linked filesystem fixture and five Rust unit tests passed on Mac.
+The preview’s native two-window fixture passed for independent editors,
+sidebar scope, search, favorites, Trash, and workbook-specific last-page
+restoration and clearing. The fixture measured the final sidebar’s four
+11-point gutters and sampled the visible corner and card colors in both light
+and dark appearances.
+
+QA 3 passed **1,470 native editor checks**, **2,455 workspace checks**, the
+scheduled-save and provider-ordering suite, the mounted workbook history
+and recovery checks, and **33 PDF/ZIP checks**. Earlier runs exposed a stale
+retry status in the folder fixture and a Full Page exit that needed to
+finish before the fixture injected a new fullscreen transition. The final
+fixture observes the native completion within the existing deadline.
+
+### Preview bundle and smoothing
+
+The ad hoc QA app is **2.0.0 / build 3** with identifier
+`io.inotes.qa.v2.workbook3`. It contains **49,630,563 regular-file bytes**,
+including the linked Rust planner and the validated multi-resolution ICNS.
+The executable SHA-256 is
+`18b5f567a00cc0dd27e1c11ed711a01acd7ab8dd8bd53e5ea8db1ce59264a438`.
+The Icon Composer source has separate default and dark gradients. Standard
+installer verification uses `assetutil` to require both Aqua and Dark Aqua
+renditions after full Xcode compilation.
+
+The Mac Smoothing preference runs from 0 to 10. Native gesture fixtures check
+raw samples at 0, the approved correction at 4, stronger correction at 10,
+bounds enforcement, and per-gesture stability. Pressure and endpoints are
+compared, and changing the control leaves prior strokes intact.
+
+QA 3’s synthetic pen benchmark issued 800 drag samples and 80 lifts
+per phase through the native AppKit handlers. A concurrent worker published
+four workbook versions, including a 6 MiB attachment replacement. Drag p95 was
+0.001 ms in both phases. Pen-lift median/p95 was 0.081/0.091 ms while idle and
+0.085/0.104 ms with history active. The benchmark excludes physical tablet
+delivery, compositor response and the time a new stroke takes to appear on
+the display.
+
+### Explicit black ink in v2 source
+
+The drawing palette has a Black swatch. Chosen pure black stays black on
+dark paper in handwriting, straight lines, and explicit diagram and equation
+colors. Saved pure-black drawing colors display as black when reopened.
+Graphite and automatic text foregrounds retain their theme behavior. The
+archive format is unchanged.
+
+All 173 core tests passed. Mac and Catalyst source checks succeeded. An
+AppKit PNG rendering probe measured a red channel of 0.0 for black ink
+and 0.9433 for adaptive Graphite on dark paper. Physical iPad input remains
+unverified. These checks cover the source follow-up to QA 4. The packaged
+QA 4 executable retains its recorded checksum.
+
+### Graphite icon preview
+
+QA 4 has the same app code as QA 3, with the graphite pencil artwork and a
+separate bundle identity and test library. The rebuilt bundle passed the
+native light/dark sidebar and workbook-window check, workbook-history
+integration, and all 33 PDF/ZIP checks. The signed ARM64 app contains
+**50,124,392 regular-file bytes**. Its executable SHA-256 is
+`9e742a9f71b6f89e461c22054de023574c4eb4aaaeae3d610f3080d151d84efe`.
+The ICNS in the bundle matches the newly generated fallback. Native
+`iconutil` and ImageIO read back all ten fallback representations
+from 16 to 1,024 pixels. The checked-in foreground matches the native
+generator output. Distinct light and dark source colors and both rendered
+design previews were checked. The exact-source adaptive asset compilation
+and `assetutil` checks require the full-Xcode build.
+
+### Floating panes, Straight Line and yellow pencil icon preview
+
+The isolated ARM64 app is **2.0.0 / build 5** with bundle identifier
+`io.inotes.qa.v2.workbook5` and disposable notes under
+`.build/inotes-v2-qa/notes-5`. Its ad hoc signature passed strict verification.
+The app contains **50,882,461 regular-file bytes**. Its executable SHA-256 is
+`6f8004562511b209e604c7d8e706a4a9fa61db4a6fb9da2d10931fdf48fd4217`.
+This build also includes the explicit black-ink fix. QA 4 retains its
+previously recorded executable checksum.
+
+Native AppKit checks in light and dark workbook windows confirmed that the
+sidebar, heading, tools and pinned page bar overlay one continuous canvas.
+The paper starts clear of the controls and scrolls underneath them. Ink receives
+hits in the left, top and bottom gaps, and the Add Page control retains its
+own hit target. A separate native SwiftUI fixture checked the AppKit Dock
+action beside an existing workbook and again with all windows closed. The
+signed QA 5 bundle passed the focused Dock and workbook-window checks.
+
+On macOS 27.2.1, the standalone suite passed all **173 core tests**. The QA 5
+bundle passed **1,474 native editor checks**, **2,455 workspace checks** and
+**33 PDF/ZIP checks**, along with scheduled save, workbook history and recovery.
+
+New Straight Line strokes use the selected nib width for preview and storage.
+An AppKit rendering probe produced pixel-identical previews and saved lines
+at pressure 0.10 and 0.95 for horizontal, vertical and diagonal gestures.
+The saved width was 8 points. A freehand control stroke retained its variable
+input pressure. The Catalyst Debug source check passed with the updated iPad
+PencilKit path. Physical pen input and iPad runtime checks are still pending.
+
+The approved layered amber pencil artwork uses a black line on the light plate
+and a silver line on the dark plate. `iconutil` and ImageIO read all ten fallback
+sizes. Both designs were rendered and checked locally. The isolated preview
+uses the light ICNS because this Mac has Command Line Tools. The standard
+full-Xcode path compiles both adaptive appearances.
+
+### Compact floating bottom pane
+
+In QA 5, AppKit added 72 points of paper scroll room to the scrollbar's
+position, which also lifted the page controls. QA 6 keeps the horizontal
+scrollbar at the window edge and leaves an 11-point gutter above its track.
+The end of the paper still scrolls clear of the page bar. The signed QA 6
+workbook diagnostic crossed the overflow threshold at 75% zoom in the same
+window, verified hover reveal and pinning, and panned the paper with native
+knob drags in collapsed, revealed, and pinned modes. An independent native
+probe checked the layout and knob hit with both scrollbar styles. The QA 6
+fixture waits for the zoom session's clearance update before measuring the
+frames. All **382 native floating toolbar checks** also passed on macOS 27.2.1.
+
+The isolated **2.0.0 / build 6** app has bundle identifier
+`io.inotes.qa.v2.workbook6`, disposable notes under `.build/inotes-v2-qa/notes-6`,
+and **50,900,893 regular-file bytes**. Its executable SHA-256 is
+`450959b018653dde7b43b6dea9c97a13efbd0b1fcd5cec4f50e9104f4182a763`.
+
+### Writable paper edges and cursor
+
+An offscreen native editor sample followed both blank-paper shadows while
+panning at 40% and 54% zoom in Light, Dark, and Pitch Black. Hit testing
+reached ink one point inside either edge and returned outside the ink view
+one point beyond it. Blank PNGs from the native export path had identical
+edge and center pixels in all three themes. These checks measure native
+rendering and hit routing. Physical stylus hover remains untested.
+
+The signed **2.0.0 / build 7** bundle passed the light and dark workbook
+diagnostic, including its blank-paper pixel samples and compact footer checks.
+The **20 native paper cursor checks** exercised arrow and pen-tip callbacks
+at both edges after zooming and scrolling, pen-up in the gutter, and the
+Text I-beam on paper. They did not capture the displayed system cursor.
+QA 7 also passed **1,494 native editor checks**, **2,455 workspace checks**,
+workbook history and recovery, and **33 PDF/ZIP checks** on macOS 27.2.1.
+The isolated bundle `io.inotes.qa.v2.workbook7` contains **50,920,269
+regular-file bytes**. Its executable SHA-256 is
+`8b994deece3ea8facf0816d69719a9e95a28233345016b3d0e7578da8f8c1084`.
+
+### Bloom-backed workbook navigation search
+
+All **177 core tests** passed, including deterministic parity checks for
+Bloom candidates, folder names, explicit tags, scope, edits and Unicode.
+An optimized disposable benchmark compared the same metadata fields in a
+5,121-entry synthetic workbook drawn from 15,363 nodes. All 28 query result
+sets were identical. Median warm lookup for a mixed and prefix batch was
+**2.111 ms** with Bloom filtering and **7.851 ms** for exact scanning. ASCII
+misses took **0.588 ms** and **9.618 ms** respectively. Queries of one or two
+characters took about 5.5 ms with either method. Median build time for the
+whole index was 3.570 ms with the filter and 1.643 ms for cached exact fields.
+These measurements cover metadata matching. Rendering and full-text search
+were outside the benchmark.
+
+The signed **2.0.0 / build 8** Mac preview passed the workbook-window
+diagnostic with separate workbook scopes, folder and tagged-page activation,
+title-only exclusion from tag results, and full-text matching in Browse Pages.
+The same fixture checked live rename and committed tag updates, scope updates
+after moves, Favorites, Trash, blank-paper edges and native scrollbar drags.
+The focused Dock and paper cursor checks passed. On macOS 27.2.1 the bundle
+also passed **1,494 native editor**, **2,455 workspace**, **382 floating
+toolbar**, and **33 PDF/ZIP** checks, plus workbook history and recovery.
+The shared sources passed a Mac Catalyst Debug typecheck. The full iPad
+build and physical stylus tests remain pending.
+
+The isolated bundle `io.inotes.qa.v2.workbook8` contains **51,238,957
+regular-file bytes**. Its executable SHA-256 is
+`47a84da73886692058de1b946f7b681035d16dabfa4128f25da6d96b4411c986`.
+
+### Rounded paper and editable rounded tables
+
+The mounted Mac workbook check sampled all four paper edges in light and dark
+windows, scrolled to both ends, and checked that corner cutouts take gutter
+input. An independent AppKit probe at 28% and 31% zoom verified edge shadows,
+24 desk-colored cutout samples, and nearby ink in Light, Dark and Pitch Black.
+Rectangular PNG exports retained synthetic ink at the top corners. The
+focused 20 paper cursor checks passed. These are native rendering and
+routing tests. Physical stylus hover remains untested.
+
+All **178 core tests** passed, including the legacy-compatible rounded table
+flag, cell and divider geometry, connector attachment and clipboard behavior.
+The Mac Catalyst Debug source check passed for the shared iPad preview code.
+Older readers use the existing square table appearance with the same cell data.
+QA 9 passed **490 diagram checks** within **1,501 native editor checks**,
+**2,455 workspace checks**, and **33 PDF/ZIP checks**. The diagram fixture
+also sampled rounded table geometry in PDF output.
+
+The isolated signed app is **2.0.0 / build 9**, bundle identifier
+`io.inotes.qa.v2.workbook9`. It contains **51,273,885 regular-file bytes**.
+The executable SHA-256 is
+`9373c283f6b91feb0e43f43e6af05b0f913e654877b4fc706e36f86b6bde94ec`.
+
+### System Liquid Glass for floating panes
+
+On macOS 26 and later, floating workspace shells use regular native Liquid
+Glass. They use solid colors when the system requests Reduce Transparency
+or Increase Contrast. A disposable AppKit probe confirmed that the native
+effect mounts a compositor backdrop in both appearances. AppKit's offscreen
+bitmap cache cannot capture that backdrop, so the workspace fixture tests
+input and geometry with its normal material policy and checks light and dark
+pixels in separately mounted opaque workspaces.
+
+QA 10 passed the scoped workbook and **382 floating toolbar checks**. The
+same bundle passed **1,501 native editor checks**, **2,455 workspace checks**,
+and **33 PDF/ZIP checks**, plus workbook history and recovery. The app targets
+macOS 14 and weak-links the macOS 26 SwiftUI Glass symbols. A Mac Catalyst
+Debug source check passed. The isolated **2.0.0 / build 10**
+bundle `io.inotes.qa.v2.workbook10` contains **51,415,328 regular-file bytes**.
+Its executable SHA-256 is
+`0a44648b00bcaf22d14e916a66fa3820037f6c6a0fe5d94883840e4fd380579c`.
+
+### Rounded paper content and Workbooks window handoff
+
+The Mac editor applies one native rounded clip to paper, guides, and child
+content. The offscreen workbook fixture verified all four arcs and the pen
+boundary, and sampled a native child view that remains opaque inside the
+corner and transparent beyond it. A separate editor probe passed 36 curved
+shadow samples at 28%, 31%, and 38% in Light, Dark, and Pitch Black paper.
+A viewport-sized AppKit probe at the 110,000-point document limit drew
+500-by-500-point visible areas with and without the native clip. The PDF and
+PNG export paths continue to use a rectangular paper view.
+
+The exact workspace glass helper mounted native glass in Light and Dark
+offscreen windows and the solid accessibility surface in the same fixtures.
+Apple documents that native glass follows the macOS 27 Clear-to-Tinted
+slider. This run did not change the system setting or capture an onscreen
+style transition. [Apple’s macOS 27 developer briefing](https://developer.apple.com/videos/play/wwdc2026/102/?time=1370)
+
+An isolated native SwiftUI scene fixture exercised the production Workbooks
+window handoff and Dock command. Selecting a workbook closes the originating
+chooser, leaves a second chooser and other workbooks open, and reuses an
+already-open workbook. Creating a workbook from the Name sheet waits for
+the native sheet to finish before closing its chooser. Dock New Window also
+opens a chooser after all other windows have closed.
+
+The signed **2.0.0 / build 11** app passed the focused workbook, Dock, and
+20 paper cursor checks. The final native run passed **1,501 editor checks**,
+**2,455 workspace checks**, workbook history and recovery, and **33 PDF/ZIP
+checks**. A provisional combined run stopped while waiting for Zoom Out. The
+focused toolbar rerun and final combined run passed the existing assertion.
+The shared sources passed a Mac Catalyst Debug typecheck. The isolated bundle
+`io.inotes.qa.v2.workbook11` contains
+**51,451,120 regular-file bytes**. Its executable SHA-256 is
+`3c45e4e8453edcb255588dcc574b80a02369aa9fa58aee2a891235958ea11a13`.
+
+### Workbook version-store write comparison
+
+An optimized Rust-linked comparison used the same local Mac, disposable folders,
+and a 17.2 MB synthetic archive with two PNGs, 28,800 ink points, a nested folder,
+and attachments. A fresh process verified all four revisions. Another process
+terminated after writing objects and before publishing its record. Resuming wrote
+zero objects. After loss of the newest PNG, all three previous revisions opened
+again in fresh processes. Both writers recorded zero write bytes for a duplicate.
+
+| Workload | QA full archives | V2 workbook versions |
+| --- | ---: | ---: |
+| 20 sparse and mixed edits, process write bytes | 446,504,960 | 35,590,144 |
+| 20 edits, write bytes per edit | 22,325,248 | 1,779,507 |
+| 20 edits, bytes per second of active writer time | 136,272,300 | 15,686,905 |
+| 20 edits, retained logical bytes / files | 446,461,028 / 20 | 48,449,191 / 72 |
+| 20 edits, peak logical bytes before cleanup | 463,671,557 | 48,452,661 |
+| 46 attachment-heavy edits spanning calendar periods, process write bytes | 1,314,349,056 | 646,299,648 |
+| 46 edits, write bytes per edit | 28,572,805 | 14,049,992 |
+| 46 edits, bytes per second of active writer time | 96,094,730 | 102,453,290 |
+| 46 edits, retained logical bytes / files | 520,108,094 / 19 | 508,051,983 / 150 |
+| 46 edits, peak logical bytes before cleanup | 605,815,496 | 524,832,956 |
+
+Both writers committed every changed edit. In the 20-edit run a title change
+accounted for 8 KiB, a stroke append 16 KiB, and replacing a PNG about 1.8 MB
+with the version store. The attachment-heavy run exercised daily and monthly
+rollover and the 500 MiB budget. V2 wrote fewer total bytes and retained more
+individual files. The heavy run also had a higher bytes-per-second rate during
+the shorter active write interval. The comparison excludes initial writes and
+fixture preparation from timed edits. Logical peaks include calendar clones at
+their logical lengths. Process disk-write counters do not measure provider
+uploads, physical SSD wear, memory pressure, or the reason macOS closed an app.
+
+### Workbook backup retention and Mac write-rate QA
+
+On macOS 27.2.1, two disposable destinations exercised real workbook histories
+with the Rust retention planner. Each retained 42 Research Notebook revisions
+and four Project Notebook revisions, with 101,610 logical bytes of managed
+history per destination. All 92 revisions restored in a fresh process. The
+test verified object and manifest hashes, checked the restored content and
+attachments, and confirmed that a missed connected-folder checkpoint caught
+up independently. The Finder inspection fixture is under
+`.build/inotes-v2-qa/Workbook History QA - 2026-12-12`.
+
+The focused writer audit made 30 identical backup requests with no new
+revisions, no changes to managed files, and zero process write bytes. The
+interruption probe exited a separate process after object writes and before
+revision publication. The previous revision restored in a new process and
+retry published the new revision without rewriting objects. A missing object
+was repaired without creating another revision. A second owner and a separate
+destination were unchanged. A forced 48 KiB shared target pruned 14 out of 18
+revisions. At an intentionally impossible target, the writer retained two
+verified revisions per workbook and reported the overage.
+
+Ten fresh destinations also passed a two-wave parallel-writer check outside
+the tool sandbox. Each first wave of 12 processes published one revision in
+total. Each repeat wave of 12 published zero, left usage unchanged, and
+restored the original page. Initial sandboxed runs intermittently returned
+file-not-found while opening the lock file for creation. The same binary
+passed all 240 process calls outside the tool sandbox.
+
+An edit followed by an exact undo exposed a timestamp-only revision. The
+regression checks compare the durable archives before and after the undo, verify
+that history keeps the same revision, and confirm that a genuine change still
+round-trips with its saved metadata. A separate workbook does not gain a
+revision when a change elsewhere promotes the library's archive format.
+
+An optimized diagnostic build of the QA 11 storage and scheduler sources used
+the production 120-second interval. The fixture started with an 11,587,671-byte
+library containing one 8 MiB attachment, 192 strokes, and a second workbook.
+It used one-second samples of the macOS per-process disk-write counter.
+
+| Phase | Process bytes | Mean B/s | Peak sampled B/s |
+| --- | ---: | ---: | ---: |
+| Idle, 10.057 s | 0 | 0 | 0 |
+| First 44 s, 22 small edits | 606,208 | 13,777 | 272,328 |
+| Edits through the last local autosave, 46.002 s | 12,206,080 | 265,339 | 11,718,190 |
+| Entire ordinary run, 126.004 s | 12,247,040 | 97,195 | 11,718,190 |
+| Identical manual checkpoints, 6.021 s | 0 | 0 | 0 |
+| 8 MiB replacement, local save and both backups, 10.032 s | 28,393,472 | 2,830,287 | 16,885,848 |
+
+The ordinary run completed five local autosaves. The final local save, after
+the edits stopped, wrote 11,599,872 bytes in its sample, consistent with the
+full archive size. Both automatic backups ran in sample 121, 120 seconds
+after the first durable save. This sample accounted for 40,960 write bytes
+or 39,580 B/s, and neither adjacent sample reported writes. The checkpoints
+added one revision per destination and roughly 13,662 logical bytes each. The
+unchanged workbook stayed at one revision in both destinations. The results
+cover synthetic files and local folder writes. Physical SSD writes and
+cloud-provider uploads were outside the measurement.
+
+The deduplication changes are packaged in isolated **2.0.0 / build 12**
+(`io.inotes.qa.v2.workbook12`). Strict app signing checks passed. The bundle
+contains 51,453,712 regular-file bytes. Its executable SHA-256 is
+`2ff421d4b5da04bbe887baea05d09d8e75c01e14cf3b000733cd739f0388ca5c`.
+All 179 shared core tests and nine focused tests with the Rust planner passed.
+The signed app passed 1,501 native editor checks, 2,455 workspace checks,
+the scheduled-save and workbook-history suites, and 33 notebook PDF and ZIP
+checks. The packaged diagnostic log is `.build/inotes-v2-qa/native-qa12-final.log`.
+The paced trace and correctness logs are under
+`.build/inotes-v2-qa/write-rate/run.kEme2V` and
+`.build/inotes-v2-qa/backup-final-audit.g61j3o` respectively.
+
+## Backup Policy QA 1 — 11 December 2026
+
+The local Mac candidate includes the user-approved handwriting and compact heading.
+The backup policy and its storage measurements used disposable libraries and
+destinations on macOS 27.2.1. The production library and connected cloud folders
+were outside the fixture.
+
+All 164 core tests passed. A flat managed history spanning fourteen months was
+organized on an unchanged backup request. Checks verified the contents of each
+calendar representative, the 20/10/12 maxima, UTC boundaries, missing periods,
+shared quota, duplicate retries, and preservation of corrupted and unrelated files.
+A separate final executable check covered backup rotation, independent destinations,
+local recovery, and all 33 PDF/ZIP checks. The preceding local build passed 1,457
+editor and 2,455 workspace checks before the final change to re-read deletion
+candidates and show retained size alongside cleanup warnings. Shared iPad sources
+passed Debug and Release type checks against the Mac Catalyst SDK.
+
+The write fixture used valid JSON archives padded to exactly 43 MiB and the
+process disk-write counter from `proc_pid_rusage`. Starting with a cold history
+of sixteen archives, an unchanged request removed five and retained 473 MiB.
+On the local clone-capable volume, six subsequent identical requests recorded
+zero bytes written, one changed request recorded 45,088,768 bytes, and rollover
+to a verified 43 MiB daily archive recorded zero bytes written. These measurements
+cover iNotes process I/O in the fixture. Provider uploads, SSD controller writes
+and physical wear were outside the measurement.
+
 ## iNotes 1.6.1 — build 2039 — last-page restoration and text boxes
 
 ### Hosted and public build 2039 — 10 December 2026

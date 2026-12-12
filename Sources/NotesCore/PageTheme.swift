@@ -150,9 +150,20 @@ public enum PageTheme: String, CaseIterable, Sendable {
     /// Resolves canonical ink for the displayed paper. All dark papers use
     /// lighter palette colors and lift dark custom colors while retaining hue.
     public func resolvedInkHex(_ canonical: String) -> String {
+        resolveInkHex(canonical, preserveBlack: false)
+    }
+
+    /// Black drawing ink is a literal color, distinct from adaptive Graphite.
+    /// Legacy text can use black for its automatic foreground.
+    public func resolvedDrawingHex(_ canonical: String) -> String {
+        resolveInkHex(canonical, preserveBlack: true)
+    }
+
+    private func resolveInkHex(_ canonical: String, preserveBlack: Bool) -> String {
         guard let rgb = RGB(hex: canonical) else { return textHex }
         let normalized = rgb.hex
         guard isDark else { return normalized }
+        if preserveBlack && normalized == "#000000" { return normalized }
         if normalized == "#30343B" { return textHex }
         if let semantic = Self.darkPalette[normalized] { return semantic }
         // Legacy pens commonly used these near-black values before the palette

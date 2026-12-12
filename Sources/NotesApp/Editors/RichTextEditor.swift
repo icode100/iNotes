@@ -286,7 +286,7 @@ final class NotesTextView: NSTextView {
     }
 
     // Late native cursor updates must follow the tool that owns the page.
-    var pageCursorProvider: (() -> NSCursor?)?
+    var pageCursorProvider: ((NSPoint?) -> NSCursor?)?
     var onPageSelectAll: (() -> Bool)?
     var canSelectAllPage: (() -> Bool)?
     var allowsPageTextUndo: (() -> Bool)?
@@ -295,11 +295,11 @@ final class NotesTextView: NSTextView {
     override func resetCursorRects() {
         // The ink/selection layer covers the page in these modes. Avoid an
         // overlapping text rectangle that could cache an old nib width/zoom.
-        if pageCursorProvider?() == nil { super.resetCursorRects() }
+        if pageCursorProvider?(nil) == nil { super.resetCursorRects() }
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if let cursor = pageCursorProvider?() { cursor.set() }
+        if let cursor = pageCursorProvider?(event.locationInWindow) { cursor.set() }
         else { super.cursorUpdate(with: event) }
     }
 
@@ -345,7 +345,7 @@ final class NotesTextView: NSTextView {
                         self.window?.invalidateCursorRects(for: self)
                         if let window = self.window, window.isKeyWindow, !self.isHiddenOrHasHiddenAncestor,
                            self.visibleRect.contains(self.convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
-                            self.pageCursorProvider?()?.set()
+                            self.pageCursorProvider?(window.mouseLocationOutsideOfEventStream)?.set()
                         }
                     }
                 })

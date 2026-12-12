@@ -64,6 +64,8 @@ final class BackupArchiveTests: XCTestCase {
 
     func testScheduleThrottlesTargetsAndRetriesIndependently() {
         let now = Date(timeIntervalSince1970: 1000)
+        XCTAssertEqual(BackupSchedule.delay(now: now, lastSuccess: now, retryAfter: nil, archiveBytes: 40 * 1024 * 1024), 320)
+        XCTAssertEqual(BackupSchedule.delay(now: now, lastSuccess: now, retryAfter: nil, archiveBytes: .max), 600)
         XCTAssertEqual(BackupSchedule.delay(now: now, lastSuccess: nil, retryAfter: nil), 0)
         XCTAssertEqual(BackupSchedule.delay(now: now, lastSuccess: now.addingTimeInterval(-15), retryAfter: nil), 45)
         XCTAssertEqual(BackupSchedule.delay(now: now, lastSuccess: now.addingTimeInterval(-120), retryAfter: now.addingTimeInterval(60)), 60)

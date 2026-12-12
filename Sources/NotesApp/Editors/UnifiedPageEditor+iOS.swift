@@ -48,8 +48,10 @@ struct UnifiedPageEditor: UIViewRepresentable {
          tool: InkTool = .pen, colorHex: String = "#314D43", lineWidth: Double? = nil,
          paper: InkPaper = .dotted, theme: PageTheme = .light,
          linePattern: LinePattern = .solid, pageTemplate: PageTemplate = .none, templateLinePattern: LinePattern = .solid,
+         penSmoothing _: Int = InkSmoothing.defaultLevel,
          diagramKind: PageDiagram.Kind = .rectangle, connectorRoute: PageDiagram.ConnectorRoute = .straight,
          arrowHeads: PageDiagram.ArrowHeads = .end, tableRows: Int = 3, tableColumns: Int = 3, diagramFill: Bool = false,
+         roundedTableCorners _: Bool = false,
          onTextChange: ((String, Data?) -> Void)? = nil, onInkChange: (([InkStroke], Data?) -> Void)? = nil,
          onInputChange: ((String) -> Void)? = nil, onPageChange: ((PageContent) -> Void)? = nil,
          onEquationEdit: ((NoteEquation) -> Void)? = nil, onPageValidate: ((PageContent) -> Bool)? = nil, onPageError: ((String) -> Void)? = nil,
@@ -430,7 +432,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             guard configuration != toolConfiguration else { return }
             toolConfiguration = configuration
             let canonical = UIColor(noteHex: parent.colorHex)
-            let color = UIColor(noteHex: theme.resolvedInkHex(parent.colorHex))
+            let color = UIColor(noteHex: theme.resolvedDrawingHex(parent.colorHex))
             configuredCanonicalInk = canonical
             configuredDisplayInk = color
             let width = max(0.5, min(30, parent.lineWidth))
@@ -447,9 +449,9 @@ struct UnifiedPageEditor: UIViewRepresentable {
         func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {
             guard !adjustingPicker, let view, let selected = toolPicker.selectedTool as? PKInkingTool else { return }
             let theme = appliedTheme ?? parent.theme
-            let canonical = UIColor(noteHex: theme.canonicalInkHex(selected.color.noteHex))
+            let canonical = UIColor(noteHex: theme.canonicalInkHex(ThemeTextAttributes.hex(selected.color)))
                 .withAlphaComponent(selected.color.cgColor.alpha)
-            let displayed = UIColor(noteHex: theme.resolvedInkHex(canonical.noteHex))
+            let displayed = UIColor(noteHex: theme.resolvedDrawingHex(canonical.noteHex))
                 .withAlphaComponent(selected.color.cgColor.alpha)
             configuredCanonicalInk = canonical
             configuredDisplayInk = displayed
@@ -570,17 +572,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             guard let view, let start = gesture.startPoint, let end = gesture.currentPoint else { return }
             switch gesture.state {
             case .began, .changed:
-                let snapped = InkLineGeometry.snappedEnd(start: start, end: end)
-                let path = CGMutablePath()
-                path.move(to: CGPoint(x: start.x, y: start.y))
-                path.addLine(to: CGPoint(x: snapped.x, y: snapped.y))
-                let ink = view.page.canvas.tool as? PKInkingTool
-                linePreview.strokeColor = (ink?.color ?? UIColor(noteHex: parent.colorHex)).cgColor
-                let selectedWidth = Double(ink?.width ?? CGFloat(parent.lineWidth))
-                let pressureFactor = 0.35 + 0.65 * (start.pressure + end.pressure) / 2
-                linePreview.lineWidth = CGFloat(selectedWidth * pressureFactor)
-                linePreview.lineDashPattern = parent.linePattern == .solid ? nil : parent.linePattern.dashLengths(width: selectedWidth).map { NSNumber(value: $0) }
-                linePreview.path = path
+                showLinePreview(start: start, end: end, in: view.page.canvas)
             case .ended:
                 linePreview.path = nil
                 commitLine(start: start, end: end, in: view.page.canvas)
@@ -589,14 +581,30 @@ struct UnifiedPageEditor: UIViewRepresentable {
             }
         }
 
+        private func showLinePreview(start: InkPoint, end: InkPoint, in canvas: PKCanvasView) {
+            let snapped = InkLineGeometry.snappedEnd(start: start, end: end)
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: start.x, y: start.y))
+            path.addLine(to: CGPoint(x: snapped.x, y: snapped.y))
+            let ink = canvas.tool as? PKInkingTool
+            linePreview.strokeColor = (ink?.color ?? UIColor(noteHex: parent.colorHex)).cgColor
+            let width = straightLineWidth(for: ink)
+            linePreview.lineWidth = CGFloat(width)
+            linePreview.lineDashPattern = parent.linePattern == .solid ? nil : parent.linePattern.dashLengths(width: width).map { NSNumber(value: $0) }
+            linePreview.path = path
+        }
+
+        private func straightLineWidth(for ink: PKInkingTool?) -> Double {
+            max(0.5, min(100, ink.map { Double($0.width) } ?? parent.lineWidth))
+        }
+
         private func commitLine(start: InkPoint, end: InkPoint, in canvas: PKCanvasView) {
             let end = InkLineGeometry.snappedEnd(start: start, end: end)
             guard hypot(end.x - start.x, end.y - start.y) >= 0.5 else { return }
             let selectedInk = canvas.tool as? PKInkingTool
-            let selectedWidth = selectedInk.map { Double($0.width) } ?? parent.lineWidth
-            let width = max(0.5, min(100, selectedWidth))
-            let portable = InkStroke(points: [start, end], colorHex: (selectedInk?.color ?? UIColor(noteHex: parent.colorHex)).noteHex,
-                                     width: width, style: .pen, linePattern: parent.linePattern)
+            let points = [InkLineGeometry.fixedWidthPoint(start), InkLineGeometry.fixedWidthPoint(end)]
+            let portable = InkStroke(points: points, colorHex: (selectedInk?.color ?? UIColor(noteHex: parent.colorHex)).noteHex,
+                                     width: straightLineWidth(for: selectedInk), style: .pen, linePattern: parent.linePattern)
             do {
                 let addition = try PortableInkConverter.validatedDrawing(nil, fallback: [portable])
                 let combined = PKDrawing(strokes: canvas.drawing.strokes + addition.strokes)
@@ -781,7 +789,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
 
         private func show(canonicalDrawing: PKDrawing, on canvas: PKCanvasView, theme: PageTheme) {
             let displayed = canonicalDrawing.strokes.map { stroke -> PKStroke in
-                let color = UIColor(noteHex: theme.resolvedInkHex(stroke.ink.color.noteHex))
+                let color = UIColor(noteHex: theme.resolvedDrawingHex(stroke.ink.color.noteHex))
                     .withAlphaComponent(stroke.ink.color.cgColor.alpha)
                 let ink = PKInk(stroke.ink.inkType, color: color)
                 // PencilKit caches rendered color by stroke ID. A new display
@@ -878,19 +886,28 @@ struct UnifiedPageEditor: UIViewRepresentable {
                 manager.groupsByEvent = false
                 defer { manager.removeAllActions(); manager.groupsByEvent = groupsByEvent }
                 canvas.drawing = PKDrawing()
-                commitLine(start: InkPoint(x: 100, y: 100, pressure: 0.4), end: InkPoint(x: 400, y: 103, pressure: 0.7), in: canvas)
+                let horizontalStart = InkPoint(x: 100, y: 100, pressure: 0.4)
+                let horizontalEnd = InkPoint(x: 400, y: 103, pressure: 0.7)
+                let nominalWidth = straightLineWidth(for: canvas.tool as? PKInkingTool)
+                showLinePreview(start: horizontalStart, end: horizontalEnd, in: canvas)
+                try require(abs(linePreview.lineWidth - nominalWidth) < 0.001,
+                            "The live line preview must use nominal width under varying pressure")
+                linePreview.path = nil
+                commitLine(start: horizontalStart, end: horizontalEnd, in: canvas)
                 try require(canvas.drawing.strokes.count == 1, "One gesture must add one line")
                 let horizontal = canvas.drawing.strokes[0]
                 try require(horizontal.path.count == 2, "Straight line must have exactly two control points")
                 try require(abs(horizontal.path[0].location.y - horizontal.path[1].location.y) < 0.001, "Nearly horizontal line must snap")
-                try require(abs(horizontal.path[0].force - 0.4) < 0.001, "Start pressure must survive")
+                try require(horizontal.path.allSatisfy { $0.force == 1 && abs($0.size.width - nominalWidth) < 0.001 },
+                            "Both native endpoints must keep the nominal width regardless of contact force")
                 try require(manager.canUndo, "Line must register native undo")
                 manager.undo()
                 try require(canvas.drawing.strokes.isEmpty && !manager.canUndo, "One undo must remove the whole gesture without an extra freehand entry")
                 try require(manager.canRedo, "Line undo must register redo")
                 manager.redo()
                 try require(canvas.drawing.strokes.count == 1 && canvas.drawing.strokes[0].path.count == 2, "Redo must restore the straight line")
-                commitLine(start: InkPoint(x: 450, y: 100), end: InkPoint(x: 453, y: 400), in: canvas)
+                commitLine(start: InkPoint(x: 450, y: 100, pressure: 0.1),
+                           end: InkPoint(x: 453, y: 400, pressure: 0.95), in: canvas)
                 try require(canvas.drawing.strokes.count == 2, "Second gesture must add a second line")
                 let vertical = canvas.drawing.strokes[1].path
                 try require(abs(vertical[0].location.x - vertical[1].location.x) < 0.001, "Nearly vertical line must snap")
@@ -898,10 +915,16 @@ struct UnifiedPageEditor: UIViewRepresentable {
                 try require(canvas.drawing.strokes.count == 1, "Undo must keep the earlier line")
                 manager.redo()
                 try require(canvas.drawing.strokes.count == 2, "Redo must restore the second line")
-                let diagonal = InkLineGeometry.snappedEnd(start: InkPoint(x: 0, y: 0), end: InkPoint(x: 100, y: 130))
-                try require(diagonal.x == 100 && diagonal.y == 130, "Arbitrary line angle must remain unchanged")
+                commitLine(start: InkPoint(x: 600, y: 100, pressure: 0.9),
+                           end: InkPoint(x: 700, y: 230, pressure: 0), in: canvas)
+                try require(canvas.drawing.strokes.count == 3, "A diagonal remains one native line")
+                let diagonal = canvas.drawing.strokes[2].path
+                try require(diagonal[1].location == CGPoint(x: 700, y: 230), "Arbitrary line angle must remain unchanged")
                 let portable = try portableStrokes(from: canvas.drawing)
-                try require(portable.count == 2 && portable.allSatisfy { $0.style == .pen && $0.points.count == 2 }, "Lines must survive as two-endpoint portable pen strokes")
+                try require(portable.count == 3 && portable.allSatisfy { stroke in
+                    stroke.style == .pen && stroke.points.count == 2 && abs(stroke.width - nominalWidth) < 0.01
+                        && stroke.points.allSatisfy { $0.pressure == 1 }
+                }, "All orientations retain the same nominal width and two fixed-width endpoints in portable storage")
                 checks += try runV1Diagnostics()
                 checks += try runThemeDiagnostics()
                 checks += try runSelectionDiagnostics()
@@ -1258,6 +1281,23 @@ struct UnifiedPageEditor: UIViewRepresentable {
             let saved = try PKDrawing(data: data)
             try require(writes == 1 && saved.strokes.count == 2, "A dark ink gesture must persist one atomic edit")
             try require(saved.strokes[0].ink.color.noteHex == "#102040" && saved.strokes[1].ink.color.noteHex == "#30343B", "Saving on dark paper must preserve old custom ink and canonical new pen color")
+            coordinator.parent.colorHex = "#000000"
+            coordinator.update(testView, enabled: true)
+            try require((testView.page.canvas.tool as? PKInkingTool)?.color.noteHex == "#000000",
+                        "Choosing black configures literal black in the native tool on dark paper")
+            coordinator.commitLine(start: InkPoint(x: 200, y: 250), end: InkPoint(x: 400, y: 250), in: testView.page.canvas)
+            guard let blackData = savedData else { throw CocoaError(.fileReadCorruptFile) }
+            let blackDrawing = try PKDrawing(data: blackData)
+            try require(writes == 2 && blackDrawing.strokes.last?.ink.color.noteHex == "#000000"
+                        && savedStrokes.last?.colorHex == "#000000",
+                        "A black line persists the same color in native and portable stroke storage")
+            for theme in [PageTheme.light, .dark] {
+                coordinator.parent.theme = theme
+                coordinator.update(testView, enabled: true)
+                try require(testView.page.canvas.drawing.strokes.last?.ink.color.noteHex == "#000000",
+                            "Switching paper themes displays the saved black line literally")
+            }
+            try require(savedData == blackData && writes == 2, "Theme changes leave the saved black drawing untouched")
             return checks
         }
 
@@ -2002,8 +2042,7 @@ private final class PencilLineGestureRecognizer: UIGestureRecognizer {
 
     private func inkPoint(_ touch: UITouch) -> InkPoint {
         let point = touch.location(in: view)
-        let pressure = touch.maximumPossibleForce > 0 ? touch.force / touch.maximumPossibleForce : 1
-        return InkPoint(x: point.x, y: point.y, pressure: Double(max(0, min(1, pressure))))
+        return InkPoint(x: point.x, y: point.y)
     }
 }
 
@@ -2052,8 +2091,8 @@ final class IOSPageDiagramView: UIView {
         for value in diagrams {
             let bounds = PageDiagramGeometry.bounds(of: value, in: diagrams)
             guard bounds.insetBy(dx: -value.lineWidth, dy: -value.lineWidth).intersects(rect) else { continue }
-            let color = UIColor(noteHex: theme.resolvedInkHex(value.colorHex))
-            let textColor = value.labelColorHex.map { UIColor(noteHex: theme.resolvedInkHex($0)) } ?? color
+            let color = UIColor(noteHex: theme.resolvedDrawingHex(value.colorHex))
+            let textColor = value.labelColorHex.map { UIColor(noteHex: theme.resolvedDrawingHex($0)) } ?? color
             let fontSize = value.labelFontSize ?? 16
             context.saveGState()
             color.setStroke()
@@ -2066,7 +2105,10 @@ final class IOSPageDiagramView: UIView {
             let frame = CGRect(x: value.x, y: value.y, width: value.width, height: value.height)
             let path: UIBezierPath
             switch value.kind {
-            case .rectangle, .table: path = UIBezierPath(rect: frame)
+            case .rectangle: path = UIBezierPath(rect: frame)
+            case .table:
+                let radius = PageTableGeometry.cornerRadius(of: value)
+                path = radius > 0 ? UIBezierPath(roundedRect: frame, cornerRadius: radius) : UIBezierPath(rect: frame)
             case .roundedRectangle: path = UIBezierPath(roundedRect: frame, cornerRadius: min(18, min(frame.width, frame.height) / 5))
             case .ellipse: path = UIBezierPath(ovalIn: frame)
             case .triangle:
@@ -2088,17 +2130,27 @@ final class IOSPageDiagramView: UIView {
             context.addPath(path.cgPath)
             context.strokePath()
             if value.kind == .table {
+                if value.hasRoundedTableCorners {
+                    context.saveGState()
+                    context.addPath(path.cgPath)
+                    context.clip()
+                }
                 for y in PageTableGeometry.edges(in: value, axis: .row).dropFirst().dropLast() {
-                    context.move(to: CGPoint(x: frame.minX, y: y)); context.addLine(to: CGPoint(x: frame.maxX, y: y))
+                    guard let span = PageTableGeometry.dividerSpan(in: value, axis: .row, at: y) else { continue }
+                    context.move(to: CGPoint(x: span.lowerBound, y: y))
+                    context.addLine(to: CGPoint(x: span.upperBound, y: y))
                 }
                 for x in PageTableGeometry.edges(in: value, axis: .column).dropFirst().dropLast() {
-                    context.move(to: CGPoint(x: x, y: frame.minY)); context.addLine(to: CGPoint(x: x, y: frame.maxY))
+                    guard let span = PageTableGeometry.dividerSpan(in: value, axis: .column, at: x) else { continue }
+                    context.move(to: CGPoint(x: x, y: span.lowerBound))
+                    context.addLine(to: CGPoint(x: x, y: span.upperBound))
                 }
                 context.strokePath()
                 for (index, text) in value.cells.enumerated() {
                     let cell = PageTableGeometry.cellRect(index, in: value)
                     drawText(text, in: cell.insetBy(dx: 5, dy: 3), color: textColor, fontSize: fontSize)
                 }
+                if value.hasRoundedTableCorners { context.restoreGState() }
             } else if value.kind == .connector {
                 context.setLineDash(phase: 0, lengths: [])
                 let points = PageDiagramGeometry.connectorPoints(for: value, in: diagrams)

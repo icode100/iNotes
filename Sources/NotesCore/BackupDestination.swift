@@ -60,8 +60,11 @@ public enum BackupArchiveWriter {
 public enum BackupSchedule {
     public static let minimumInterval: TimeInterval = 60
 
-    public static func delay(now: Date, lastSuccess: Date?, retryAfter: Date?) -> TimeInterval {
-        let nextSuccess = (lastSuccess ?? .distantPast).addingTimeInterval(minimumInterval)
+    public static func delay(now: Date, lastSuccess: Date?, retryAfter: Date?, archiveBytes: Int = 0) -> TimeInterval {
+        // Spread complete cloud snapshots over time as libraries grow. Local
+        // saves and explicit backups have their own independent schedules.
+        let interval = max(minimumInterval, min(600, Double(archiveBytes) / (128 * 1024)))
+        let nextSuccess = (lastSuccess ?? .distantPast).addingTimeInterval(interval)
         return max(0, max(nextSuccess, retryAfter ?? .distantPast).timeIntervalSince(now))
     }
 }

@@ -18,6 +18,13 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         if (try? migrated.migrateLegacySheetNumbers()) != nil { self = migrated }
     }
 
+    init(versionStoreNodes: [NoteNode], templates: [SavedPageTemplate], modifiedAt: Date, formatVersion: Int) {
+        self.nodes = versionStoreNodes
+        self.savedPageTemplates = templates
+        self.modifiedAt = modifiedAt
+        self.formatVersion = formatVersion
+    }
+
     private enum CodingKeys: String, CodingKey { case formatVersion, nodes, modifiedAt, savedPageTemplates }
 
     public func encode(to encoder: Encoder) throws {
@@ -345,8 +352,62 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         nodes.removeAll { ids.contains($0.id) }; touch()
     }
 
-    public mutating func emptyTrash() {
-        nodes.removeAll { $0.isTrashed }; touch()
+    public mutating func emptyTrash(in workbookID: UUID? = nil) {
+        let scope = workbookID.map { subtreeIDs(rootID: $0) }
+        nodes.removeAll { $0.isTrashed && (scope?.contains($0.id) ?? true) }; touch()
+    }
+
+    /// Produces a self-contained archive per requested workbook, including Trash
+    /// and the saved template referenced by that workbook. Node order and IDs
+    /// stay intact so a revision can be compared with its current workbook.
+    public func workbookSnapshots(among requested: Set<UUID>? = nil) -> [(id: UUID, library: NoteLibrary)] {
+        let roots = nodes.filter { $0.kind == .workbook && (requested?.contains($0.id) ?? true) }
+        let included = Set(roots.map(\.id))
+        let parents = Dictionary(uniqueKeysWithValues: nodes.compactMap { node in node.parentID.map { (node.id, $0) } })
+        var rootOf = Dictionary(uniqueKeysWithValues: nodes.filter { $0.kind == .workbook }.map { ($0.id, $0.id) })
+        var groups: [UUID: [NoteNode]] = [:]
+        for node in nodes {
+            var cursor = node.id
+            var path: [UUID] = []
+            while rootOf[cursor] == nil, let parent = parents[cursor], path.count < 128 {
+                path.append(cursor)
+                cursor = parent
+            }
+            guard let root = rootOf[cursor] else { continue }
+            for id in path { rootOf[id] = root }
+            if included.contains(root) { groups[root, default: []].append(node) }
+        }
+        let templates = Dictionary(uniqueKeysWithValues: savedPageTemplates.map { ($0.id, $0) })
+        return roots.map { workbook in
+            let members = groups[workbook.id] ?? [workbook]
+            let template = workbook.defaultPageTemplateID.flatMap { templates[$0] }
+            let savedAt = members.map(\.updatedAt).max() ?? workbook.updatedAt
+            return (workbook.id, NoteLibrary(versionStoreNodes: members, templates: template.map { [$0] } ?? [],
+                                             modifiedAt: savedAt, formatVersion: formatVersion))
+        }
+    }
+
+    /// Recreates a historical page with a fresh node ID and number. Object IDs
+    /// and connector targets are page-local and continue to describe that page.
+    @discardableResult
+    public mutating func copyHistoricalPage(_ page: NoteNode, into parent: UUID,
+                                             minimumFormat: Int) throws -> UUID {
+        guard page.kind == .sheet else { throw LibraryError.invalidParent }
+        var candidate = self
+        let id = try candidate.create(kind: .sheet, title: page.title, parentID: parent)
+        guard var copy = candidate.node(id: id) else { throw LibraryError.nodeNotFound }
+        copy.pageContent = page.pageContent
+        copy.attachments = page.attachments
+        copy.paperStyle = page.paperStyle
+        copy.pageTemplate = page.pageTemplate
+        copy.templateLinePattern = page.templateLinePattern
+        copy.isFavorite = page.isFavorite
+        copy.tags = page.tags
+        candidate.formatVersion = max(candidate.formatVersion, minimumFormat)
+        try candidate.update(copy)
+        _ = try LibraryArchive.encode(candidate)
+        self = candidate
+        return id
     }
 
     /// Imports a separate copy. Existing identifiers and notes are never overwritten.
@@ -382,10 +443,12 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         return roots
     }
 
-    public func search(_ query: String, favoritesOnly: Bool = false, includingTrash: Bool = false) -> [NoteNode] {
+    public func search(_ query: String, favoritesOnly: Bool = false, includingTrash: Bool = false,
+                       matchingIDs: Set<UUID>? = nil) -> [NoteNode] {
         let tokens = query.split(whereSeparator: \.isWhitespace).map { String($0) }
         return nodes.filter { item in
-            guard includingTrash || !item.isTrashed, !favoritesOnly || item.isFavorite else { return false }
+            guard matchingIDs?.contains(item.id) ?? true,
+                  includingTrash || !item.isTrashed, !favoritesOnly || item.isFavorite else { return false }
             let haystack = ([item.title, item.body] + item.tags + item.textBoxes.map(\.text) + item.equations.map(\.latex)
                 + item.diagrams.map(\.plainText)).joined(separator: "\n")
             return tokens.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }

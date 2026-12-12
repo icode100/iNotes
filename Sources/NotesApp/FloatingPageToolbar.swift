@@ -271,6 +271,7 @@ struct FloatingPageToolbarLayout {
 struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
     let items: [Item]
     let hoverOnly: Bool
+    let usesWorkspaceGlass: Bool
     @Environment(\.customizeFloatingToolbar) private var customize
     @Binding var anchor: CGPoint
     @ViewBuilder let content: (Item) -> ItemContent
@@ -289,9 +290,11 @@ struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
     @GestureState private var dragIsActive = false
     @Namespace private var viewport
 
-    init(items: [Item], hoverOnly: Bool, anchor: Binding<CGPoint>, @ViewBuilder content: @escaping (Item) -> ItemContent) {
+    init(items: [Item], hoverOnly: Bool, anchor: Binding<CGPoint>, usesWorkspaceGlass: Bool = false,
+         @ViewBuilder content: @escaping (Item) -> ItemContent) {
         self.items = items
         self.hoverOnly = hoverOnly
+        self.usesWorkspaceGlass = usesWorkspaceGlass
         _anchor = anchor
         self.content = content
     }
@@ -319,7 +322,7 @@ struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .background(.regularMaterial, in: Circle())
+                        .background { bubbleSurface }
                         .help("Next tools")
                         .accessibilityLabel("Next tools")
                         .accessibilityValue("Page \(current + 1) of \(pages)")
@@ -392,6 +395,21 @@ struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
             .overlay { Circle().strokeBorder(.primary.opacity(0.15), lineWidth: 1).allowsHitTesting(false) }
     }
 
+    @ViewBuilder private var bubbleSurface: some View {
+        #if os(macOS)
+        if usesWorkspaceGlass {
+            Color.clear.floatingWorkspaceGlass(in: Circle(), tint: Color(nsColor: .windowBackgroundColor)) {
+                Circle().fill(.regularMaterial)
+            }
+            .allowsHitTesting(false)
+        } else {
+            Circle().fill(.regularMaterial).allowsHitTesting(false)
+        }
+        #else
+        Circle().fill(.regularMaterial).allowsHitTesting(false)
+        #endif
+    }
+
     private func handle(hint: Bool, diameter: CGFloat) -> some View {
         #if os(macOS)
         let target = hint ? min(21, diameter) : diameter
@@ -405,7 +423,7 @@ struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
                 .font(.system(size: hint ? 11 : 16, weight: .semibold))
                 .foregroundStyle(hint ? Color.secondary : Color.primary)
                 .frame(width: visible, height: visible)
-                .background(.regularMaterial, in: Circle())
+                .background { bubbleSurface }
                 .overlay { Circle().strokeBorder(.primary.opacity(0.2), lineWidth: 1).allowsHitTesting(false) }
                 .opacity(hint ? 0.72 : 1)
                 .frame(width: target, height: target)

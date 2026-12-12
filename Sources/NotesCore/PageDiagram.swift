@@ -74,6 +74,9 @@ public struct PageDiagram: Identifiable, Codable, Equatable, Sendable {
     public var text: String
     public var rows: Int
     public var columns: Int
+    /// Older readers still see an editable table with square corners.
+    fileprivate var roundedTableCorners: Bool?
+    public var hasRoundedTableCorners: Bool { roundedTableCorners == true }
     private var rowSizing: TableFractions?
     private var columnSizing: TableFractions?
     /// Fractions of the outer frame. An absent axis uses equal cell sizes.
@@ -104,7 +107,7 @@ public struct PageDiagram: Identifiable, Codable, Equatable, Sendable {
         case lockFlag = "isLocked", lockedBends
         case id, kind, x, y, width, height, colorHex, labelColorHex, labelFontSize, lineWidth, linePattern, fill, text, rows, columns, cells
         case start, end, startAttachment, endAttachment, route, arrowHeads, openArrowheads
-        case rowSizing = "rowFractions", columnSizing = "columnFractions"
+        case rowSizing = "rowFractions", columnSizing = "columnFractions", roundedTableCorners
     }
 
     public init(id: UUID = UUID(), kind: Kind = .rectangle,
@@ -116,13 +119,15 @@ public struct PageDiagram: Identifiable, Codable, Equatable, Sendable {
                 start: InkPoint = InkPoint(x: 40, y: 40), end: InkPoint = InkPoint(x: 280, y: 180),
                 startAttachment: PageDiagramAttachment? = nil, endAttachment: PageDiagramAttachment? = nil,
                 route: ConnectorRoute = .straight, arrowHeads: ArrowHeads = .end, openArrowheads: Bool? = nil,
-                labelColorHex: String? = nil, labelFontSize: Double? = nil, isLocked: Bool = false) {
+                labelColorHex: String? = nil, labelFontSize: Double? = nil, isLocked: Bool = false,
+                roundedTableCorners: Bool = false) {
         self.id = id; self.kind = kind; self.x = x; self.y = y
         self.lockFlag = isLocked ? true : nil
         self.width = width; self.height = height; self.colorHex = colorHex
         self.labelColorHex = labelColorHex; self.labelFontSize = labelFontSize
         self.lineWidth = lineWidth; self.linePattern = linePattern; self.fill = fill; self.text = text
         self.rows = rows; self.columns = columns
+        self.roundedTableCorners = roundedTableCorners ? true : nil
         self.rowSizing = rowFractions.map(TableFractions.init)
         self.columnSizing = columnFractions.map(TableFractions.init)
         // Avoid multiplication/allocation for malformed programmatic dimensions.
@@ -242,6 +247,9 @@ public enum PageDiagramLimits {
                 throw LibraryError.invalidData("A diagram has invalid coordinates, style, or text.")
             }
             textBytes += value.text.utf8.count
+            if let rounded = value.roundedTableCorners, !rounded || value.kind != .table {
+                throw LibraryError.invalidData("Only tables may have rounded table corners.")
+            }
             if value.kind == .table {
                 guard (1...maximumRows).contains(value.rows), (1...maximumColumns).contains(value.columns),
                       PageTableGeometry.validFractions(value.rowFractions, count: value.rows),
@@ -547,6 +555,8 @@ public enum PageDiagramGeometry {
         let rect = bounds(of: value, in: diagrams)
         guard rect.insetBy(dx: -max(0, tolerance), dy: -max(0, tolerance)).contains(CGPoint(x: point.x, y: point.y)) else { return false }
         switch value.kind {
+        case .table where value.hasRoundedTableCorners:
+            return PageTableGeometry.containsRoundedOutline(point, in: value, tolerance: max(0, tolerance))
         case .ellipse:
             let rx = value.width / 2 + max(0, tolerance), ry = value.height / 2 + max(0, tolerance)
             let dx = (point.x - rect.midX) / rx, dy = (point.y - rect.midY) / ry

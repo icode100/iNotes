@@ -236,10 +236,40 @@ private struct PageNavigationHoverRegion: ViewModifier {
 #endif
 
 extension UTType { static var iNotesArchive: UTType { UTType(exportedAs: "io.inotes.archive", conformingTo: .json) } }
-extension Notification.Name {
-    static let newSheet = Notification.Name("iNotes.newSheet")
-    static let newWorkbook = Notification.Name("iNotes.newWorkbook")
-    static let focusSearch = Notification.Name("iNotes.focusSearch")
+
+struct WorkbookWorkspaceActions {
+    let workbookID: UUID
+    let reorderScope: () -> (filter: LibraryFilter, search: String)
+    let addPage: (UUID, NewPageTemplateChoice) -> Void
+    let move: (UUID, UUID) -> Void
+}
+
+private struct WorkbookWorkspaceActionsKey: EnvironmentKey {
+    static let defaultValue: WorkbookWorkspaceActions? = nil
+}
+
+extension EnvironmentValues {
+    var workbookWorkspace: WorkbookWorkspaceActions? {
+        get { self[WorkbookWorkspaceActionsKey.self] }
+        set { self[WorkbookWorkspaceActionsKey.self] = newValue }
+    }
+}
+
+struct WorkbookWindowCommands {
+    var addPage: (() -> Void)?
+    var createWorkbook: (() -> Void)?
+    var focusSearch: (() -> Void)?
+}
+
+private struct WorkbookWindowCommandsKey: FocusedValueKey {
+    typealias Value = WorkbookWindowCommands
+}
+
+extension FocusedValues {
+    var workbookWindowCommands: WorkbookWindowCommands? {
+        get { self[WorkbookWindowCommandsKey.self] }
+        set { self[WorkbookWindowCommandsKey.self] = newValue }
+    }
 }
 
 /// Advertise one private representation. Local source metadata lets the
@@ -491,6 +521,7 @@ private struct SiblingReorderTarget: ViewModifier {
     let click: () -> Void
     @EnvironmentObject private var session: SiblingDragSession
     @EnvironmentObject private var store: NotesStore
+    @Environment(\.workbookWorkspace) private var workspace
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var size = CGSize.zero
@@ -500,7 +531,9 @@ private struct SiblingReorderTarget: ViewModifier {
     #endif
 
     func body(content: Content) -> some View {
-        if let parentID, store.canReorderSiblings {
+        let currentScope = { workspace?.reorderScope() ?? (filter: store.filter, search: store.search) }
+        let scope = currentScope()
+        if let parentID, store.canReorderSiblings(filter: scope.filter, search: scope.search) {
             let horizontal = surface == .strip
             let kind: NoteKind = surface == .chapter ? .chapter : .sheet
             let source = { session.start(id, in: parentID, kind: kind) }
@@ -515,10 +548,12 @@ private struct SiblingReorderTarget: ViewModifier {
             let drop = { (providers: [NSItemProvider], point: CGPoint) in
                 let after = isAfter(point)
                 return session.drop(providers, on: id, in: parentID, kind: kind) { sourceID in
+                    let scope = currentScope()
                     var transaction = Transaction()
                     if !reduceMotion { transaction[SiblingReorderAnimation.self] = kind }
                     withTransaction(transaction) {
-                        _ = store.reorderSibling(sourceID, in: parentID, relativeTo: id, after: after)
+                        _ = store.reorderSibling(sourceID, in: parentID, relativeTo: id, after: after,
+                                                 filter: scope.filter, search: scope.search)
                     }
                 }
             }
@@ -545,7 +580,11 @@ private struct SiblingReorderTarget: ViewModifier {
                 }
                 #endif
                 .onDrop(of: [SiblingDragSession.type], delegate: SiblingDropDelegate(type: SiblingDragSession.type,
-                    canDrop: { session.canDrop(on: id, in: parentID, kind: kind) }, hover: hover, drop: drop))
+                    canDrop: {
+                        let scope = currentScope()
+                        return store.canReorderSiblings(filter: scope.filter, search: scope.search)
+                            && session.canDrop(on: id, in: parentID, kind: kind)
+                    }, hover: hover, drop: drop))
                 #if os(macOS)
                 .background {
                     if let diagnostics {
@@ -596,9 +635,13 @@ struct PageStripLayout {
 
 struct ContentView: View {
     @EnvironmentObject private var store: NotesStore
+    private let workbookID: UUID?
+    private let showWorkbooks: (() -> Void)?
     @StateObject private var presentation: EditorPresentation
     @StateObject private var siblingDragSession = SiblingDragSession()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     #if os(macOS)
     @Environment(\.workspaceDiagnosticControls) private var diagnosticControls
     #endif
@@ -616,61 +659,215 @@ struct ContentView: View {
     @ViewState private var showFloatingToolbarCustomization = false
     @ViewState private var showRecovery = false
     @ViewState private var showEmptyTrash = false
+    @ViewState private var showVersionHistory = false
     @ViewState private var columnVisibility: NavigationSplitViewVisibility = .all
     @ViewState private var previousColumns: NavigationSplitViewVisibility = .all
     @ViewState private var navigationLeadingInset: CGFloat = 0
+    #if os(macOS)
+    @ViewState private var floatingSidebarVisible = true
+    @ViewState private var floatingSidebarWidth: CGFloat = 220
+    @GestureState private var floatingSidebarDrag: CGFloat = 0
+    #endif
     @ViewState private var showPageBrowser = false
     @ViewState private var browserSelection: UUID?
+    @ViewState private var scopedBrowserQuery = ""
     @ViewState private var expandedFolderIDs: Set<UUID> = []
     @ViewState private var showZoomPopover = false
     @ViewState private var draggingZoomSlider = false
     @ViewState private var editingZoomPercentage = false
     @ViewState private var navigationHovered = false
     @ViewState private var navigationOpened = false
+    @ViewState private var scopedFolderID: UUID?
+    @ViewState private var scopedSheetID: UUID?
+    @ViewState private var scopedFilter = LibraryFilter.all
+    @ViewState private var scopedSearch = ""
+    @ViewState private var restoredWorkbook = false
     @FocusState private var searchFocused: Bool
 
     @MainActor
-    init(presentation: EditorPresentation? = nil) {
+    init(presentation: EditorPresentation? = nil, workbookID: UUID? = nil, showWorkbooks: (() -> Void)? = nil) {
+        self.workbookID = workbookID
+        self.showWorkbooks = showWorkbooks
+        #if os(macOS)
+        _presentation = StateObject(wrappedValue: presentation ?? EditorPresentation(floatsWorkbookPanes: workbookID != nil))
+        #else
         _presentation = StateObject(wrappedValue: presentation ?? EditorPresentation())
+        #endif
+    }
+
+    private var workbook: NoteNode? { workbookID.flatMap(store.library.node(id:)) }
+
+    private var folderID: UUID? {
+        get { workbookID == nil ? store.folderID : scopedFolderID }
+        nonmutating set {
+            if workbookID == nil { store.folderID = newValue }
+            else { scopedFolderID = newValue }
+        }
+    }
+
+    private var sheetID: UUID? {
+        get { workbookID == nil ? store.sheetID : scopedSheetID }
+        nonmutating set {
+            if let workbookID {
+                scopedSheetID = newValue
+                if let newValue { store.rememberWorkspacePage(newValue, for: workbookID) }
+            } else { store.sheetID = newValue }
+        }
+    }
+
+    private var filter: LibraryFilter {
+        get { workbookID == nil ? store.filter : scopedFilter }
+        nonmutating set {
+            if workbookID == nil { store.filter = newValue }
+            else { scopedFilter = newValue }
+        }
+    }
+
+    private var search: String {
+        get { workbookID == nil ? store.search : scopedSearch }
+        nonmutating set {
+            if workbookID == nil { store.search = newValue }
+            else { scopedSearch = newValue }
+        }
+    }
+
+    private var selectedSheet: NoteNode? { sheetID.flatMap(store.library.node(id:)) }
+
+    private var hasSearchQuery: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var searchingWorkbook: Bool { workbookID != nil && hasSearchQuery }
+
+    private var visibleSheets: [NoteNode] {
+        store.visibleSheets(filter: filter, search: workbookID == nil ? search : "", folderID: folderID, in: workbookID)
+    }
+
+    private var browserQuery: String {
+        get { workbookID == nil ? search : scopedBrowserQuery }
+        nonmutating set {
+            if workbookID == nil { search = newValue }
+            else { scopedBrowserQuery = newValue }
+        }
+    }
+
+    private var hasBrowserQuery: Bool { !browserQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var browserSheets: [NoteNode] {
+        store.visibleSheets(filter: filter, search: browserQuery, folderID: folderID, in: workbookID)
+    }
+
+    private var canReorderSiblings: Bool { store.canReorderSiblings(filter: filter, search: search) }
+
+    private func workbookWorkspace(inBrowser: Bool = false) -> WorkbookWorkspaceActions? {
+        workbookID.map { id in
+            WorkbookWorkspaceActions(workbookID: id,
+                reorderScope: { (filter, inBrowser && hasBrowserQuery ? browserQuery : search) },
+                addPage: createPage(in:using:), move: move)
+        }
     }
 
     private var workspaceNavigation: some View {
-        let sheet = store.selectedSheet
+        let sheet = selectedSheet
         let zoom = sheet.map { presentation.zoomSession(for: $0.id, in: store) }
-        return NavigationSplitView(columnVisibility: $columnVisibility) {
+        return Group {
+            #if os(macOS)
+            if presentation.floatsWorkbookPanes {
+                floatingWorkspace(sheet: sheet, zoom: zoom)
+            } else {
+                splitWorkspace(sheet: sheet, zoom: zoom)
+            }
+            #else
+            splitWorkspace(sheet: sheet, zoom: zoom)
+            #endif
+        }
+        .onChange(of: usesHoverNavigation) { _, _ in
+            navigationHovered = false
+            navigationOpened = false
+        }
+        .environmentObject(presentation)
+        .environmentObject(siblingDragSession)
+        #if os(macOS)
+        .modifier(NotebookExportPresenter())
+        #endif
+        .tint(WorkspaceTheme(preferenceValue: workspaceTheme).accent(isDark: colorScheme == .dark))
+        #if !os(macOS)
+        .onChange(of: presentation.fullPage) { _, fullPage in
+            if fullPage { previousColumns = columnVisibility; columnVisibility = .detailOnly }
+            else { columnVisibility = previousColumns }
+        }
+        #endif
+        .onChange(of: selectedSheet?.id) { _, selectedID in
+            showZoomPopover = false
+            draggingZoomSlider = false
+            editingZoomPercentage = false
+            if selectedID == nil {
+                presentation.fullPage = false
+                presentation.closePageZoom()
+                if presentation.floatsWorkbookPanes {
+                    presentation.floatingTopClearance = 0
+                    presentation.floatingAttachmentClearance = 0
+                }
+            }
+        }
+        .onChange(of: search) { _, _ in
+            if workbookID == nil { reconcilePageSelection() }
+        }
+        .onChange(of: visibleSheets.map(\.id)) { _, _ in reconcilePageSelection() }
+        .onChange(of: showPageBrowser) { _, open in
+            if !open { scopedBrowserQuery = "" }
+        }
+        .onChange(of: sheetID ?? folderID, initial: true) { _, id in
+            if let id { expandedFolderIDs.formUnion(store.workspaceFolderPath(for: id)) }
+        }
+        .onAppear(perform: restoreWorkbookSelection)
+        .onChange(of: store.workspaceCacheClearGeneration) { _, _ in
+            if workbookID == nil { resetNavigationChrome() }
+        }
+        #if os(macOS)
+        // The unified title bar owns the native Close, Minimize and Zoom buttons.
+        // Full Page hides notebook actions while keeping that title bar in a window.
+        .toolbar(presentation.fullPage && !presentation.nativeFullScreen ? .visible : .automatic, for: .windowToolbar)
+        #else
+        .toolbar(presentation.fullPage ? .hidden : .visible, for: .navigationBar)
+        #endif
+    }
+
+    @ViewBuilder
+    private func workspacePage(_ sheet: NoteNode?, zoom: PageZoomSession?) -> some View {
+        if let sheet, let zoom {
+            SheetDetail(sheetID: sheet.id, zoomSession: zoom).id(sheet.id)
+        } else {
+            ContentUnavailableView {
+                Label(emptyPageTitle, systemImage: filter == .trash ? "trash" : "square.and.pencil")
+            } description: {
+                Text(emptyPageDescription)
+            }
+            #if os(macOS)
+            .background {
+                if let diagnosticControls {
+                    WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "workspace-empty-page",
+                                                   value: emptyPageTitle)
+                }
+            }
+            #endif
+        }
+    }
+
+    private func splitWorkspace(sheet: NoteNode?, zoom: PageZoomSession?) -> some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar.navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 310)
                 #if os(macOS)
                 .toolbar(removing: presentation.fullPage ? .sidebarToggle : nil)
                 #endif
         } detail: {
-            // A real, stable container owns navigation chrome. Group forwards
-            // its modifiers into the sheet-keyed child and would dismantle the
-            // native split observer every time selection changes.
+            // A stable container owns the legacy split observer above the sheet identity.
             VStack(spacing: 0) {
                 ZStack {
-                    if let sheet, let zoom {
-                        SheetDetail(sheetID: sheet.id, zoomSession: zoom).id(sheet.id)
-                            #if os(macOS)
-                            .environment(\.showsPageNavigationScrollerBacking, usesHoverNavigation && navigationIsRevealed)
-                            #endif
-                    } else {
-                        ContentUnavailableView {
-                            Label(emptyPageTitle, systemImage: store.filter == .trash ? "trash" : "square.and.pencil")
-                        } description: {
-                            Text(emptyPageDescription)
-                        }
+                    workspacePage(sheet, zoom: zoom)
                         #if os(macOS)
-                        .background {
-                            if let diagnosticControls {
-                                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "workspace-empty-page",
-                                                               value: emptyPageTitle)
-                            }
-                        }
+                        .environment(\.showsPageNavigationScrollerBacking, usesHoverNavigation && navigationIsRevealed)
                         #endif
-                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if reservesNavigationSpace {
+                if showsPinnedNavigation {
                     Color.clear.frame(height: Self.carouselHeight)
                         #if os(macOS)
                         .background {
@@ -714,57 +911,122 @@ struct ContentView: View {
         .modifier(PageNavigationHoverRegion(enabled: usesHoverNavigation, revealHeight: 16,
                                             carouselHeight: Self.carouselHeight, onHover: navigationHoverChanged))
         #endif
-        .onChange(of: usesHoverNavigation) { _, _ in
-            navigationHovered = false
-            navigationOpened = false
+    }
+
+    #if os(macOS)
+    private static let floatingGutter: CGFloat = 11
+    private static let sidebarWidthRange: ClosedRange<CGFloat> = 190...310
+
+    private func boundedSidebarWidth(_ proposed: CGFloat) -> CGFloat {
+        min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, proposed))
+    }
+
+    private var liveFloatingSidebarWidth: CGFloat {
+        boundedSidebarWidth(floatingSidebarWidth + floatingSidebarDrag)
+    }
+
+    private var showsFloatingSidebar: Bool { floatingSidebarVisible && !presentation.fullPage }
+
+    private func floatingWorkspace(sheet: NoteNode?, zoom: PageZoomSession?) -> some View {
+        let gutter = Self.floatingGutter
+        let leading = showsFloatingSidebar ? liveFloatingSidebarWidth + gutter * 2 : 0
+        let bottomLift = presentation.pageScrollerClearance + gutter
+        // Leave room to scroll the end of the page above a bar without
+        // subtracting the bar or sidebar from the native drawing viewport.
+        let navigationClearance = presentation.sheetsVisible && sheet != nil ? Self.carouselHeight + bottomLift + gutter : 0
+        return ZStack {
+            workspacePage(sheet, zoom: zoom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { WorkspaceScenery().ignoresSafeArea(edges: .top).allowsHitTesting(false) }
+                .environment(\.floatingPageInsets,
+                    EdgeInsets(top: presentation.floatingTopClearance, leading: leading,
+                               bottom: navigationClearance + presentation.floatingAttachmentClearance, trailing: 0))
         }
-        .environmentObject(presentation)
-        .environmentObject(siblingDragSession)
-        #if os(macOS)
-        .modifier(NotebookExportPresenter())
-        #endif
-        .tint(WorkspaceTheme(preferenceValue: workspaceTheme).accent(isDark: colorScheme == .dark))
-        #if !os(macOS)
-        .onChange(of: presentation.fullPage) { _, fullPage in
-            if fullPage { previousColumns = columnVisibility; columnVisibility = .detailOnly }
-            else { columnVisibility = previousColumns }
-        }
-        #endif
-        .onChange(of: store.selectedSheet?.id) { _, selectedID in
-            showZoomPopover = false
-            draggingZoomSlider = false
-            editingZoomPercentage = false
-            if selectedID == nil {
-                presentation.fullPage = false
-                presentation.closePageZoom()
+        .overlay(alignment: .topLeading) {
+            if showsFloatingSidebar {
+                sidebar
+                    .frame(width: leading)
+                    .overlay(alignment: .trailing) { sidebarResizeHandle.padding(.trailing, gutter - 4) }
+                    .transition(.move(edge: .leading).combined(with: .opacity))
             }
         }
-        .onChange(of: store.search) { _, _ in reconcilePageSelection() }
-        .onChange(of: store.visibleSheets.map(\.id)) { _, _ in reconcilePageSelection() }
-        .onChange(of: store.sheetID ?? store.folderID, initial: true) { _, id in
-            if let id { expandedFolderIDs.formUnion(store.workspaceFolderPath(for: id)) }
+        .overlay(alignment: .bottomTrailing) {
+            bottomPageNavigation(zoom: zoom)
+                .padding(.leading, leading)
+                .padding(.bottom, bottomLift)
         }
-        .onChange(of: store.workspaceCacheClearGeneration) { _, _ in
-            expandedFolderIDs.removeAll()
-            showPageBrowser = false
-            browserSelection = nil
+        .background(alignment: .bottomTrailing) {
+            if usesHoverNavigation {
+                PageNavigationHoverRegion(revealHeight: Self.navigationHandleHeight + gutter,
+                                          onHover: navigationHoverChanged)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.carouselHeight + gutter)
+                    .padding(.leading, leading)
+                    .padding(.bottom, presentation.pageScrollerClearance)
+            }
         }
-        #if os(macOS)
-        // The unified title bar owns the native Close, Minimize and Zoom buttons.
-        // Full Page hides notebook actions while keeping that title bar in a window.
-        .toolbar(presentation.fullPage && !presentation.nativeFullScreen ? .visible : .automatic, for: .windowToolbar)
-        #else
-        .toolbar(presentation.fullPage ? .hidden : .visible, for: .navigationBar)
-        #endif
+        .background {
+            FullScreenWindowObserver(presentation: presentation)
+                .frame(width: 0, height: 0).allowsHitTesting(false)
+        }
+        .onChange(of: leading, initial: true) { _, value in
+            if presentation.floatingLeadingClearance != value { presentation.floatingLeadingClearance = value }
+        }
+        .onChange(of: max(gutter, navigationClearance), initial: true) { _, value in
+            if presentation.floatingBottomClearance != value { presentation.floatingBottomClearance = value }
+        }
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .navigationTitle(sheet.map { store.sheetHeading($0.id) } ?? workbook?.title ?? "iNotes")
     }
+
+    private var sidebarResizeHandle: some View {
+        Color.clear
+            .frame(width: 8)
+            .padding(.vertical, Self.floatingGutter + 18)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($floatingSidebarDrag) { value, offset, _ in offset = value.translation.width }
+                .onEnded { value in
+                    floatingSidebarWidth = boundedSidebarWidth(floatingSidebarWidth + value.translation.width)
+                })
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.set() }
+            }
+            .accessibilityLabel("Sidebar width")
+            .accessibilityValue("\(Int(liveFloatingSidebarWidth)) points")
+            .accessibilityAdjustableAction { direction in
+                if direction == .increment { floatingSidebarWidth = boundedSidebarWidth(floatingSidebarWidth + 12) }
+                if direction == .decrement { floatingSidebarWidth = boundedSidebarWidth(floatingSidebarWidth - 12) }
+            }
+    }
+
+    private func toggleFloatingSidebar() {
+        withAnimation(.easeInOut(duration: 0.2)) { floatingSidebarVisible.toggle() }
+    }
+    #endif
 
     private var workspaceWithToolbar: some View {
         workspaceNavigation
         .toolbar {
             if !presentation.fullPage {
+                #if os(macOS)
+                if presentation.floatsWorkbookPanes {
+                    ToolbarItem(placement: .navigation) {
+                        let title = floatingSidebarVisible ? "Hide Sidebar" : "Show Sidebar"
+                        Button(action: toggleFloatingSidebar) { Label(title, systemImage: "sidebar.leading") }
+                            .keyboardShortcut("s", modifiers: [.command, .option])
+                            .help(title)
+                            .accessibilityIdentifier("workspace-toggle-sidebar")
+                    }
+                }
+                #endif
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if let showWorkbooks {
+                        Button(action: showWorkbooks) { Label("Workbooks", systemImage: "books.vertical") }
+                            .help("Open the workbook chooser")
+                    }
                     LibrarySaveButton(store: store, placement: .workspace)
-                    Button(action: store.clearWorkspaceCache) {
+                    Button(action: clearWorkspaceSelection) {
                         Label("Clear last-page cache", systemImage: "arrow.counterclockwise.square")
                     }
                     .help("Forget the last open page and return to the empty workspace")
@@ -773,7 +1035,7 @@ struct ContentView: View {
                     .background {
                         if let diagnosticControls {
                             WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "clear-workspace-cache",
-                                                           action: store.clearWorkspaceCache)
+                                                           action: clearWorkspaceSelection)
                         }
                     }
                     #endif
@@ -782,8 +1044,10 @@ struct ContentView: View {
                     }.help(presentation.sheetsVisible ? "Hide page navigation" : "Show page navigation")
                     AppearanceMenu(showPageNavigation: { presentation.sheetsVisible = true })
                     Menu {
-                        Button("New workbook", systemImage: "books.vertical") { nameRequest = NameRequest(kind: .workbook) }
-                        if let folder = store.folders.first(where: { $0.id == store.folderID }) {
+                        if workbookID == nil {
+                            Button("New workbook", systemImage: "books.vertical") { nameRequest = NameRequest(kind: .workbook) }
+                        }
+                        if let folder = store.folders.first(where: { $0.id == (folderID ?? workbookID) }) {
                             Button(folder.kind == .workbook ? "New chapter" : "New topic", systemImage: "folder.badge.plus") {
                                 nameRequest = NameRequest(kind: folder.kind == .workbook ? .chapter : .topic, parent: folder.id)
                             }
@@ -795,19 +1059,26 @@ struct ContentView: View {
                         }
                         Button("Manage saved templates…") { templateRequest = .manage(workbookID: nil) }
                     } label: { Label("Folders and page templates", systemImage: "folder.badge.plus") }
-                    .help("Create a workbook, chapter or topic, or manage saved page templates")
+                    .help("Create folders or manage saved page templates")
                     Menu {
+                        if workbookID != nil {
+                            Button("Version History…", systemImage: "clock.arrow.circlepath") { showVersionHistory = true }
+                            Divider()
+                        }
                         ForEach([BackupDestination.iCloudDrive, .googleDrive]) { destination in
                             Menu {
                                 Button(store.backupFolder(for: destination) == nil ? "Connect folder…" : "Change folder…") { chooseBackupFolder(destination) }
                                 if store.backupFolder(for: destination) != nil {
-                                    Button("Back up now") { store.backupNow(to: destination) }
+                                    Button("Back up now") { store.backupNow(to: destination, workbookID: workbookID) }
                                     Button("Review older backups…") { backupCleanupDestination = destination }
                                     Button("Disconnect folder") { store.disconnectBackup(destination) }
                                 }
                             } label: { Label(destination.title, systemImage: destination.symbol) }
                         }
                         Divider()
+                        if let workbookID {
+                            Button("Export workbook archive…") { exportWorkbook(workbookID) }
+                        }
                         Button("Export library backup…") { exportLibrary() }
                         Button("Import library backup…") { backupFolderDestination = nil; showImporter = true }
                         Divider()
@@ -818,7 +1089,7 @@ struct ContentView: View {
                     } label: {
                         Label("Automatic backups", systemImage: BackupDestination.allCases.contains(where: { store.backupFolder(for: $0) != nil }) ? "externaldrive.badge.checkmark" : "externaldrive")
                     }
-                    .help("Library backups and Google Drive")
+                    .help("Version History, folder backups and portable archives")
                 }
             }
         }
@@ -829,7 +1100,7 @@ struct ContentView: View {
         .sheet(item: $nameRequest) { request in
             NameDialog(request: request) { title in
                 if let id = request.renameID { store.rename(id, to: title) }
-                else { store.create(request.kind, title: title, parent: request.parent) }
+                else { createFolder(request.kind, title: title, parent: request.parent) }
             }
         }
         .sheet(isPresented: $showSettings) { StorageInfoView() }
@@ -843,18 +1114,22 @@ struct ContentView: View {
             }
         }
         .environment(\.showPageTemplates, { templateRequest = $0 })
+        .environment(\.workbookWorkspace, workbookWorkspace())
         .environment(\.openNotebookDefaults, { showNotebookDefaults = true })
         .sheet(isPresented: $showFloatingToolbarCustomization) { FloatingToolbarCustomization() }
         .environment(\.customizeFloatingToolbar, { showFloatingToolbarCustomization = true })
         .sheet(item: $backupCleanupDestination) { destination in
             BackupCleanupView(destination: destination)
         }
+        .sheet(isPresented: $showVersionHistory) {
+            if let workbookID { WorkbookHistoryView(store: store, workbookID: workbookID, pageID: sheetID) }
+        }
         .confirmationDialog("Restore the previous local version?", isPresented: $showRecovery, titleVisibility: .visible) {
             Button("Restore Previous Version") { store.recoverPreviousVersion() }
         } message: { Text("The damaged library will be preserved in a separate file before the previous version is restored.") }
         .confirmationDialog("Permanently empty Trash?", isPresented: $showEmptyTrash, titleVisibility: .visible) {
-            Button("Empty Trash", role: .destructive) { store.emptyTrash() }
-        } message: { Text("Deleted folders, pages, and their attachments will be removed from this library. Keep an exported backup if you might need them.") }
+            Button("Empty Trash", role: .destructive) { store.emptyTrash(in: workbookID) }
+        } message: { Text(workbookID == nil ? "Deleted folders, pages, and their attachments will be removed from this library." : "Deleted folders, pages, and their attachments will be removed from this workbook.") }
         .alert("iNotes needs your attention", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("OK") { store.errorMessage = nil }
         } message: { Text(store.errorMessage ?? "") }
@@ -862,14 +1137,9 @@ struct ContentView: View {
         .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .iNotesArchive, defaultFilename: "iNotes Backup") { result in
             if case .failure(let error) = result { store.errorMessage = error.localizedDescription }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newSheet)) { _ in newSheet() }
-        .onReceive(NotificationCenter.default.publisher(for: .newWorkbook)) { _ in nameRequest = NameRequest(kind: .workbook) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in
-            presentation.fullPage = false
-            columnVisibility = .all
-            showPageBrowser = false
-            searchFocused = true
-        }
+        .focusedSceneValue(\.workbookWindowCommands,
+                           WorkbookWindowCommands(addPage: pageCreationParent == nil ? nil : newSheet,
+                                                  focusSearch: focusWorkbookSearch))
     }
 
     private func handleFileImport(_ result: Result<[URL], Error>) {
@@ -882,7 +1152,7 @@ struct ContentView: View {
             }
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
-            store.importArchive(try LibraryArchive.read(from: url))
+            store.importArchive(try LibraryArchive.read(from: url), selectInLegacyWorkspace: workbookID == nil)
         } catch {
             if (error as NSError).code != NSUserCancelledError { store.errorMessage = error.localizedDescription }
         }
@@ -892,111 +1162,237 @@ struct ContentView: View {
         WorkspaceTheme(preferenceValue: workspaceTheme).sidebarSecondary(isDark: colorScheme == .dark)
     }
 
+    private var sidebarSurfaces: (well: Color, card: Color) {
+        let dark = colorScheme == .dark
+        let theme = WorkspaceTheme(preferenceValue: workspaceTheme)
+        let card = theme == .classic ? Color(hex: dark ? "#282C33" : "#FAFBFD") : theme.surface(isDark: dark)
+        return (Color(hex: dark ? "#17191D" : "#E5E9F0"), card)
+    }
+
+    private var solidPanel: Color {
+        WorkspaceTheme(preferenceValue: workspaceTheme).solidPanelColor(isDark: colorScheme == .dark)
+    }
+
     private var sidebar: some View {
-        VStack(spacing: 0) {
+        let panel = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let surfaces = sidebarSurfaces
+        return VStack(spacing: 0) {
             searchField(focused: true)
             List {
                 Section {
-                    ForEach(LibraryFilter.allCases, id: \.self) { filter in
+                    ForEach(LibraryFilter.allCases, id: \.self) { choice in
                         Button {
-                            store.folderID = nil; store.filter = filter; store.search = ""
-                            store.sheetID = store.visibleSheets.first?.id
+                            folderID = nil; filter = choice; search = ""
+                            sheetID = visibleSheets.first?.id
                         } label: {
                             HStack {
-                                Label(filter.rawValue, systemImage: filter == .all ? "square.stack" : filter == .favorites ? "star" : "trash")
+                                Label(choice.rawValue, systemImage: choice == .all ? "square.stack" : choice == .favorites ? "star" : "trash")
                                 Spacer()
-                                if store.folderID == nil && store.filter == filter { Circle().fill(Color.accentColor).frame(width: 6, height: 6) }
+                                if folderID == nil && filter == choice { Circle().fill(Color.accentColor).frame(width: 6, height: 6) }
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).padding(.vertical, 4)
                     }
                 }
-                if !store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.filter != .all {
-                    Section {
-                        ForEach(store.visibleSheets) { sheet in
-                            let unsaved = store.showsUnsavedIndicator(for: sheet.id)
-                            Button {
-                                store.sheetID = sheet.id
-                                showPageBrowser = false
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(sheet.displayTitle).lineLimit(2)
-                                        Spacer(minLength: 4)
-                                        if store.sheetID == sheet.id { Image(systemName: "checkmark").font(.caption.weight(.semibold)) }
-                                    }
-                                    Text(store.breadcrumb(sheet.parentID)).font(.caption2).foregroundStyle(sidebarSecondary).lineLimit(2)
-                                }
-                                .padding(.trailing, 11)
-                                .overlay(alignment: .trailing) {
-                                    if unsaved { UnsavedDot(nodeID: sheet.id, location: "result") }
-                                }
-                                .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                                .accessibilityValue(unsaved ? "Unsaved changes" : "")
-                                .contextMenu { pageActions(sheet) }
-                        }
-                        if store.visibleSheets.isEmpty {
-                            Text(store.filter == .trash ? "Trash is empty" : "No matching pages")
-                                .font(.caption).foregroundStyle(sidebarSecondary)
-                        }
-                    } header: {
-                        Text(store.search.isEmpty ? store.filter.rawValue : "SEARCH RESULTS").foregroundStyle(sidebarSecondary)
-                    }
+                sidebarContents
+            }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                .transaction { SiblingReorderAnimation.apply(to: &$0, for: .chapter) }
+            sidebarStorageStatus
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(panel)
+        .background {
+            let fallback = ZStack {
+                surfaces.card
+                if !reduceTransparency { Rectangle().fill(.regularMaterial).opacity(0.22) }
+                WorkspaceScenery(readableSidebar: true)
+            }.clipShape(panel)
+            if presentation.floatsWorkbookPanes {
+                Color.clear.floatingWorkspaceGlass(in: panel, tint: solidPanel) { fallback }
+                    .allowsHitTesting(false)
+            } else { fallback }
+        }
+        .overlay {
+            panel.strokeBorder(Color.primary.opacity(colorSchemeContrast == .increased ? 0.42 : 0.15), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.12), radius: 5, x: 0, y: 2)
+        #if os(macOS)
+        .background {
+            if let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "workspace-sidebar-panel")
+            }
+        }
+        #endif
+        .padding(11)
+        .background { if !presentation.floatsWorkbookPanes { surfaces.well } }
+        #if os(macOS)
+        .background {
+            if let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "workspace-sidebar-well")
+            }
+        }
+        #endif
+        .navigationTitle(workbook?.title ?? "iNotes")
+    }
+
+    @ViewBuilder private var sidebarContents: some View {
+        if searchingWorkbook {
+            let matches = store.navigationSearch(search, filter: filter, in: workbookID)
+            Section {
+                ForEach(matches) { node in
+                    if node.kind == .sheet { sidebarPageRow(node, fromSearch: true) }
+                    else if node.isTrashed { trashedFolderRow(node) }
+                    else { navigationFolderRow(node) }
                 }
+                if matches.isEmpty { Text("No matching names or tags").font(.caption).foregroundStyle(sidebarSecondary) }
+            } header: {
+                Text("Search results").foregroundStyle(sidebarSecondary)
+            }
+        } else {
+            if hasSearchQuery || filter != .all {
+                let pages = visibleSheets
                 Section {
+                    ForEach(pages) { sidebarPageRow($0, fromSearch: false) }
+                    if pages.isEmpty {
+                        Text(filter == .trash ? "Trash is empty" : "No matching pages")
+                            .font(.caption).foregroundStyle(sidebarSecondary)
+                    }
+                } header: {
+                    Text(search.isEmpty ? filter.rawValue : "SEARCH RESULTS").foregroundStyle(sidebarSecondary)
+                }
+            }
+            Section {
+                if let workbook { folderRow(workbook) }
+                else if workbookID == nil {
                     ForEach(store.children(nil)) { root in folderRow(root) }
                     Button { nameRequest = NameRequest(kind: .workbook) } label: { Label("New workbook", systemImage: "plus") }
                         .buttonStyle(.plain).foregroundStyle(sidebarSecondary).padding(.vertical, 5)
+                }
+            } header: {
+                Text(workbookID == nil ? "NOTEBOOK HIERARCHY" : "Chapters and topics").foregroundStyle(sidebarSecondary)
+            }
+            if filter == .trash {
+                let deleted = scopedTrash
+                Section {
+                    ForEach(deleted.filter { $0.kind != .sheet && parentIsVisible($0) }) { trashedFolderRow($0) }
                 } header: {
-                    Text("NOTEBOOK HIERARCHY").foregroundStyle(sidebarSecondary)
+                    Text("Deleted folders").foregroundStyle(sidebarSecondary)
                 }
-                if store.filter == .trash {
-                    Section {
-                        ForEach(store.library.nodes.filter { $0.isTrashed && $0.kind != .sheet && (parentIsVisible($0)) }) { node in
-                            let unsaved = store.showsUnsavedIndicator(for: node.id)
-                            HStack {
-                                Label {
-                                    Text(node.title)
-                                } icon: {
-                                    Image(systemName: node.kind.symbol).overlay(alignment: .topTrailing) {
-                                        if unsaved { UnsavedDot(nodeID: node.id, location: "trash-folder").offset(x: 3, y: -2) }
-                                    }
-                                }
-                                .accessibilityValue(unsaved ? "Unsaved changes" : "")
-                                Spacer()
-                                Button("Restore") { store.restore(node.id) }.buttonStyle(.borderless)
-                            }
-                        }
-                    } header: {
-                        Text("Deleted folders").foregroundStyle(sidebarSecondary)
+                Button("Empty Trash…", role: .destructive) { showEmptyTrash = true }
+                    .disabled(deleted.isEmpty)
+            }
+        }
+    }
+
+    private func sidebarPageRow(_ sheet: NoteNode, fromSearch: Bool) -> some View {
+        let unsaved = store.showsUnsavedIndicator(for: sheet.id)
+        let choose = {
+            if fromSearch {
+                if filter == .all { folderID = sheet.parentID }
+                search = ""
+                searchFocused = false
+            }
+            sheetID = sheet.id
+            showPageBrowser = false
+        }
+        return Button(action: choose) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    if fromSearch { Image(systemName: sheet.kind.symbol).accessibilityHidden(true) }
+                    Text(sheet.displayTitle).lineLimit(2)
+                    Spacer(minLength: 4)
+                    if sheetID == sheet.id { Image(systemName: "checkmark").font(.caption.weight(.semibold)) }
+                }
+                Text(store.breadcrumb(sheet.parentID)).font(.caption2).foregroundStyle(sidebarSecondary).lineLimit(2)
+            }
+            .padding(.trailing, 11)
+            .overlay(alignment: .trailing) {
+                if unsaved { UnsavedDot(nodeID: sheet.id, location: "result") }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(unsaved ? "Unsaved changes" : "")
+        .contextMenu { pageActions(sheet) }
+        #if os(macOS)
+        .background {
+            if fromSearch, let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "navigation-search-result-\(sheet.id)",
+                                                action: choose)
+            }
+        }
+        #endif
+    }
+
+    private func navigationFolderRow(_ folder: NoteNode) -> some View {
+        let choose = {
+            chooseFolder(folder.id)
+            expandedFolderIDs.formUnion(store.workspaceFolderPath(for: folder.id))
+            searchFocused = false
+        }
+        return Button(action: choose) {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(folder.displayTitle).lineLimit(2)
+                    if let parent = folder.parentID {
+                        Text(store.breadcrumb(parent)).font(.caption2).foregroundStyle(sidebarSecondary).lineLimit(2)
                     }
-                    Button("Empty Trash…", role: .destructive) { showEmptyTrash = true }
-                        .disabled(!store.library.nodes.contains { $0.isTrashed })
                 }
-            }.listStyle(.sidebar).scrollContentBackground(workspaceTheme == "classic" ? .visible : .hidden)
-                .transaction { SiblingReorderAnimation.apply(to: &$0, for: .chapter) }
-            VStack(alignment: .leading, spacing: 5) {
-                Label(store.displayedSaveStatus, systemImage: store.hasUnsavedChanges ? "circle.dotted" : "checkmark.circle")
-                    .font(.caption).foregroundStyle(store.hasUnsavedChanges ? AnyShapeStyle(Color.orange) : sidebarSecondary)
-                ForEach(BackupDestination.allCases) { destination in
-                    if store.backupFolder(for: destination) != nil {
-                        VStack(alignment: .leading, spacing: 2) {
-                            if let last = store.lastBackup(for: destination) {
-                                Text("\(destination.title): \(last, style: .relative) ago")
-                            } else { Text("\(destination.title): backup pending") }
-                            Text(store.backupStatus(for: destination)).lineLimit(2)
-                        }.font(.caption2).foregroundStyle(sidebarSecondary)
-                            .help(store.backupStatus(for: destination))
-                    }
+            } icon: { Image(systemName: folder.kind.symbol) }
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .background {
+            if let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "navigation-search-result-\(folder.id)",
+                                                action: choose)
+            }
+        }
+        #endif
+    }
+
+    private func trashedFolderRow(_ node: NoteNode) -> some View {
+        let unsaved = store.showsUnsavedIndicator(for: node.id)
+        return HStack {
+            Label {
+                Text(node.title)
+            } icon: {
+                Image(systemName: node.kind.symbol).overlay(alignment: .topTrailing) {
+                    if unsaved { UnsavedDot(nodeID: node.id, location: "trash-folder").offset(x: 3, y: -2) }
                 }
-                Text("iNotes · local first").font(.caption2)
-                    #if os(macOS)
-                    .foregroundStyle(workspaceTheme == "classic" ? AnyShapeStyle(.tertiary) : sidebarSecondary)
-                    #else
-                    .foregroundStyle(.tertiary)
-                    #endif
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-        }.background { WorkspaceScenery(readableSidebar: true) }.navigationTitle("iNotes")
+            }
+            .accessibilityValue(unsaved ? "Unsaved changes" : "")
+            Spacer()
+            Button("Restore") { store.restore(node.id) }.buttonStyle(.borderless)
+        }
+    }
+
+    private var sidebarStorageStatus: some View {
+        let destinations = BackupDestination.allCases.filter { store.backupFolder(for: $0) != nil }
+        return VStack(alignment: .leading, spacing: 5) {
+            Label(store.displayedSaveStatus, systemImage: store.hasUnsavedChanges ? "circle.dotted" : "checkmark.circle")
+                .font(.caption).foregroundStyle(store.hasUnsavedChanges ? AnyShapeStyle(Color.orange) : sidebarSecondary)
+            if !destinations.isEmpty { Divider() }
+            ForEach(destinations) { destination in
+                VStack(alignment: .leading, spacing: 2) {
+                    if let last = store.lastBackup(for: destination) {
+                        Text("\(destination.title): \(last, style: .relative) ago")
+                    } else { Text("\(destination.title): backup pending") }
+                    Text(store.backupStatus(for: destination)).lineLimit(2)
+                }
+                .font(.caption2).foregroundStyle(sidebarSecondary)
+                .help(store.backupStatus(for: destination))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 10))
+        .padding([.horizontal, .bottom], 9)
+    }
+
+    private var scopedTrash: [NoteNode] {
+        let ids = workbookID.map { store.library.subtreeIDs(rootID: $0) }
+        return store.library.nodes.filter { $0.isTrashed && (ids?.contains($0.id) ?? true) }
     }
 
     private func parentIsVisible(_ node: NoteNode) -> Bool {
@@ -1005,25 +1401,42 @@ struct ContentView: View {
     }
 
     private func folderRow(_ node: NoteNode) -> some View {
-        FolderTreeRow(node: node, expandedFolderIDs: $expandedFolderIDs,
-                      choose: { store.chooseFolder($0, directPagesOnly: true) }, request: { nameRequest = $0 })
+        FolderTreeRow(node: node, expandedFolderIDs: $expandedFolderIDs, selectedFolderID: folderID,
+                      choose: chooseFolder, request: { nameRequest = $0 })
     }
 
     private func searchField(focused: Bool) -> some View {
-        HStack {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        let label = workbookID == nil ? "Search all notes" : focused ? "Search workbook" : "Search page contents"
+        let hint = workbookID != nil && focused ? "Search workbook, chapter and topic names or page tags" : label
+        let identifier = focused ? "workspace-search" : "browse-pages-search"
+        let binding = focused ? Binding(get: { search }, set: { search = $0 })
+            : Binding(get: { browserQuery }, set: { browserQuery = $0 })
+        return HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             if focused {
-                TextField("Search all notes", text: $store.search).textFieldStyle(.plain).focused($searchFocused)
-                    .accessibilityLabel("Search all notes")
+                TextField(label, text: binding).textFieldStyle(.plain).focused($searchFocused)
+                    .accessibilityLabel(label).accessibilityHint(hint).help(hint)
+                    .accessibilityIdentifier(identifier)
             } else {
-                TextField("Search all notes", text: $store.search).textFieldStyle(.plain)
-                    .accessibilityLabel("Search all notes")
+                TextField(label, text: binding).textFieldStyle(.plain)
+                    .accessibilityLabel(label).accessibilityIdentifier(identifier)
             }
-            if !store.search.isEmpty {
-                Button { store.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+            if !binding.wrappedValue.isEmpty {
+                Button { binding.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear search")
             }
-        }.padding(12).background(.quaternary.opacity(0.35))
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 10))
+        #if os(macOS)
+        .background {
+            if let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: identifier, value: binding.wrappedValue,
+                                                setText: { binding.wrappedValue = $0 })
+            }
+        }
+        #endif
+        .padding(.horizontal, 9).padding(.top, 9).padding(.bottom, 4)
     }
 
     private static let carouselHeight: CGFloat = 50
@@ -1034,11 +1447,11 @@ struct ContentView: View {
     #endif
 
     private var usesHoverNavigation: Bool {
-        presentation.sheetsVisible && pageNavigationMode == .hover && store.selectedSheet != nil
+        presentation.sheetsVisible && pageNavigationMode == .hover && selectedSheet != nil
     }
 
-    private var reservesNavigationSpace: Bool {
-        store.selectedSheet == nil || (presentation.sheetsVisible && pageNavigationMode == .pinned)
+    private var showsPinnedNavigation: Bool {
+        selectedSheet == nil || (presentation.sheetsVisible && pageNavigationMode == .pinned)
     }
 
     private var navigationIsRevealed: Bool {
@@ -1071,7 +1484,7 @@ struct ContentView: View {
     /// search inside the popover changes the selection to or from an empty page.
     private func bottomPageNavigation(zoom: PageZoomSession?) -> some View {
         ZStack(alignment: .bottom) {
-            if reservesNavigationSpace || (usesHoverNavigation && navigationIsRevealed) {
+            if showsPinnedNavigation || (usesHoverNavigation && navigationIsRevealed) {
                 pageCarousel(zoom: zoom)
             }
             if usesHoverNavigation {
@@ -1082,7 +1495,13 @@ struct ContentView: View {
                         } else {
                             Capsule().fill(.secondary).frame(width: 28, height: 3)
                                 .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(.regularMaterial, in: Capsule())
+                                .background {
+                                    if presentation.floatsWorkbookPanes {
+                                        Color.clear.floatingWorkspaceGlass(in: Capsule(), tint: solidPanel) {
+                                            Capsule().fill(.regularMaterial)
+                                        }.allowsHitTesting(false)
+                                    } else { Capsule().fill(.regularMaterial) }
+                                }
                         }
                     }
                         .frame(width: navigationIsRevealed ? 36 : 56,
@@ -1126,14 +1545,14 @@ struct ContentView: View {
             #endif
             let zoomWidth: CGFloat = zoom == nil ? 0 : compactZoom ? 72 : trackGroupWidth + PageZoomSlider.stepButtonsWidth
             let pageWidth = geometry.size.width - (usesHoverNavigation ? 168 : 128) - zoomWidth - (zoom == nil ? 0 : 4)
-            let strip = PageStripLayout(count: sheets.count, selectedIndex: sheets.firstIndex { $0.id == store.sheetID } ?? 0,
+            let strip = PageStripLayout(count: sheets.count, selectedIndex: sheets.firstIndex { $0.id == sheetID } ?? 0,
                                        availableWidth: pageWidth, largestNumber: sheets.lazy.compactMap(\.sheetNumber).max() ?? 1)
-            let browserShowsUnsaved = strip.visibleRange.isEmpty && store.sheetID.map { store.showsUnsavedIndicator(for: $0) } == true
+            let browserShowsUnsaved = strip.visibleRange.isEmpty && sheetID.map { store.showsUnsavedIndicator(for: $0) } == true
             HStack(spacing: 4) {
                 Button(action: togglePageBrowser) {
                     Image(systemName: "square.grid.2x2")
                         .overlay(alignment: .topTrailing) {
-                            if browserShowsUnsaved, let id = store.sheetID {
+                            if browserShowsUnsaved, let id = sheetID {
                                 UnsavedDot(nodeID: id, location: "browser-button").offset(x: 3, y: -2)
                             }
                         }
@@ -1174,7 +1593,7 @@ struct ContentView: View {
                     .transaction { SiblingReorderAnimation.apply(to: &$0, for: .sheet) }
                 }
                 if sheets.isEmpty {
-                    Text(store.filter == .trash ? "Trash is empty" : !store.search.isEmpty ? "No matching pages" : store.filter == .favorites ? "No favorite pages" : "No pages here")
+                    Text(filter == .trash ? "Trash is empty" : !search.isEmpty ? "No matching pages" : filter == .favorites ? "No favorite pages" : "No pages here")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Button(action: addPage) {
@@ -1227,13 +1646,19 @@ struct ContentView: View {
         }
         .frame(height: 44)
         .padding(.horizontal, 8).padding(.vertical, 3)
-        #if os(macOS)
-        .background(usesHoverNavigation && presentation.pageScrollerClearance > 0
-                    ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : AnyShapeStyle(.bar))
-        #else
-        .background(.bar)
-        #endif
-        .overlay(alignment: .top) { Divider() }
+        .background {
+            let shape = RoundedRectangle(cornerRadius: workbookID == nil ? 0 : 15, style: .continuous)
+            if presentation.floatsWorkbookPanes {
+                Color.clear.floatingWorkspaceGlass(in: shape, tint: solidPanel) { shape.fill(pageBarMaterial) }
+                    .allowsHitTesting(false)
+            } else { shape.fill(pageBarMaterial) }
+        }
+        .overlay(alignment: .top) {
+            if workbookID == nil { Divider() }
+            else { RoundedRectangle(cornerRadius: 15).strokeBorder(.quaternary, lineWidth: 1).allowsHitTesting(false) }
+        }
+        .shadow(color: .black.opacity(presentation.floatsWorkbookPanes ? 0.2 : 0), radius: 5, x: 0, y: 2)
+        .padding(.horizontal, presentation.floatsWorkbookPanes ? 11 : workbookID == nil ? 0 : 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("page-carousel")
         .background {
@@ -1246,13 +1671,22 @@ struct ContentView: View {
         }
     }
 
+    private var pageBarMaterial: AnyShapeStyle {
+        #if os(macOS)
+        if !presentation.floatsWorkbookPanes && usesHoverNavigation && presentation.pageScrollerClearance > 0 {
+            return AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+        }
+        #endif
+        return AnyShapeStyle(.bar)
+    }
+
     private func togglePageBrowser() { showPageBrowser.toggle() }
 
     private func pageRangeButton(forward: Bool, destination: NoteNode?) -> some View {
         let label = forward ? "Next group of pages" : "Previous group of pages"
         let identifier = forward ? "page-range-next" : "page-range-previous"
         return Button {
-            if let destination { store.sheetID = destination.id; showPageBrowser = false }
+            if let destination { sheetID = destination.id; showPageBrowser = false }
         } label: {
             Image(systemName: forward ? "chevron.forward.2" : "chevron.backward.2")
                 .font(.system(size: 11, weight: .semibold))
@@ -1276,7 +1710,7 @@ struct ContentView: View {
     }
 
     private func pageDot(_ sheet: NoteNode, layout: PageStripLayout) -> some View {
-        let selected = store.sheetID == sheet.id
+        let selected = sheetID == sheet.id
         let unsaved = store.showsUnsavedIndicator(for: sheet.id)
         let selection = selected ? "Current page" : "Not selected"
         let status = unsaved ? selection + ", unsaved changes" : selection
@@ -1284,7 +1718,7 @@ struct ContentView: View {
         let opensBrowser = selected && layout.usesBrowserShortcut
         let choosePage = {
             if opensBrowser { togglePageBrowser() }
-            else { store.sheetID = sheet.id; showPageBrowser = false }
+            else { sheetID = sheet.id; showPageBrowser = false }
         }
         let label: String = sheet.title.isEmpty ? pageNumber : pageNumber + ", " + sheet.displayTitle
         return Button(action: choosePage) {
@@ -1308,7 +1742,7 @@ struct ContentView: View {
         }.buttonStyle(.plain)
             .id(sheet.id)
             .help(opensBrowser ? "Browse pages" : sheet.displayTitle + " · " + store.breadcrumb(sheet.parentID)
-                  + (store.canReorderSiblings ? " · Drag to reorder pages" : ""))
+                  + (canReorderSiblings ? " · Drag to reorder pages" : ""))
             .accessibilityLabel(label)
             .accessibilityHint(opensBrowser ? "Browse pages" : "")
             .accessibilityValue(status)
@@ -1331,52 +1765,53 @@ struct ContentView: View {
     /// Numbered dots belong to one immediate chapter/topic. The browser and
     /// sidebar results provide navigation across parents without repeated 1s.
     private var carouselSheets: [NoteNode] {
-        let pages = store.visibleSheets
-        guard let parent = store.selectedSheet?.parentID ?? store.folderID else { return [] }
+        let pages = visibleSheets
+        guard let parent = selectedSheet?.parentID ?? folderID else { return [] }
         return pages.filter { $0.parentID == parent }
     }
 
     private func reconcilePageSelection() {
         // Clearing the cache can also change the search and visible page list.
         // Keep the empty landing screen until the user chooses where to go.
-        if store.sheetID == nil, store.folderID == nil, store.filter == .all,
-           store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-        let pages = store.visibleSheets
-        if let selected = store.sheetID, pages.contains(where: { $0.id == selected }) { return }
-        if store.filter == .all, store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let parent = store.folderID {
-            store.sheetID = pages.first { $0.parentID == parent }?.id
-        } else { store.sheetID = pages.first?.id }
+        let filteringPages = workbookID == nil && hasSearchQuery
+        if sheetID == nil, folderID == nil, filter == .all, !filteringPages { return }
+        let pages = visibleSheets
+        if let selected = sheetID, pages.contains(where: { $0.id == selected }) { return }
+        if filter == .all, !filteringPages, let parent = folderID {
+            sheetID = pages.first { $0.parentID == parent }?.id
+        } else { sheetID = pages.first?.id }
     }
 
     private var pageCreationParent: UUID? {
-        guard store.filter != .trash else { return nil }
+        guard filter != .trash else { return nil }
         let folders = store.folders
-        if let sheet = store.selectedSheet, !sheet.isTrashed,
+        if let sheet = selectedSheet, !sheet.isTrashed,
            let parent = folders.first(where: { $0.id == sheet.parentID && ($0.kind == .chapter || $0.kind == .topic) }) {
             return parent.id
         }
-        guard store.filter == .all, store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let parent = folders.first(where: { $0.id == store.folderID && ($0.kind == .chapter || $0.kind == .topic) }) else { return nil }
+        guard filter == .all, search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let parent = folders.first(where: { $0.id == folderID && ($0.kind == .chapter || $0.kind == .topic) }) else { return nil }
         return parent.id
     }
 
     private var emptyPageTitle: String {
-        if !store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matching pages" }
-        if store.filter == .trash { return "Trash is empty" }
-        if store.filter == .favorites { return "No favorite pages" }
+        if searchingWorkbook { return "Choose a search result" }
+        if hasSearchQuery { return "No matching pages" }
+        if filter == .trash { return "Trash is empty" }
+        if filter == .favorites { return "No favorite pages" }
         return pageCreationParent == nil ? "Choose a chapter or topic" : "Room for a new idea"
     }
 
     private var emptyPageDescription: String {
-        if !store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Try another search or clear it to return to your pages." }
-        if store.filter == .trash { return "Deleted pages appear here until you restore them or empty Trash." }
-        if store.filter == .favorites { return "Mark a page as a favorite to find it here." }
+        if searchingWorkbook { return "Open a chapter, topic, or tagged page from the sidebar." }
+        if hasSearchQuery { return "Try another search or clear it to return to your pages." }
+        if filter == .trash { return "Deleted pages appear here until you restore them or empty Trash." }
+        if filter == .favorites { return "Mark a page as a favorite to find it here." }
         if pageCreationParent != nil { return "Use the + below to add this chapter or topic's first page. Browse pages also shows its nested topics." }
         return "Choose a chapter or topic in the sidebar to add a page, or browse this notebook's existing pages below."
     }
 
-    @ViewBuilder private func pageActions(_ sheet: NoteNode) -> some View {
+    @ViewBuilder private func pageActions(_ sheet: NoteNode, inBrowser: Bool = false) -> some View {
         if sheet.isTrashed { Button("Restore page") { store.restore(sheet.id) } }
         else {
             Button(sheet.isFavorite ? "Remove from favorites" : "Add to favorites") { store.update(sheet.id) { $0.isFavorite.toggle() } }
@@ -1384,21 +1819,27 @@ struct ContentView: View {
                 showPageBrowser = false
                 nameRequest = NameRequest(kind: .sheet, renameID: sheet.id, title: sheet.title)
             }
-            Button("Duplicate") { store.duplicate(sheet.id) }
+            Button("Duplicate") {
+                if let id = store.duplicate(sheet.id, selectInLegacyWorkspace: workbookID == nil), workbookID != nil {
+                    sheetID = id
+                }
+            }
             Button("Save page as template…") {
                 showPageBrowser = false
                 templateRequest = .save(pageID: sheet.id)
             }
             MoveMenu(node: sheet)
-            Button("Move earlier") { movePage(sheet, later: false) }.disabled(!canMovePage(sheet, later: false))
-            Button("Move later") { movePage(sheet, later: true) }.disabled(!canMovePage(sheet, later: true))
+            Button("Move earlier") { movePage(sheet, later: false, inBrowser: inBrowser) }
+                .disabled(!canMovePage(sheet, later: false, inBrowser: inBrowser))
+            Button("Move later") { movePage(sheet, later: true, inBrowser: inBrowser) }
+                .disabled(!canMovePage(sheet, later: true, inBrowser: inBrowser))
             Divider()
             Button("Move to Trash", role: .destructive) { store.trash(sheet.id) }
         }
     }
 
-    private func canMovePage(_ sheet: NoteNode, later: Bool) -> Bool {
-        guard store.filter == .all, store.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+    private func canMovePage(_ sheet: NoteNode, later: Bool, inBrowser: Bool) -> Bool {
+        guard filter == .all, !hasSearchQuery, !(inBrowser && hasBrowserQuery),
               let parent = sheet.parentID else { return false }
         let pages = store.library.children(of: parent).filter { $0.kind == .sheet }
         guard let index = pages.firstIndex(where: { $0.id == sheet.id }) else { return false }
@@ -1406,8 +1847,8 @@ struct ContentView: View {
         return pages.indices.contains(adjacent)
     }
 
-    private func movePage(_ sheet: NoteNode, later: Bool) {
-        guard canMovePage(sheet, later: later), let parent = sheet.parentID else { return }
+    private func movePage(_ sheet: NoteNode, later: Bool, inBrowser: Bool) {
+        guard canMovePage(sheet, later: later, inBrowser: inBrowser), let parent = sheet.parentID else { return }
         let pages = store.library.children(of: parent).filter { $0.kind == .sheet }
         guard let index = pages.firstIndex(where: { $0.id == sheet.id }) else { return }
         let target = later ? (pages.indices.contains(index + 2) ? pages[index + 2].id : nil) : pages[index - 1].id
@@ -1415,7 +1856,8 @@ struct ContentView: View {
     }
 
     private var sheetList: some View {
-        VStack(spacing: 0) {
+        let pages = browserSheets
+        return VStack(spacing: 0) {
             HStack {
                 Text("Browse pages").font(.headline)
                 Spacer()
@@ -1425,35 +1867,39 @@ struct ContentView: View {
             // Native list highlighting can change at mouse-down. Activate only
             // on a completed click or Return so a drag keeps this popover open.
             List(selection: $browserSelection) {
-                ForEach(store.visibleSheets) { sheet in
+                ForEach(pages) { sheet in
                     browserRow(sheet)
                         .tag(sheet.id)
                 }
             }
             .listStyle(.inset).scrollContentBackground(workspaceTheme == "classic" ? .visible : .hidden)
             .transaction { SiblingReorderAnimation.apply(to: &$0, for: .sheet) }
-            .onChange(of: store.sheetID, initial: true) { _, selected in browserSelection = selected }
+            .onChange(of: sheetID, initial: true) { _, selected in browserSelection = selected }
             .onKeyPress(.return) {
-                guard let id = browserSelection, store.visibleSheets.contains(where: { $0.id == id }) else { return .ignored }
+                guard let id = browserSelection, pages.contains(where: { $0.id == id }) else { return .ignored }
                 chooseBrowserPage(id)
                 return .handled
             }
-            if store.visibleSheets.isEmpty {
-                Text(store.filter == .trash ? "Trash is empty" : store.search.isEmpty ? "No pages here yet" : "No matching notes")
+            if pages.isEmpty {
+                Text(hasBrowserQuery ? "No matching notes" : filter == .trash ? "Trash is empty" : "No pages here yet")
                     .font(.callout).foregroundStyle(.secondary).padding()
             }
             HStack {
-                let count = store.visibleSheets.count
+                let count = pages.count
                 Text(count == 1 ? "1 page" : "\(count) pages").font(.caption).foregroundStyle(.secondary)
                 Spacer()
             }.padding(12)
         }
         .background { WorkspaceScenery() }
-        .navigationTitle(store.search.isEmpty ? (store.library.node(id: store.folderID ?? UUID())?.title ?? store.filter.rawValue) : "Search results")
+        .navigationTitle(hasBrowserQuery ? "Search results" : (folderID.flatMap(store.library.node(id:))?.title ?? filter.rawValue))
+        .environment(\.workbookWorkspace, workbookWorkspace(inBrowser: true))
     }
 
     private func chooseBrowserPage(_ id: UUID) {
-        store.sheetID = id
+        if workbookID != nil, filter == .all, hasBrowserQuery, let sheet = store.library.node(id: id) {
+            folderID = sheet.parentID
+        }
+        sheetID = id
         showPageBrowser = false
     }
 
@@ -1502,7 +1948,15 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu { pageActions(sheet) }
+        .contextMenu { pageActions(sheet, inBrowser: true) }
+        #if os(macOS)
+        .background {
+            if let diagnosticControls {
+                WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "browse-pages-result-\(sheet.id)",
+                                                action: choose)
+            }
+        }
+        #endif
         .modifier(SiblingReorderTarget(id: sheet.id, parentID: sheet.parentID, surface: .browser,
                                        title: sheet.displayTitle, click: choose))
     }
@@ -1522,8 +1976,86 @@ struct ContentView: View {
 
     private func newSheet() {
         guard let target = pageCreationParent else { return }
+        createPage(in: target, using: .workbookDefault)
+    }
+
+    private func createPage(in parent: UUID, using choice: NewPageTemplateChoice) {
         showPageBrowser = false
-        store.create(.sheet, parent: target)
+        if let id = store.create(.sheet, parent: parent, usingTemplate: choice, selectInLegacyWorkspace: workbookID == nil),
+           workbookID != nil {
+            filter = .all; search = ""; folderID = parent; sheetID = id
+        }
+    }
+
+    private func createFolder(_ kind: NoteKind, title: String, parent: UUID?) {
+        if let id = store.create(kind, title: title, parent: parent, selectInLegacyWorkspace: workbookID == nil),
+           workbookID != nil {
+            filter = .all; search = ""; folderID = id; sheetID = nil
+        }
+    }
+
+    private func chooseFolder(_ id: UUID) {
+        if workbookID == nil {
+            store.chooseFolder(id, directPagesOnly: true)
+        } else {
+            folderID = id; filter = .all; search = ""
+            sheetID = store.library.children(of: id).first { $0.kind == .sheet }?.id
+        }
+    }
+
+    private func move(_ id: UUID, _ parent: UUID) {
+        guard store.move(id, to: parent, selectInLegacyWorkspace: false) else { return }
+        filter = .all; search = ""; folderID = parent
+        sheetID = store.library.node(id: id)?.kind == .sheet ? id : visibleSheets.first?.id
+    }
+
+    private func restoreWorkbookSelection() {
+        guard let workbookID, !restoredWorkbook else { return }
+        restoredWorkbook = true
+        expandedFolderIDs.insert(workbookID)
+        if let id = store.cachedWorkspacePage(for: workbookID), let page = store.library.node(id: id) {
+            folderID = page.parentID
+            scopedSheetID = id
+        }
+    }
+
+    private func resetNavigationChrome() {
+        expandedFolderIDs = Set([workbookID].compactMap { $0 })
+        showPageBrowser = false
+        browserSelection = nil
+    }
+
+    private func clearWorkspaceSelection() {
+        guard let workbookID else { store.clearWorkspaceCache(); return }
+        guard store.clearWorkspacePage(for: workbookID) else { return }
+        search = ""; filter = .all; folderID = nil; sheetID = nil
+        resetNavigationChrome()
+    }
+
+    private func focusWorkbookSearch() {
+        presentation.fullPage = false
+        columnVisibility = .all
+        showPageBrowser = false
+        #if os(macOS)
+        if presentation.floatsWorkbookPanes { floatingSidebarVisible = true }
+        #endif
+        searchFocused = true
+    }
+
+    private func exportWorkbook(_ workbookID: UUID) {
+        let snapshot = store.library
+        Task { @MainActor in
+            do {
+                let bytes = try await Task.detached(priority: .userInitiated) {
+                    guard let workbook = snapshot.workbookSnapshots(among: [workbookID]).first?.library else {
+                        throw LibraryError.nodeNotFound
+                    }
+                    return try LibraryArchive.encode(workbook)
+                }.value
+                exportDocument = BackupDocument(data: bytes)
+                showExporter = true
+            } catch { store.errorMessage = error.localizedDescription }
+        }
     }
 
     private func exportLibrary() {
@@ -1551,6 +2083,7 @@ struct FolderTreeRow: View {
     @AppStorage("workspaceTheme") private var workspaceTheme = "classic"
     var node: NoteNode
     @Binding var expandedFolderIDs: Set<UUID>
+    var selectedFolderID: UUID?
     var choose: (UUID) -> Void
     var request: (NameRequest) -> Void
     private var expansion: Binding<Bool> {
@@ -1568,7 +2101,8 @@ struct FolderTreeRow: View {
         let unsaved = store.showsUnsavedIndicator(for: node.id)
         DisclosureGroup(isExpanded: expansion) {
             ForEach(store.children(node.id)) { child in
-                FolderTreeRow(node: child, expandedFolderIDs: $expandedFolderIDs, choose: choose, request: request)
+                FolderTreeRow(node: child, expandedFolderIDs: $expandedFolderIDs, selectedFolderID: selectedFolderID,
+                              choose: choose, request: request)
             }
         } label: {
             HStack(spacing: 4) {
@@ -1580,11 +2114,11 @@ struct FolderTreeRow: View {
                                 if unsaved { UnsavedDot(nodeID: node.id, location: "folder").offset(x: 3, y: -2) }
                             }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(node.title).lineLimit(1).fontWeight(store.folderID == node.id ? .semibold : .regular)
+                            Text(node.title).lineLimit(1).fontWeight(selectedFolderID == node.id ? .semibold : .regular)
                             Text(node.kind.displayName).font(.caption2).foregroundStyle(sidebarSecondary)
                         }
                         Spacer(minLength: 0)
-                    }.foregroundStyle(store.folderID == node.id ? Color.accentColor : Color.primary)
+                    }.foregroundStyle(selectedFolderID == node.id ? Color.accentColor : Color.primary)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).padding(.vertical, 4)
                     .accessibilityLabel("\(node.kind.displayName): \(node.title)")
@@ -1606,6 +2140,14 @@ struct FolderTreeRow: View {
                         Divider()
                         Button("Move to Trash", role: .destructive) { store.trash(node.id) }
                     }
+                    #if os(macOS)
+                    .background {
+                        if let diagnosticControls {
+                            WorkspaceDiagnosticControlProbe(controls: diagnosticControls,
+                                identifier: "workspace-folder-\(node.id)", action: chooseRow)
+                        }
+                    }
+                    #endif
                     .modifier(SiblingReorderTarget(id: node.id, parentID: node.kind == .chapter ? node.parentID : nil,
                                                    surface: .chapter, title: node.title, click: chooseRow))
                 Button {
@@ -1635,18 +2177,24 @@ struct FolderTreeRow: View {
 
 struct MoveMenu: View {
     @EnvironmentObject private var store: NotesStore
+    @Environment(\.workbookWorkspace) private var workspace
     let node: NoteNode
     private var destinations: [NoteNode] {
-        store.folders.filter { destination in
+        let scope = workspace.map { store.library.subtreeIDs(rootID: $0.workbookID) }
+        return store.folders.filter { destination in
+            (scope?.contains(destination.id) ?? true) &&
             destination.id != node.parentID && !store.isDescendant(destination.id, of: node.id) &&
             (node.kind == .chapter ? destination.kind == .workbook : (node.kind == .sheet || node.kind == .topic) && destination.kind != .workbook)
         }
     }
     var body: some View {
-        if node.kind != .workbook {
+        if node.kind != .workbook && (node.kind != .chapter || workspace == nil) {
             Menu("Move to") {
                 ForEach(destinations) { folder in
-                    Button(store.breadcrumb(folder.id)) { store.move(node.id, to: folder.id) }
+                    Button(store.breadcrumb(folder.id)) {
+                        if let workspace { workspace.move(node.id, folder.id) }
+                        else { store.move(node.id, to: folder.id) }
+                    }
                 }
                 if destinations.isEmpty { Text("No other destinations") }
             }
@@ -1739,7 +2287,7 @@ struct StorageInfoView: View {
             Label("Your notes, close to home", systemImage: "externaldrive.badge.checkmark").font(.title2.weight(.semibold))
             Text(store.autoSaveEnabled ? "Auto Save is on for this device."
                  : "Auto Save is off. Choose Save or press ⌘S before leaving iNotes.")
-            Text("Local saves keep a previous version for recovery. Connected folders automatically back up saved changes. Choose Back up now or export a library backup to copy your current edits.")
+            Text("Version History lets you preview earlier saves and recover a page or workbook as a copy. Local saves also keep a previous library file for recovery.")
             ForEach([BackupDestination.iCloudDrive, .googleDrive]) { destination in
                 VStack(alignment: .leading, spacing: 5) {
                     Label("Backups to \(destination.title)", systemImage: destination.symbol).font(.headline)
@@ -1752,9 +2300,10 @@ struct StorageInfoView: View {
             #else
             Text("Use Automatic backups in the toolbar, choose a service, then select its folder in Files. Enable iCloud Drive or the Google Drive Files location first. Automatic backups start after connecting; Google Drive continues independently when iCloud Drive is unavailable. Some providers may ask you to reconnect their folder after restarting.")
             #endif
-            Text("After changes, iNotes backs up at most once per minute and on normal quit, skipping identical copies. Automatic backups and Back up now share a rotating history: the latest 5 copies, up to 7 daily and 4 weekly copies, targeting 500 MiB per local library and destination. Older history is removed only after a current copy is verified; the newest two valid copies are kept. Files that cannot be safely removed are kept with a warning and may leave history above this budget. Export a library backup to keep a permanent copy.").font(.callout)
-            Text("Backups from earlier versions stay untouched until you select Review older backups in the destination menu. Failed writes retry independently. The provider handles uploads; a successful folder write does not confirm cloud delivery.").font(.callout)
-            Text("To transfer notes between devices, import an .inotes backup. Import adds a separate copy with new identifiers. Backups do not merge concurrent edits automatically.").font(.callout)
+            Text("Each workbook keeps its own history on this device and at each connected destination. iNotes checks for new versions two minutes after saved changes and skips unchanged workbooks. Choose Save Version Now on this device or Back up now for a connected folder to record the latest local save.").font(.callout)
+            Text("Each workbook can keep up to 20 recent revisions and the last available revision from each of the past 10 completed UTC days and 12 completed UTC months. The 500 MiB target is shared across workbooks at each destination. iNotes protects the two newest verified revisions per workbook, then gives space to monthly, daily and additional recent revisions. Protected revisions or unavailable files can leave history above target.").font(.callout)
+            Text("Earlier backup archives stay in their original folders. Review older backups shows eligible archives at the top level of iNotes Backups. Folder writes retry independently. The provider handles cloud uploads after iNotes saves to the folder.").font(.callout)
+            Text("To transfer notes between devices, export a library backup and import the .inotes file on the other device. Import adds a separate copy with new identifiers.").font(.callout)
             Text("Attachments are embedded in the portable archive. The library limit is 64 MiB; individual attachments are limited to 10 MiB. Text and ink share one page. Rich text, paper style, portable pen paths, and native PencilKit data are preserved; advanced PencilKit tools can look different on Mac.").font(.caption).foregroundStyle(.secondary)
             Text("iNotes \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development") · Open source under the MIT license")
                 .font(.caption).foregroundStyle(.secondary)
@@ -1785,7 +2334,7 @@ struct BackupCleanupView: View {
             Text("Review older backups").font(.title2.weight(.semibold))
             Text("\(destination.title) · \(preview?.folderURL.lastPathComponent ?? store.backupFolder(for: destination)?.lastPathComponent ?? "Backup folder")")
                 .font(.headline)
-            Text("These copies were made before automatic rotation. They may include manual backups or copies from another device. Select only copies you no longer need. The two newest valid copies are kept for recovery.")
+            Text("This review lists eligible older archives at the top level of iNotes Backups. Select only copies you no longer need. The two newest valid copies are kept for recovery.")
                 .font(.callout)
             if isBusy { ProgressView("Checking backups…").controlSize(.small) }
             if let warning = preview?.warning { Text(warning).font(.callout).foregroundStyle(.orange) }
@@ -1793,7 +2342,7 @@ struct BackupCleanupView: View {
             if let resultMessage { Text(resultMessage).font(.callout) }
             if let preview {
                 if preview.entries.isEmpty {
-                    Text("No older backup copies were found. New automatic backups rotate on their own.")
+                    Text("No eligible older archives were found in iNotes Backups.")
                         .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
                 } else {
                     List(preview.entries) { entry in

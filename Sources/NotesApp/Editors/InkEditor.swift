@@ -4,6 +4,15 @@ import NotesCore
 enum InkTool: String, CaseIterable { case text, textBox, select, lasso, diagram, pen, line, pencil, marker, highlighter, eraser }
 enum InkPaper: String, CaseIterable { case blank, ruled, dotted, grid }
 
+enum InkSmoothing {
+    static let range = 0...10
+    static let defaultLevel = 4
+
+    static func level(_ value: Int) -> Int {
+        min(range.upperBound, max(range.lowerBound, value))
+    }
+}
+
 enum PageSelectionCommand: String, CaseIterable {
     case copy, cut, paste, delete, duplicate, selectAll, clear, undo, redo
 }
@@ -13,6 +22,11 @@ extension Notification.Name {
 }
 
 enum InkLineGeometry {
+    /// Straight lines use the nominal nib width throughout the gesture.
+    static func fixedWidthPoint(_ point: InkPoint) -> InkPoint {
+        InkPoint(x: point.x, y: point.y, pressure: 1)
+    }
+
     /// Small deviations snap to table axes; Shift can force the closest axis.
     static func snappedEnd(start: InkPoint, end: InkPoint, forceAxis: Bool = false) -> InkPoint {
         var snapped = end
@@ -319,7 +333,7 @@ enum InkRenderer {
 
     private static func draw(_ stroke: InkStroke, theme: PageTheme, segments: Range<Int>? = nil) {
         guard let first = stroke.points.first, first.x.isFinite, first.y.isFinite else { return }
-        let inkColor = color(theme.resolvedInkHex(stroke.colorHex))
+        let inkColor = color(theme.resolvedDrawingHex(stroke.colorHex))
         let highlighterAlpha: CGFloat = theme.isDark ? 0.36 : 0.25
         let baseWidth = (stroke.width.isFinite ? max(0.5, min(100, stroke.width)) : 2.5) * stroke.style.widthMultiplier
         if stroke.points.count == 1 {
@@ -398,6 +412,27 @@ enum InkRenderer {
     }
 }
 
+private extension InkStroke {
+    mutating func appendFreehandPoint(_ tip: InkPoint, smoothingScale: Double) {
+        // Keep the live tip raw. Once it has two neighbors, an interior
+        // sample can move slightly toward their chord without delaying input.
+        defer { points.append(tip) }
+        guard smoothingScale > 0, points.count >= 2 else { return }
+        let index = points.count - 1
+        let a = points[index - 1], b = points[index]
+        let ux = b.x - a.x, uy = b.y - a.y, vx = tip.x - b.x, vy = tip.y - b.y
+        guard ux * ux + uy * uy <= 64, vx * vx + vy * vy <= 64,
+              ux * vx + uy * vy > 0 else { return } // Preserve sparse samples and sharp turns.
+        let dx = tip.x - a.x, dy = tip.y - a.y
+        let length = hypot(dx, dy)
+        let nx = -dy / length, ny = dx / length
+        let cap = 0.26 * smoothingScale
+        let correction = max(-cap, min(cap, 0.18 * smoothingScale * (ux * nx + uy * ny)))
+        points[index].x -= correction * nx
+        points[index].y -= correction * ny
+    }
+}
+
 @MainActor
 final class InkDocumentView: NSView {
     private static let maximumGesturePoints = 100_000
@@ -413,6 +448,7 @@ final class InkDocumentView: NSView {
     var colorHex = "#314D43" { didSet { if colorHex != oldValue { invalidateTipCursor() } } }
     var lineWidth: Double = InkNibPreset.defaultWidth(for: .pen) { didSet { if lineWidth != oldValue { invalidateTipCursor() } } }
     var linePattern: LinePattern = .solid
+    var penSmoothing = InkSmoothing.defaultLevel
     var tool: InkTool = .pen { didSet { if tool != oldValue { invalidateTipCursor() } } }
     var paper: InkPaper = .dotted
     var theme: PageTheme = .light {
@@ -440,6 +476,7 @@ final class InkDocumentView: NSView {
     }
     private(set) var isDrawing = false
     private var activeStroke: InkStroke?
+    private var activeSmoothingScale = 1.0
     private var isLineGesture = false
     private var beforeGesture: [InkStroke] = []
     private var tabletEraserInProximity = false
@@ -476,7 +513,7 @@ final class InkDocumentView: NSView {
         super.updateTrackingAreas()
         if showsTipCursor {
             let area = NSTrackingArea(rect: .zero,
-                                      options: [.cursorUpdate, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                      options: [.cursorUpdate, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .enabledDuringMouseDrag],
                                       owner: self, userInfo: nil)
             addTrackingArea(area)
             tipTrackingArea = area
@@ -484,13 +521,22 @@ final class InkDocumentView: NSView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if showsTipCursor { tipCursor().set() }
+        if showsTipCursor { (isInPaperGutter(event) ? .arrow : tipCursor()).set() }
         else { super.cursorUpdate(with: event) }
     }
 
     override func mouseEntered(with event: NSEvent) {
-        if showsTipCursor { tipCursor().set() }
+        if showsTipCursor { (isInPaperGutter(event) ? .arrow : tipCursor()).set() }
         else { super.mouseEntered(with: event) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if showsTipCursor && isInPaperGutter(event) { NSCursor.arrow.set() }
+        else { super.mouseExited(with: event) }
+    }
+
+    private func isInPaperGutter(_ event: NSEvent) -> Bool {
+        (superview as? UnifiedMacPageView)?.isInPaperGutter(at: event.locationInWindow) == true
     }
 
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); observeMagnification() }
@@ -511,11 +557,11 @@ final class InkDocumentView: NSView {
     private func invalidateTipCursor() {
         window?.invalidateCursorRects(for: self)
         onTipCursorChange?()
-        if showsTipCursor, let window, window.isKeyWindow,
-           !isHiddenOrHasHiddenAncestor,
-           visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
-            tipCursor().set()
-        }
+        guard showsTipCursor, let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return }
+        let point = window.mouseLocationOutsideOfEventStream
+        guard visibleRect.contains(convert(point, from: nil)),
+              (superview as? UnifiedMacPageView)?.isInPaperGutter(at: point) != true else { return }
+        tipCursor().set()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -531,12 +577,15 @@ final class InkDocumentView: NSView {
         beforeGesture = strokes
         isDrawing = true
         isLineGesture = false
+        // A gesture keeps the preference it started with, including at lift.
+        activeSmoothingScale = Double(InkSmoothing.level(penSmoothing)) / Double(InkSmoothing.defaultLevel)
         let point = inkPoint(event)
         if tool == .eraser || tabletEraserInProximity {
             erase(at: point)
         } else {
             isLineGesture = tool == .line
-            activeStroke = InkStroke(points: [point], colorHex: colorHex, width: lineWidth,
+            let start = isLineGesture ? InkLineGeometry.fixedWidthPoint(point) : point
+            activeStroke = InkStroke(points: [start], colorHex: colorHex, width: lineWidth,
                                      style: InkStyle(rawValue: tool.rawValue) ?? .pen,
                                      linePattern: tool == .line ? linePattern : .solid)
             if let activeStroke, let dot = InkRenderer.bounds(of: activeStroke) {
@@ -558,7 +607,7 @@ final class InkDocumentView: NSView {
             guard let previous = activeStroke?.points.last else { return }
             let distance = hypot(point.x - previous.x, point.y - previous.y)
             guard distance >= 0.4, (activeStroke?.points.count ?? 0) < Self.maximumGesturePoints else { return }
-            activeStroke?.points.append(point)
+            activeStroke?.appendFreehandPoint(point, smoothingScale: activeSmoothingScale)
             invalidateFreehandTip()
         } else {
             erase(at: point)
@@ -568,12 +617,14 @@ final class InkDocumentView: NSView {
     private func invalidateFreehandTip() {
         guard let stroke = activeStroke else { return }
         let count = stroke.points.count
-        let affected = max(1, count - 2)..<count
+        // Moving the preceding sample also changes its neighboring curve tangents.
+        let affected = max(1, count - 3)..<count
         setNeedsDisplay(InkDrawingIndex.paintBounds(of: stroke, segments: affected).insetBy(dx: -8, dy: -8))
     }
 
     override func mouseUp(with event: NSEvent) {
         guard isInputEnabled, isDrawing else { return }
+        defer { if showsTipCursor && isInPaperGutter(event) { NSCursor.arrow.set() } }
         if isLineGesture {
             updateLineEnd(event)
         } else if let last = activeStroke?.points.last,
@@ -581,7 +632,7 @@ final class InkDocumentView: NSView {
             // A fast flick can reach its final position only in the lift event.
             let end = inkPoint(event, fallbackPressure: last.pressure)
             if end.x != last.x || end.y != last.y {
-                activeStroke?.points.append(end)
+                activeStroke?.appendFreehandPoint(end, smoothingScale: activeSmoothingScale)
                 invalidateFreehandTip()
             }
         }
@@ -664,8 +715,8 @@ final class InkDocumentView: NSView {
     private func updateLineEnd(_ event: NSEvent) {
         guard let start = activeStroke?.points.first else { return }
         let oldEnd = activeStroke?.points.last ?? start
-        var end = inkPoint(event, fallbackPressure: oldEnd.pressure)
-        end = InkLineGeometry.snappedEnd(start: start, end: end, forceAxis: event.modifierFlags.contains(.shift))
+        let tip = InkLineGeometry.fixedWidthPoint(inkPoint(event))
+        let end = InkLineGeometry.snappedEnd(start: start, end: tip, forceAxis: event.modifierFlags.contains(.shift))
         activeStroke?.points = [start, end]
         let padding = lineWidth + 8
         let minX = min(start.x, oldEnd.x, end.x), maxX = max(start.x, oldEnd.x, end.x)
@@ -725,7 +776,7 @@ enum InkTipCursor {
         let zoom = magnification.isFinite ? max(0.25, min(4, magnification)) : 1
         let nib = width.isFinite ? max(0.5, min(30, width)) : 2.5
         let diameter = max(2, nib * style.widthMultiplier * Double(zoom))
-        let resolved = theme.resolvedInkHex(colorHex)
+        let resolved = theme.resolvedDrawingHex(colorHex)
         let key = "\(tool.rawValue)|\(resolved)|\(theme.rawValue)|\(diameter)"
         if let index = entries.firstIndex(where: { $0.key == key }) {
             let entry = entries.remove(at: index); entries.append(entry); return entry.cursor
@@ -750,7 +801,8 @@ enum InkTipCursor {
                                                   width: diameter, height: diameter))
             }
             InkRenderer.color(resolved).setFill(); path.fill()
-            (theme.isDark ? NSColor.black : NSColor.white).withAlphaComponent(0.9).setStroke()
+            let outline = theme.isDark && resolved != "#000000" ? NSColor.black : NSColor.white
+            outline.withAlphaComponent(0.9).setStroke()
             path.lineWidth = edge; path.lineJoinStyle = .round; path.stroke()
             return true
         }

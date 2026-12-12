@@ -67,6 +67,8 @@ enum FloatingToolbarDiagnostics {
 
     static func run() throws -> Int {
         var checks = 0
+        WorkspaceNavigationProbe.beginDiagnosticCapture()
+        defer { WorkspaceNavigationProbe.endDiagnosticCapture() }
         func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
             guard condition() else { throw WorkspaceDiagnostics.Failure(description: "Floating toolbar: " + message) }
             checks += 1
@@ -341,7 +343,14 @@ enum FloatingToolbarDiagnostics {
             button("floating.bubble")?.value == "hint" && atSavedCorner()
         }
         presentation.fullPage = false
-        try wait("exiting full-page restores the docked toolbar") { visible("page.history.undo") && !visible("floating.overlay") }
+        // The docked toolbar returns in SwiftUI as soon as presentation changes.
+        // Let the owning AppKit split transition complete before posting the
+        // separate synthetic full-screen events or resizing this same window.
+        try wait("exiting full-page restores the docked toolbar after native completion: \(find(WorkspaceNavigationProbe.self, in: host.view)?.diagnosticsState() ?? "missing probe")") {
+            find(WorkspaceNavigationProbe.self, in: host.view)?.diagnosticsSnapshot().isQuiescent(
+                expectedFullPage: false, expectedSheetsVisible: presentation.sheetsVisible) == true &&
+                visible("page.history.undo") && !visible("floating.overlay")
+        }
         try checkPage("Returning to docked")
         let other = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: true)
         other.isReleasedWhenClosed = false
@@ -416,6 +425,15 @@ enum FloatingToolbarDiagnostics {
         func navigationSettled() -> Bool {
             find(WorkspaceNavigationProbe.self, in: host.view)?.diagnosticsSnapshot().isQuiescent(
                 expectedFullPage: presentation.fullPage, expectedSheetsVisible: true) == true
+        }
+        func navigationState() -> String {
+            let probe = find(WorkspaceNavigationProbe.self, in: host.view)
+            return "\(layoutContext()) handle=\(String(describing: frame(handleID))) "
+                + "handleValue=\(button(handleID)?.value ?? "none") "
+                + "fullPage=\(presentation.fullPage) nativeFullScreen=\(presentation.nativeFullScreen) "
+                + "sheetsVisible=\(presentation.sheetsVisible) clearance=\(presentation.pageScrollerClearance) "
+                + "settled=\(navigationSettled()) probe={\(probe?.diagnosticsState() ?? "missing")} "
+                + "events=\(WorkspaceNavigationProbe.diagnosticsEventTrace().suffix(12))"
         }
         func sameViewport(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
             abs(lhs.minX - rhs.minX) <= 1 && abs(lhs.minY - rhs.minY) <= 1 &&
@@ -558,7 +576,9 @@ enum FloatingToolbarDiagnostics {
         scroll.setMagnification(zoom, centeredAt: CGPoint(x: page.visibleRect.midX, y: page.visibleRect.midY))
         try wait("narrowing the window restores the backing under the open footer") { scrollerBacking(in: scroll) != nil }
         try press(handleID)
-        try wait("closing the overflowing footer removes its backing") { !visible(dotID) && scrollerBacking(in: scroll) == nil }
+        try wait("closing the overflowing footer removes its backing: \(navigationState())") {
+            visible(handleID) && !visible("page-carousel") && !visible(dotID) && scrollerBacking(in: scroll) == nil
+        }
         // Keep a persistent scrollbar for the real knob drags below, even on
         // hosts that fade overlay scrollbars without a physical pointer.
         scroll.scrollerStyle = .legacy
@@ -567,7 +587,7 @@ enum FloatingToolbarDiagnostics {
             if mode == "native full screen" {
                 NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
             }
-            try wait("\(mode) exposes the collapsed bottom navigation after native transitions") {
+            try wait("\(mode) exposes the collapsed bottom navigation after native transitions: \(navigationState())") {
                 navigationSettled() && visible(handleID) && !visible("page-carousel") && !visible(reservationID)
             }
             let base = reference()

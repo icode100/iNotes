@@ -1,5 +1,6 @@
 import SwiftUI
 import NotesCore
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #endif
@@ -8,9 +9,6 @@ import AppKit
 struct iNotesApp: App {
     @StateObject private var store: NotesStore
     @StateObject private var inputDevice = InputDeviceMonitor()
-    // The store restores on launch. Zero means all workspace windows have
-    // since closed, so the first new window should also restore its last page.
-    @ViewState private var openWorkspaceCount: Int?
     @AppStorage("appearance") private var appearance = "system"
     #if os(macOS)
     @StateObject private var updater = AppUpdater()
@@ -29,6 +27,22 @@ struct iNotesApp: App {
                     print(try WorkspaceDiagnostics.runWorkspaceCacheChecks())
                     exit(0)
                 }
+                if CommandLine.arguments.contains("--workbook-window-test") {
+                    print(try WorkspaceDiagnostics.runWorkbookWindowChecks())
+                    exit(0)
+                }
+                if CommandLine.arguments.contains("--dock-window-test") {
+                    print(try WorkspaceDiagnostics.runDockWindowChecks())
+                    exit(0)
+                }
+                if CommandLine.arguments.contains("--floating-toolbar-test") {
+                    print("\(try FloatingToolbarDiagnostics.run()) native floating toolbar checks passed")
+                    exit(0)
+                }
+                if CommandLine.arguments.contains("--paper-cursor-test") {
+                    print("\(try EditorDiagnostics.runFloatingPaperCursorChecks()) native paper cursor checks passed")
+                    exit(0)
+                }
                 if CommandLine.arguments.contains("--reorder-pointer-test") {
                     print(try WorkspaceDiagnostics.runReorderPointerChecks())
                     exit(0)
@@ -37,6 +51,10 @@ struct iNotesApp: App {
                     for inkHeavy in [false, true] {
                         print(try StoreDiagnostics.measureReordering(in: temporary, inkHeavy: inkHeavy))
                     }
+                    exit(0)
+                }
+                if CommandLine.arguments.contains("--pen-history-benchmark") {
+                    print(try EditorDiagnostics.measurePenWithHistory())
                     exit(0)
                 }
                 let repository = LibraryRepository(url: temporary.appendingPathComponent("Library.json"))
@@ -92,16 +110,13 @@ struct iNotesApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
-            ContentView().environmentObject(store).environmentObject(inputDevice)
+        WindowGroup("iNotes", id: WorkbookWindow.sceneID, for: UUID.self) { $workbookID in
+            WorkbookWindow(workbookID: $workbookID)
+                .environmentObject(store).environmentObject(inputDevice)
                 .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
-                .onAppear {
-                    if openWorkspaceCount == 0 { store.restoreWorkspaceFromCache() }
-                    openWorkspaceCount = (openWorkspaceCount ?? 0) + 1
-                }
-                .onDisappear { openWorkspaceCount = max(0, (openWorkspaceCount ?? 1) - 1) }
                 #if os(macOS)
                 .frame(minWidth: 880, minHeight: 580)
+                .background { WorkbookWindowConfiguration(delegate: delegate).frame(width: 0, height: 0) }
                 .onAppear {
                     _ = toolShortcutMonitor
                     delegate.store = store
@@ -122,7 +137,7 @@ struct iNotesApp: App {
                 .onOpenURL { url in
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    do { store.importArchive(try LibraryArchive.read(from: url)) }
+                    do { store.importArchive(try LibraryArchive.read(from: url), selectInLegacyWorkspace: false) }
                     catch { store.errorMessage = error.localizedDescription }
                 }
         }
@@ -148,6 +163,318 @@ struct iNotesApp: App {
         }
     }
 }
+
+struct WorkbookWindow: View {
+    static let sceneID = "workbooks"
+
+    @EnvironmentObject private var store: NotesStore
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    #if os(macOS)
+    @Environment(\.dismissWindow) private var dismissWindow
+    @StateObject private var chooserWindow = WorkbookChooserWindow()
+    #endif
+    @Binding var workbookID: UUID?
+
+    var body: some View {
+        if let workbookID, canOpenWorkbook(workbookID) {
+            ContentView(workbookID: workbookID, showWorkbooks: showCatalog)
+                .id(workbookID)
+        } else {
+            WorkbookCatalog(open: openWorkbook)
+                #if os(macOS)
+                .background { WorkbookChooserWindowProbe(owner: chooserWindow).frame(width: 0, height: 0) }
+                #endif
+        }
+    }
+
+    private func canOpenWorkbook(_ id: UUID) -> Bool {
+        guard let workbook = store.library.node(id: id) else { return false }
+        return workbook.kind == .workbook && workbook.parentID == nil && !workbook.isTrashed
+    }
+
+    private func openWorkbook(_ id: UUID) {
+        guard canOpenWorkbook(id) else { return }
+        if supportsMultipleWindows {
+            openWindow(id: Self.sceneID, value: id)
+            #if os(macOS)
+            if !chooserWindow.close() { dismissWindow() }
+            #endif
+        } else {
+            workbookID = id
+        }
+    }
+
+    private func showCatalog() {
+        if supportsMultipleWindows { openWindow(id: Self.sceneID) }
+        else { workbookID = nil }
+    }
+}
+
+#if os(macOS)
+@MainActor
+private final class WorkbookChooserWindow: NSObject, ObservableObject {
+    weak var window: NSWindow?
+
+    func close() -> Bool {
+        guard let window else { return false }
+        if window.attachedSheet != nil {
+            // A picker can open a new workbook from its attached Name sheet.
+            // Wait for AppKit to detach that sheet before closing its parent.
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didEndSheetNotification, object: window)
+            center.addObserver(self, selector: #selector(sheetEnded(_:)), name: NSWindow.didEndSheetNotification, object: window)
+        } else {
+            window.performClose(nil)
+        }
+        return true
+    }
+
+    @objc private func sheetEnded(_ notification: Notification) {
+        guard let source = notification.object as? NSWindow, source === window else { return }
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didEndSheetNotification, object: source)
+        DispatchQueue.main.async { [weak self, weak source] in
+            guard let self, let source, self.window === source else { return }
+            _ = self.close()
+        }
+    }
+}
+
+private struct WorkbookChooserWindowProbe: NSViewRepresentable {
+    let owner: WorkbookChooserWindow
+
+    final class ProbeView: NSView {
+        weak var owner: WorkbookChooserWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            owner?.window = window
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let probe = ProbeView()
+        probe.owner = owner
+        return probe
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {}
+}
+#endif
+
+private struct WorkbookCatalog: View {
+    @EnvironmentObject private var store: NotesStore
+    @Environment(\.colorScheme) private var colorScheme
+    #if os(macOS)
+    @Environment(\.workspaceDiagnosticControls) private var diagnosticControls
+    #endif
+    @AppStorage("workspaceTheme") private var theme = "classic"
+    @ViewState private var nameRequest: NameRequest?
+    @ViewState private var search = ""
+    @ViewState private var showTrash = false
+    @ViewState private var showImporter = false
+    @ViewState private var showRecovery = false
+    @ViewState private var showWorkbookRecovery = false
+    @ViewState private var historyWorkbook: NoteNode?
+    @FocusState private var searchFocused: Bool
+    let open: (UUID) -> Void
+
+    private var hasSearchQuery: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var workbooks: [NoteNode] {
+        if hasSearchQuery {
+            return store.navigationSearch(search, filter: showTrash ? .trash : .all, kind: .workbook)
+        }
+        return store.library.children(of: nil, includingTrash: showTrash).filter {
+            $0.kind == .workbook && $0.isTrashed == showTrash
+        }
+    }
+
+    var body: some View {
+        let workbooks = workbooks
+        return VStack(spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: showTrash ? "trash" : "books.vertical")
+                    .font(.system(size: 29, weight: .medium))
+                    .foregroundStyle(.tint).accessibilityHidden(true)
+                Text(showTrash ? "Deleted workbooks" : "Workbooks")
+                    .font(.system(.largeTitle, design: .rounded, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button {
+                    showTrash.toggle()
+                    search = ""
+                } label: {
+                    Label(showTrash ? "Workbooks" : "Deleted workbooks", systemImage: showTrash ? "books.vertical" : "trash")
+                        .labelStyle(.iconOnly)
+                }
+                .help(showTrash ? "Return to workbooks" : "Show deleted workbooks")
+                .controlSize(.large)
+                Button(action: newWorkbook) { Label("New workbook", systemImage: "plus") }
+                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+            }
+
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Find a workbook", text: $search)
+                    .textFieldStyle(.plain).focused($searchFocused)
+                    .accessibilityIdentifier("workbook-catalog-search")
+                    #if os(macOS)
+                    .background {
+                        if let diagnosticControls {
+                            WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: "workbook-catalog-search",
+                                                            value: search, setText: { search = $0 })
+                        }
+                    }
+                    #endif
+                if !search.isEmpty {
+                    Button { search = "" } label: { Label("Clear search", systemImage: "xmark.circle.fill").labelStyle(.iconOnly) }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            .padding(13).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+
+            if workbooks.isEmpty {
+                ContentUnavailableView(hasSearchQuery ? "No matching workbooks" : showTrash ? "No deleted workbooks" : "No workbooks",
+                                       systemImage: hasSearchQuery ? "magnifyingglass" : showTrash ? "trash" : "books.vertical")
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(workbooks) { workbook in
+                            WorkbookCatalogRow(workbook: workbook, unsaved: store.showsUnsavedIndicator(for: workbook.id),
+                                               choose: { open(workbook.id) }, restore: { store.restore(workbook.id) },
+                                               history: { historyWorkbook = workbook })
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: .infinity)
+            }
+
+            HStack {
+                Button("Import library archive…", systemImage: "square.and.arrow.down") { showImporter = true }
+                Button("Recover Workbook…", systemImage: "clock.arrow.circlepath") { showWorkbookRecovery = true }
+                Spacer()
+                if store.recoveryAvailable {
+                    Button("Recover previous local version…") { showRecovery = true }
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 750, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { WorkspaceScenery() }
+        .tint(WorkspaceTheme(preferenceValue: theme).accent(isDark: colorScheme == .dark))
+        .sheet(item: $nameRequest) { request in
+            NameDialog(request: request) { title in
+                if let id = store.create(.workbook, title: title, parent: nil, selectInLegacyWorkspace: false) { open(id) }
+            }
+        }
+        .sheet(item: $historyWorkbook) { workbook in
+            WorkbookHistoryView(store: store, workbookID: workbook.id, pageID: nil)
+        }
+        .sheet(isPresented: $showWorkbookRecovery) { WorkbookRecoveryCatalog(store: store) }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.iNotesArchive, .json]) { result in
+            do {
+                let url = try result.get()
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                store.importArchive(try LibraryArchive.read(from: url), selectInLegacyWorkspace: false)
+            } catch {
+                if (error as NSError).code != NSUserCancelledError { store.errorMessage = error.localizedDescription }
+            }
+        }
+        .confirmationDialog("Restore the previous local version?", isPresented: $showRecovery, titleVisibility: .visible) {
+            Button("Restore Previous Version") { store.recoverPreviousVersion() }
+        } message: { Text("The damaged library will be preserved before the previous version is restored.") }
+        .alert("iNotes needs your attention", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
+            Button("OK") { store.errorMessage = nil }
+        } message: { Text(store.errorMessage ?? "") }
+        .focusedSceneValue(\.workbookWindowCommands,
+                           WorkbookWindowCommands(createWorkbook: newWorkbook, focusSearch: { searchFocused = true }))
+    }
+
+    private func newWorkbook() { nameRequest = NameRequest(kind: .workbook) }
+}
+
+private struct WorkbookCatalogRow: View {
+    let workbook: NoteNode
+    let unsaved: Bool
+    let choose: () -> Void
+    let restore: () -> Void
+    let history: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Group {
+            if workbook.isTrashed {
+                HStack(spacing: 12) {
+                    title
+                    Button("Restore", action: restore)
+                    Button(action: history) { Label("Version History", systemImage: "clock.arrow.circlepath").labelStyle(.iconOnly) }
+                        .help("Show Version History for \(workbook.title)")
+                }.padding(.horizontal, 14).padding(.vertical, 11)
+            } else {
+                Button(action: choose) {
+                    HStack(spacing: 12) {
+                        title
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary).accessibilityHidden(true)
+                    }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(unsaved ? "Unsaved changes" : "")
+                .contextMenu { Button("Version History…", action: history) }
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13)
+                .strokeBorder(hovered ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .onHover { inside in hovered = inside }
+    }
+
+    private var title: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "book.closed.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.tint)
+                .frame(width: 35, height: 35)
+                .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            Text(workbook.title).font(.headline).lineLimit(2)
+            if unsaved { UnsavedDot(nodeID: workbook.id, location: "workbook-chooser") }
+            Spacer(minLength: 6)
+        }
+    }
+}
+
+#if os(macOS)
+private struct WorkbookWindowConfiguration: NSViewRepresentable {
+    let delegate: AppDelegate
+
+    final class WindowProbe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.isRestorable = false
+            window?.tabbingMode = .disallowed
+        }
+    }
+
+    func makeNSView(context: Context) -> WindowProbe {
+        let openWindow = context.environment.openWindow
+        // Store the scene action on the app delegate so it also works after
+        // the last window closes.
+        delegate.openWorkbooksWindow = { openWindow(id: WorkbookWindow.sceneID) }
+        return WindowProbe()
+    }
+    func updateNSView(_ nsView: WindowProbe, context: Context) {}
+}
+#endif
 
 #if os(macOS)
 @MainActor
@@ -654,17 +981,19 @@ enum StoreDiagnostics {
         let drive = directory.appendingPathComponent("Drive", isDirectory: true)
         try FileManager.default.createDirectory(at: drive, withIntermediateDirectories: true)
         store.driveFolder = drive
-        store.backupToDrive()
-        try require(store.errorMessage == nil && store.lastBackup != nil, "Versioned backup writes successfully: \(store.errorMessage ?? "")")
-        guard let backups = store.managedBackupDirectory(for: .googleDrive) else { throw LibraryError.nodeNotFound }
-        let files = try FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)
-        try require(files.count == 1, "First backup produces one file")
-        let backup = try LibraryArchive.decode(LibraryArchive.read(from: files[0]))
-        try require(backup.nodes.count == store.library.nodes.count, "Drive backup contains complete notebook data")
+        store.backupNow(to: .googleDrive, workbookID: workbook)
+        try NotesStore.waitForHistoryDiagnostics { store.completedHistoryDiagnostics(.googleDrive) }
+        try require(store.errorMessage == nil && store.lastBackup != nil, "Workbook backup writes successfully: \(store.errorMessage ?? "")")
+        guard let history = store.historyDiagnostics(.googleDrive) else { throw LibraryError.nodeNotFound }
+        let revisions = try history.revisions(for: workbook)
+        try require(revisions.count == 1, "First checkpoint produces one workbook revision")
+        let backup = try history.restore(revisions[0].id, of: workbook)
+        try require(backup.nodes.count == before, "Workbook backup contains its complete subtree with no sibling workbook")
         store.update(sheet.id) { $0.body += "\nLast edit before quit" }
-        try require(store.prepareForQuit(), "Normal quit flushes changes")
-        let finalFiles = try FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)
-        try require(finalFiles.count == 2, "Normal quit creates a final versioned backup")
+        try require(store.prepareForQuit(), "Normal quit flushes local changes")
+        let afterQuit = try LibraryArchive.decode(LibraryArchive.read(from: store.libraryURL))
+        try require(afterQuit.node(id: sheet.id)?.body.hasSuffix("Last edit before quit") == true,
+            "Normal quit preserves edits without waiting for a folder write")
         store.disconnectDrive()
         let savedLibrary = directory.appendingPathComponent("SavedLibrary.json")
         try FileManager.default.moveItem(at: store.libraryURL, to: savedLibrary)
@@ -683,7 +1012,22 @@ enum StoreDiagnostics {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: NotesStore?
+    var openWorkbooksWindow: (() -> Void)?
     private var handlingQuit = false
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let item = NSMenuItem(title: "New Window", action: #selector(openWindowFromDock(_:)), keyEquivalent: "")
+        item.target = self
+        item.isEnabled = openWorkbooksWindow != nil
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func openWindowFromDock(_ sender: NSMenuItem) {
+        openWorkbooksWindow?()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }

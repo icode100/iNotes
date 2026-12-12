@@ -1,16 +1,26 @@
 #if os(macOS)
 import SwiftUI
 import AppKit
+import QuartzCore
 import NotesCore
 
 private struct PageNavigationScrollerBackingKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct FloatingPageInsetsKey: EnvironmentKey {
+    static let defaultValue: EdgeInsets? = nil
+}
+
 extension EnvironmentValues {
     var showsPageNavigationScrollerBacking: Bool {
         get { self[PageNavigationScrollerBackingKey.self] }
         set { self[PageNavigationScrollerBackingKey.self] = newValue }
+    }
+
+    var floatingPageInsets: EdgeInsets? {
+        get { self[FloatingPageInsetsKey.self] }
+        set { self[FloatingPageInsetsKey.self] = newValue }
     }
 }
 
@@ -83,6 +93,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
     var tableRows = 3
     var tableColumns = 3
     var diagramFill = false
+    var roundedTableCorners = false
     var tool: InkTool = .pen
     var colorHex = "#314D43"
     var lineWidth: Double = InkNibPreset.defaultWidth(for: .pen)
@@ -91,6 +102,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
     var linePattern: LinePattern = .solid
     var pageTemplate: PageTemplate = .none
     var templateLinePattern: LinePattern = .solid
+    var penSmoothing = InkSmoothing.defaultLevel
     var onPageChange: ((PageContent) -> Void)? = nil
     var onPageValidate: ((PageContent) -> Bool)? = nil
     var onPageError: ((String) -> Void)? = nil
@@ -113,8 +125,10 @@ struct UnifiedPageEditor: NSViewRepresentable {
          tool: InkTool = .pen, colorHex: String = "#314D43", lineWidth: Double? = nil,
          paper: InkPaper = .dotted, theme: PageTheme = .light,
          linePattern: LinePattern = .solid, pageTemplate: PageTemplate = .none, templateLinePattern: LinePattern = .solid,
+         penSmoothing: Int = InkSmoothing.defaultLevel,
          diagramKind: PageDiagram.Kind = .rectangle, connectorRoute: PageDiagram.ConnectorRoute = .straight,
          arrowHeads: PageDiagram.ArrowHeads = .end, tableRows: Int = 3, tableColumns: Int = 3, diagramFill: Bool = false,
+         roundedTableCorners: Bool = false,
          onTextChange: ((String, Data?) -> Void)? = nil, onInkChange: (([InkStroke], Data?) -> Bool)? = nil,
          onInputChange: ((String) -> Void)? = nil, onPageChange: ((PageContent) -> Void)? = nil,
          onEquationEdit: ((NoteEquation) -> Void)? = nil, onPageValidate: ((PageContent) -> Bool)? = nil, onPageError: ((String) -> Void)? = nil,
@@ -125,9 +139,11 @@ struct UnifiedPageEditor: NSViewRepresentable {
         _textBoxes = textBoxes; _equations = equations; _images = images; _diagrams = diagrams
         self.diagramKind = diagramKind; self.connectorRoute = connectorRoute; self.arrowHeads = arrowHeads
         self.tableRows = tableRows; self.tableColumns = tableColumns; self.diagramFill = diagramFill
+        self.roundedTableCorners = roundedTableCorners
         self.tool = tool; self.colorHex = colorHex
         self.lineWidth = lineWidth ?? InkNibPreset.defaultWidth(for: tool); self.paper = paper; self.theme = theme
         self.linePattern = linePattern; self.pageTemplate = pageTemplate; self.templateLinePattern = templateLinePattern
+        self.penSmoothing = penSmoothing
         self.onTextChange = onTextChange; self.onInkChange = onInkChange; self.onInputChange = onInputChange
         self.onPageChange = onPageChange; self.onEquationEdit = onEquationEdit; self.onPageValidate = onPageValidate; self.onPageError = onPageError
         self.onObjectPlacement = onObjectPlacement
@@ -172,6 +188,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         context.coordinator.richText.load(text: text, rtf: rtfData, into: page.textView)
         configure(page, coordinator: context.coordinator, isEnabled: context.environment.isEnabled)
         scroll.showsNavigationBacking = context.environment.showsPageNavigationScrollerBacking
+        scroll.configureFloatingPage(context.environment.floatingPageInsets, paperHex: theme.paperHex)
         scroll.connectZoom(to: zoomSession)
         return scroll
     }
@@ -181,6 +198,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         if let scroll = scroll as? PageZoomScrollView {
             scroll.connectZoom(to: zoomSession)
             scroll.showsNavigationBacking = context.environment.showsPageNavigationScrollerBacking
+            scroll.configureFloatingPage(context.environment.floatingPageInsets, paperHex: theme.paperHex)
         }
         context.coordinator.parent = self
         context.coordinator.richText.parent = textEditor
@@ -271,7 +289,8 @@ struct UnifiedPageEditor: NSViewRepresentable {
         coordinator.selection.diagramSelectionStyle = diagramSelectionStyle
         diagramSelectionStyle?.bind(coordinator.selection)
         page.diagramOptions = MacDiagramOptions(kind: diagramKind, route: connectorRoute, arrowHeads: arrowHeads,
-                                               rows: tableRows, columns: tableColumns, fill: diagramFill)
+                                               rows: tableRows, columns: tableColumns, fill: diagramFill,
+                                               roundedTableCorners: roundedTableCorners)
         coordinator.selection.inkSelectionStyle = inkSelectionStyle
         inkSelectionStyle?.bind(coordinator.selection)
         page.theme = theme
@@ -282,6 +301,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         page.inkView.colorHex = colorHex
         page.inkView.lineWidth = max(0.5, min(30, lineWidth))
         page.inkView.linePattern = linePattern
+        page.inkView.penSmoothing = penSmoothing
         page.paperView.pageTemplate = pageTemplate
         page.paperView.templateLinePattern = templateLinePattern
         if page.inkView.paper != paper { page.inkView.paper = paper; page.inkView.needsDisplay = true }
@@ -419,16 +439,96 @@ private final class PageNavigationScrollerBacking: NSView {
 /// Owns native magnification and keeps fitted paper inside the visible editor.
 @MainActor
 final class PageZoomScrollView: NSScrollView, PageZoomViewport {
+    private static let paperGutter: CGFloat = 8
     private(set) var zoomSetting: PageZoomSetting = .scale(1)
     var fitsPageWidth: Bool { zoomSetting == .fitWidth }
     private weak var zoomSession: PageZoomSession?
     private var applyingZoom = false
     private var updatingNativeGeometry = false
     private let navigationBacking = PageNavigationScrollerBacking()
+    private var floatingInsets: EdgeInsets?
+    fileprivate var usesFloatingPage: Bool { floatingInsets != nil }
+    private var floatingPaperHex: String?
+    private var needsInitialFloatingPosition = false
     var showsNavigationBacking = false {
         didSet {
             if showsNavigationBacking != oldValue { reportHorizontalScrollerClearance() }
         }
+    }
+
+    /// Content insets move the scroll limits without clipping the native page
+    /// viewport to the uncovered portion of the window. Ink can pass beneath
+    /// the overlay cards while the page edges can scroll back into the clear.
+    func configureFloatingPage(_ insets: EdgeInsets?, paperHex: String) {
+        let background = insets == nil ? nil : paperHex
+        if background != floatingPaperHex {
+            floatingPaperHex = background
+            let desk = background.map { hex in
+                let paper = InkRenderer.color(hex)
+                let lift = paper.redComponent + paper.greenComponent + paper.blueComponent < 1.5 ? 0.07 : 0.0
+                return NSColor(srgbRed: paper.redComponent * 0.93 + lift, green: paper.greenComponent * 0.93 + lift,
+                               blue: paper.blueComponent * 0.93 + lift, alpha: 1)
+            }
+            backgroundColor = desk ?? .windowBackgroundColor
+            (documentView as? UnifiedMacPageView)?.configurePaperBoundary(rounded: desk != nil)
+        }
+        let gutter = insets == nil ? 0 : Self.paperGutter
+        let insets = insets.map { EdgeInsets(top: $0.top + gutter, leading: $0.leading + gutter,
+                                            bottom: $0.bottom + gutter, trailing: $0.trailing + gutter) }
+        guard floatingInsets != insets else { return }
+        let clip = contentView
+        let origin = clip.bounds.origin
+        let tolerance = 1 / max(magnification, 1)
+        let previousStart = leadingScrollOrigin()
+        let tracksLeading = abs(origin.x - previousStart.x) <= tolerance
+        let tracksTop = abs(origin.y - previousStart.y) <= tolerance
+        let wasLayingOut = updatingNativeGeometry
+        updatingNativeGeometry = true
+        let cursorScopeChanged = (floatingInsets == nil) != (insets == nil)
+        if floatingInsets == nil || insets == nil { needsInitialFloatingPosition = insets != nil }
+        floatingInsets = insets
+        automaticallyAdjustsContentInsets = insets == nil
+        (clip as? CenteredPageClipView)?.honorsFloatingInsets = insets != nil
+        if let insets {
+            contentInsets = NSEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
+        } else {
+            contentInsets = NSEdgeInsets()
+        }
+        // The gutter is part of the paper's scroll room. Keep the native
+        // tracks at their existing window and pane edges.
+        scrollerInsets = NSEdgeInsets(top: -gutter, left: -gutter, bottom: -(insets?.bottom ?? 0), right: -gutter)
+        if !needsInitialFloatingPosition {
+            let nextStart = leadingScrollOrigin()
+            clip.scroll(to: NSPoint(x: tracksLeading ? nextStart.x : origin.x,
+                                    y: tracksTop ? nextStart.y : origin.y))
+        }
+        updatingNativeGeometry = wasLayingOut
+        if cursorScopeChanged { (documentView as? UnifiedMacPageView)?.updateDocumentCursor() }
+        needsLayout = true
+        updateFittedZoom()
+    }
+
+    private func leadingScrollOrigin() -> NSPoint {
+        let clip = contentView
+        let frame = documentView?.frame ?? .zero
+        let leading = NSPoint(x: frame.minX - clip.bounds.width, y: frame.minY - clip.bounds.height)
+        return clip.constrainBoundsRect(NSRect(origin: leading, size: clip.bounds.size)).origin
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let nativeHit = super.hitTest(point)
+        guard floatingInsets != nil, nativeHit === self || nativeHit === contentView,
+              let page = documentView as? UnifiedMacPageView else { return nativeHit }
+        let location = convert(point, from: superview)
+        guard contentView.frame.contains(location) else { return nativeHit }
+        for scroller in [horizontalScroller, verticalScroller].compactMap({ $0 }) {
+            if scroller.isDescendant(of: self), !scroller.isHiddenOrHasHiddenAncestor,
+               convert(scroller.bounds, from: scroller).contains(location) { return nativeHit }
+        }
+        // AppKit rejects document hits within content insets even when a
+        // scrolled part of the document is visible there. Let the real paper
+        // decide the hit while staying below SwiftUI panes and native scrollers.
+        return page.hitTest(contentView.convert(point, from: superview)) ?? nativeHit
     }
 
     func connectZoom(to session: PageZoomSession?) {
@@ -476,6 +576,13 @@ final class PageZoomScrollView: NSScrollView, PageZoomViewport {
         super.layout()
         updatingNativeGeometry = previous
         updateFittedZoom()
+        // AppKit can reset the origin when the new scroll view receives its
+        // first frame. Apply the starting position once that viewport exists.
+        if needsInitialFloatingPosition && window != nil && !contentView.bounds.isEmpty {
+            needsInitialFloatingPosition = false
+            contentView.scroll(to: leadingScrollOrigin())
+            reflectScrolledClipView(contentView)
+        }
         reportHorizontalScrollerClearance()
     }
 
@@ -498,7 +605,8 @@ final class PageZoomScrollView: NSScrollView, PageZoomViewport {
         var clearance: CGFloat = 0
         if hasHorizontalScroller, let scroller = horizontalScroller, let document = documentView {
             let viewport = contentView.convert(contentView.bounds, to: document)
-            if viewport.width > 0, document.bounds.width > viewport.width {
+            let overlap = floatingInsets.map { ($0.leading + $0.trailing) / magnification } ?? 0
+            if viewport.width > overlap, document.bounds.width > viewport.width - overlap {
                 // An overlay scroller can fade or expand under the pointer. Keep
                 // its hit lane stable for the whole time the paper overflows.
                 clearance = NSScroller.scrollerWidth(for: scroller.controlSize, scrollerStyle: scrollerStyle)
@@ -571,8 +679,11 @@ final class PageZoomScrollView: NSScrollView, PageZoomViewport {
         // axes tiling before reporting the fitted percentage.
         for _ in 0..<3 {
             let viewport = contentView.convert(contentView.visibleRect, to: self)
-            let widthScale = viewport.width / document.bounds.width
-            let fitted = zoomSetting == .fitWidth ? widthScale : min(widthScale, viewport.height / document.bounds.height)
+            let width = floatingInsets.map { max(1, viewport.width - $0.leading - $0.trailing) } ?? viewport.width
+            let height = floatingInsets.map { max(1, viewport.height - $0.top - $0.bottom) } ?? viewport.height
+            let widthScale = width / document.bounds.width
+            let heightScale = height / document.bounds.height
+            let fitted = zoomSetting == .fitWidth ? widthScale : min(widthScale, heightScale)
             let target = min(maxMagnification, fitted)
             guard target.isFinite, target > 0 else { return }
             // Extended pages can need less than 25% to fit inside the viewport.
@@ -656,6 +767,8 @@ final class UnifiedMacPageView: NSView {
     var equationViews: [UUID: EquationDisplayView] = [:]
     var imageViews: [UUID: MacPageImageView] = [:]
     private var toolTrackingArea: NSTrackingArea?
+    private var cornerTrackingAreas: [NSTrackingArea] = []
+    private lazy var cornerTracker = PaperCornerTracker(page: self)
     var activeTool: InkTool = .pen {
         didSet {
             guard activeTool != oldValue else { return }
@@ -695,7 +808,7 @@ final class UnifiedMacPageView: NSView {
         textView.autoresizingMask = []
         textView.textContainer?.widthTracksTextView = true
         textView.onTabletProximity = { [weak inkView] event in inkView?.tabletProximity(with: event) }
-        textView.pageCursorProvider = { [weak self] in self?.activePageCursor }
+        textView.pageCursorProvider = { [weak self] point in self?.overridingTextCursor(at: point) }
         textView.allowsPageTextUndo = { [weak self] in self?.inkView.isInputEnabled == true }
         textView.onPagePaste = { [weak self] in self?.handlePagePaste() ?? false }
         textView.canPastePage = { [weak self] in self?.canPastePage() ?? false }
@@ -716,6 +829,8 @@ final class UnifiedMacPageView: NSView {
     override func updateTrackingAreas() {
         if let toolTrackingArea { removeTrackingArea(toolTrackingArea) }
         toolTrackingArea = nil
+        for area in cornerTrackingAreas { removeTrackingArea(area) }
+        cornerTrackingAreas.removeAll()
         super.updateTrackingAreas()
         if activeTool != .text {
             let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect],
@@ -723,15 +838,27 @@ final class UnifiedMacPageView: NSView {
             addTrackingArea(area)
             toolTrackingArea = area
         }
+        if paperView.cornerRadius > 0 {
+            let visible = visibleRect
+            for corner in PaperContour.corners(in: bounds) {
+                let rect = visible.intersection(corner.quadrant)
+                guard !rect.isEmpty else { continue }
+                let area = NSTrackingArea(rect: rect, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow],
+                                          owner: cornerTracker, userInfo: nil)
+                addTrackingArea(area)
+                cornerTrackingAreas.append(area)
+            }
+        }
     }
 
     override func resetCursorRects() {
-        if let cursor = activePageCursor { addCursorRect(visibleRect, cursor: cursor) }
+        if let cursor = activePageCursor ?? (usesFloatingPage ? .iBeam : nil) { addCursorRect(visibleRect, cursor: cursor) }
     }
 
     override func cursorUpdate(with event: NSEvent) {
         // Updates from the top selection layer travel through this parent,
         // not through its sibling ink view.
+        if isInPaperGutter(at: event.locationInWindow) { NSCursor.arrow.set(); return }
         let point = selectionView.convert(event.locationInWindow, from: nil)
         if activeTool == .select, let cursor = selectionView.tableDividerCursor(at: point) { cursor.set() }
         else if let cursor = activePageCursor { cursor.set() }
@@ -748,7 +875,7 @@ final class UnifiedMacPageView: NSView {
     }
 
     func inputView(at location: NSPoint, event: NSEvent?) -> NSView? {
-        guard bounds.contains(location) else { return nil }
+        guard containsPaper(at: location) else { return nil }
         if let addButton = quickAdd?.buttonHit(at: location) { return addButton }
         if activeTool.usesSelectionOverlay { return selectionView }
         if event?.type == .leftMouseDown {
@@ -796,6 +923,62 @@ final class UnifiedMacPageView: NSView {
         }
     }
 
+    private var usesFloatingPage: Bool { (enclosingScrollView as? PageZoomScrollView)?.usesFloatingPage == true }
+
+    func configurePaperBoundary(rounded: Bool) {
+        let radius = rounded ? PaperContour.radius : 0
+        guard paperView.cornerRadius != radius else { return }
+        if rounded { wantsLayer = true }
+        clipsToBounds = rounded
+        if let layer {
+            // The native rounded clip covers every paper layer, including
+            // images and ink. AppKit keeps its usual scrolling backing.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.cornerCurve = .circular
+            layer.cornerRadius = radius
+            layer.masksToBounds = rounded
+            CATransaction.commit()
+        }
+        paperView.cornerRadius = radius
+        if !rounded { wantsLayer = false }
+        updateTrackingAreas()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func containsPaper(at location: NSPoint) -> Bool {
+        guard bounds.contains(location) else { return false }
+        let radius = paperView.cornerRadius
+        guard radius > 0 else { return true }
+        let center = bounds.insetBy(dx: radius, dy: radius)
+        let dx = max(center.minX - location.x, 0, location.x - center.maxX)
+        let dy = max(center.minY - location.y, 0, location.y - center.maxY)
+        return dx * dx + dy * dy <= radius * radius
+    }
+
+    func isInPaperGutter(at windowPoint: NSPoint) -> Bool {
+        guard usesFloatingPage, let clip = enclosingScrollView?.contentView else { return false }
+        return !containsPaper(at: convert(windowPoint, from: nil)) && clip.visibleRect.contains(clip.convert(windowPoint, from: nil))
+    }
+
+    fileprivate func updatePaperCornerCursor(with event: NSEvent) {
+        guard let scroll = enclosingScrollView, let root = window?.contentView else { return }
+        let point = event.locationInWindow
+        let target = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+        if let target, target.isDescendant(of: self), !isInPaperGutter(at: point) {
+            if activeTool == .text { NSCursor.iBeam.set() }
+            else { cursorUpdate(with: event) }
+        } else if (target === scroll || target === scroll.contentView) && isInPaperGutter(at: point) {
+            NSCursor.arrow.set()
+        }
+    }
+
+    func overridingTextCursor(at windowPoint: NSPoint?) -> NSCursor? {
+        guard let cursor = activePageCursor else { return nil }
+        if let windowPoint, isInPaperGutter(at: windowPoint) { return .arrow }
+        return cursor
+    }
+
     func refreshToolCursor() {
         quickAdd?.hide()
         inkView.tool = activeTool == .text ? .pen : activeTool
@@ -808,6 +991,7 @@ final class UnifiedMacPageView: NSView {
         }
         guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor,
               visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+        if isInPaperGutter(at: window.mouseLocationOutsideOfEventStream) { NSCursor.arrow.set(); return }
         let point = selectionView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
         let dividerCursor = activeTool == .select ? selectionView.tableDividerCursor(at: point) : nil
         (dividerCursor ?? activePageCursor ?? .iBeam).set()
@@ -824,10 +1008,10 @@ final class UnifiedMacPageView: NSView {
         return true
     }
 
-    private func updateDocumentCursor() {
-        // AppKit also resolves document hover through NSClipView. Keep that
-        // owner synchronized with tool, nib, color, theme and magnification.
-        enclosingScrollView?.documentCursor = activePageCursor ?? .iBeam
+    fileprivate func updateDocumentCursor() {
+        // A floating clip includes the surrounding desk. The document's own
+        // cursor rectangles and tracking supply the tool only on its paper.
+        enclosingScrollView?.documentCursor = usesFloatingPage ? .arrow : (activePageCursor ?? .iBeam)
         window?.invalidateCursorRects(for: self)
     }
 
@@ -898,6 +1082,8 @@ final class UnifiedMacPageView: NSView {
 /// the page's coordinate space, responder chain and native cursor ownership.
 @MainActor
 final class CenteredPageClipView: NSClipView {
+    var honorsFloatingInsets = false
+
     override func scroll(to point: NSPoint) {
         // NSClipView.scroll(to:) does not call constrainBoundsRect itself.
         // Programmatic page updates must obey the same centering as zooming.
@@ -908,20 +1094,59 @@ final class CenteredPageClipView: NSClipView {
         var constrained = super.constrainBoundsRect(proposedBounds)
         guard let document = documentView else { return constrained }
         let visible = visibleRect
-        if document.frame.width < proposedBounds.width {
+        let inset = honorsFloatingInsets ? contentInsets : NSEdgeInsets()
+        if document.frame.width + inset.left + inset.right < proposedBounds.width {
             let center = bounds.width > 0 && !visible.isEmpty ? (visible.midX - bounds.minX) / bounds.width : 0.5
-            constrained.origin.x = document.frame.midX - proposedBounds.width * center
+            constrained.origin.x = document.frame.midX - proposedBounds.width * center - (inset.left - inset.right) / 2
         }
-        if document.frame.height < proposedBounds.height {
+        if document.frame.height + inset.top + inset.bottom < proposedBounds.height {
             let center = bounds.height > 0 && !visible.isEmpty ? (visible.midY - bounds.minY) / bounds.height : 0.5
-            constrained.origin.y = document.frame.midY - proposedBounds.height * center
+            constrained.origin.y = document.frame.midY - proposedBounds.height * center - (inset.top - inset.bottom) / 2
         }
         return constrained
     }
 }
 
+private enum PaperContour {
+    static let radius: CGFloat = 28
+
+    static func corners(in bounds: NSRect) -> [(quadrant: NSRect, center: NSPoint)] {
+        let right = bounds.maxX - radius
+        let bottom = bounds.maxY - radius
+        return [
+            (NSRect(x: bounds.minX, y: bounds.minY, width: radius, height: radius),
+             NSPoint(x: bounds.minX + radius, y: bounds.minY + radius)),
+            (NSRect(x: right, y: bounds.minY, width: radius, height: radius),
+             NSPoint(x: right, y: bounds.minY + radius)),
+            (NSRect(x: bounds.minX, y: bottom, width: radius, height: radius),
+             NSPoint(x: bounds.minX + radius, y: bottom)),
+            (NSRect(x: right, y: bottom, width: radius, height: radius),
+             NSPoint(x: right, y: bottom)),
+        ]
+    }
+}
+
+@MainActor
+private final class PaperCornerTracker: NSResponder {
+    private weak var page: UnifiedMacPageView?
+
+    init(page: UnifiedMacPageView) {
+        self.page = page
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func mouseEntered(with event: NSEvent) { page?.updatePaperCornerCursor(with: event) }
+    override func mouseMoved(with event: NSEvent) { page?.updatePaperCornerCursor(with: event) }
+    override func mouseExited(with event: NSEvent) { page?.updatePaperCornerCursor(with: event) }
+}
+
 @MainActor
 final class UnifiedMacPaperView: NSView {
+    private static let lightShadow = NSGradient(starting: NSColor.black.withAlphaComponent(0.18), ending: .clear)
+    private static let darkShadow = NSGradient(starting: NSColor.white.withAlphaComponent(0.15), ending: .clear)
+    var cornerRadius: CGFloat = 0 { didSet { if oldValue != cornerRadius { needsDisplay = true } } }
     var paper: InkPaper = .dotted
     var pageTemplate: PageTemplate = .none { didSet { if oldValue != pageTemplate { needsDisplay = true } } }
     var templateLinePattern: LinePattern = .solid { didSet { if oldValue != templateLinePattern { needsDisplay = true } } }
@@ -929,10 +1154,47 @@ final class UnifiedMacPaperView: NSView {
         didSet { if theme != oldValue { needsDisplay = true } }
     }
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { cornerRadius == 0 }
     override func draw(_ dirtyRect: NSRect) {
-        InkRenderer.draw(strokes: [], paper: paper, in: dirtyRect.intersection(bounds), theme: theme,
+        let dirty = dirtyRect.intersection(bounds)
+        guard !dirty.isEmpty else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if cornerRadius > 0 {
+            NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).addClip()
+        }
+        InkRenderer.draw(strokes: [], paper: paper, in: dirty, theme: theme,
                          pageTemplate: pageTemplate, templateLinePattern: templateLinePattern, pageBounds: bounds)
+        let depth: CGFloat = 8
+        guard cornerRadius > 0, !bounds.insetBy(dx: cornerRadius, dy: cornerRadius).contains(dirty),
+              let shadow = theme.isDark ? Self.darkShadow : Self.lightShadow else { return }
+
+        // Straight gradients meet radial gradients at the tangents. Every
+        // part of the shadow uses the same rounded silhouette as the paper.
+        let interior = bounds.insetBy(dx: cornerRadius, dy: cornerRadius)
+        let edges: [(band: NSRect, start: NSPoint, end: NSPoint)] = [
+            (NSRect(x: bounds.minX, y: interior.minY, width: depth, height: interior.height),
+             NSPoint(x: bounds.minX, y: dirty.midY), NSPoint(x: bounds.minX + depth, y: dirty.midY)),
+            (NSRect(x: bounds.maxX - depth, y: interior.minY, width: depth, height: interior.height),
+             NSPoint(x: bounds.maxX, y: dirty.midY), NSPoint(x: bounds.maxX - depth, y: dirty.midY)),
+            (NSRect(x: interior.minX, y: bounds.minY, width: interior.width, height: depth),
+             NSPoint(x: dirty.midX, y: bounds.minY), NSPoint(x: dirty.midX, y: bounds.minY + depth)),
+            (NSRect(x: interior.minX, y: bounds.maxY - depth, width: interior.width, height: depth),
+             NSPoint(x: dirty.midX, y: bounds.maxY), NSPoint(x: dirty.midX, y: bounds.maxY - depth)),
+        ]
+        for edge in edges where dirty.intersects(edge.band) {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: dirty.intersection(edge.band)).addClip()
+            shadow.draw(from: edge.start, to: edge.end, options: [])
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        for corner in PaperContour.corners(in: bounds) where dirty.intersects(corner.quadrant) {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: dirty.intersection(corner.quadrant)).addClip()
+            shadow.draw(fromCenter: corner.center, radius: cornerRadius,
+                        toCenter: corner.center, radius: cornerRadius - depth, options: [])
+            NSGraphicsContext.restoreGraphicsState()
+        }
     }
 }
 #endif

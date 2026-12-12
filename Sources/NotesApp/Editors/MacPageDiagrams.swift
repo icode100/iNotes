@@ -10,6 +10,7 @@ struct MacDiagramOptions {
     var rows = 3
     var columns = 3
     var fill = false
+    var roundedTableCorners = false
 }
 
 /// Sheet-local bridge between native selection and the selected-shape controls.
@@ -100,11 +101,14 @@ final class MacPageDiagramView: NSView {
     }
 
     private func draw(_ value: PageDiagram) {
-        let color = InkRenderer.color(theme.resolvedInkHex(value.colorHex))
+        let color = InkRenderer.color(theme.resolvedDrawingHex(value.colorHex))
         let rect = CGRect(x: value.x, y: value.y, width: value.width, height: value.height)
         let path: NSBezierPath
         switch value.kind {
-        case .rectangle, .table: path = NSBezierPath(rect: rect)
+        case .rectangle: path = NSBezierPath(rect: rect)
+        case .table:
+            let radius = PageTableGeometry.cornerRadius(of: value)
+            path = radius > 0 ? NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius) : NSBezierPath(rect: rect)
         case .roundedRectangle:
             let radius = min(16, min(rect.width, rect.height) * 0.16)
             path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
@@ -125,21 +129,12 @@ final class MacPageDiagramView: NSView {
             color.withAlphaComponent(theme.isDark ? 0.18 : 0.10).setFill()
             path.fill()
         }
-        color.setStroke(); path.lineWidth = value.lineWidth
-        path.lineJoinStyle = .round; path.lineCapStyle = .round
-        if value.linePattern != .solid {
-            let dash = value.linePattern.dashLengths(width: value.lineWidth).map { CGFloat($0) }
-            path.setLineDash(dash, count: dash.count, phase: 0)
-        }
+        color.setStroke()
         if value.kind == .table {
-            for y in PageTableGeometry.edges(in: value, axis: .row).dropFirst().dropLast() {
-                path.move(to: CGPoint(x: rect.minX, y: y)); path.line(to: CGPoint(x: rect.maxX, y: y))
-            }
-            for x in PageTableGeometry.edges(in: value, axis: .column).dropFirst().dropLast() {
-                path.move(to: CGPoint(x: x, y: rect.minY)); path.line(to: CGPoint(x: x, y: rect.maxY))
-            }
+            drawTable(value, outline: path)
+            return
         }
-        path.stroke()
+        stroke(path, for: value)
         if value.kind == .connector {
             let points = PageDiagramGeometry.connectorPoints(for: value, in: diagrams)
             if value.arrowHeads != .none, let end = points.last,
@@ -151,11 +146,6 @@ final class MacPageDiagramView: NSView {
                 arrow(at: start, from: tail, width: value.lineWidth, color: color, open: value.openArrowheads == true)
             }
             if let label = labelBounds(of: value) { drawText(value.text, in: label, diagram: value) }
-        } else if value.kind == .table {
-            for index in value.cells.indices {
-                let cell = PageTableGeometry.cellRect(index, in: value).insetBy(dx: 5, dy: 3)
-                drawText(value.cells[index], in: cell, diagram: value)
-            }
         } else {
             let label: CGRect
             switch value.kind {
@@ -165,6 +155,42 @@ final class MacPageDiagramView: NSView {
             default: label = rect.insetBy(dx: 8, dy: 8)
             }
             drawText(value.text, in: label, diagram: value)
+        }
+    }
+
+    private func stroke(_ path: NSBezierPath, for value: PageDiagram) {
+        path.lineWidth = value.lineWidth
+        path.lineJoinStyle = .round; path.lineCapStyle = .round
+        if value.linePattern != .solid {
+            let dash = value.linePattern.dashLengths(width: value.lineWidth).map { CGFloat($0) }
+            path.setLineDash(dash, count: dash.count, phase: 0)
+        }
+        path.stroke()
+    }
+
+    private func drawTable(_ value: PageDiagram, outline: NSBezierPath) {
+        let rounded = value.hasRoundedTableCorners
+        let grid = rounded ? NSBezierPath() : outline
+        for y in PageTableGeometry.edges(in: value, axis: .row).dropFirst().dropLast() {
+            guard let span = PageTableGeometry.dividerSpan(in: value, axis: .row, at: y) else { continue }
+            grid.move(to: CGPoint(x: span.lowerBound, y: y))
+            grid.line(to: CGPoint(x: span.upperBound, y: y))
+        }
+        for x in PageTableGeometry.edges(in: value, axis: .column).dropFirst().dropLast() {
+            guard let span = PageTableGeometry.dividerSpan(in: value, axis: .column, at: x) else { continue }
+            grid.move(to: CGPoint(x: x, y: span.lowerBound))
+            grid.line(to: CGPoint(x: x, y: span.upperBound))
+        }
+        if rounded {
+            stroke(outline, for: value)
+            NSGraphicsContext.saveGraphicsState()
+            outline.addClip()
+        }
+        defer { if rounded { NSGraphicsContext.restoreGraphicsState() } }
+        stroke(grid, for: value)
+        for index in value.cells.indices {
+            let cell = PageTableGeometry.cellRect(index, in: value).insetBy(dx: 5, dy: 3)
+            drawText(value.cells[index], in: cell, diagram: value)
         }
     }
 
@@ -216,7 +242,7 @@ final class MacPageDiagramView: NSView {
         guard !text.isEmpty, rect.width > 0, rect.height > 0 else { return }
         let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byWordWrapping
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: diagram.labelFontSize ?? 14),
-            .foregroundColor: InkRenderer.color(diagram.labelColorHex.map(theme.resolvedInkHex) ?? theme.textHex), .paragraphStyle: paragraph]
+            .foregroundColor: InkRenderer.color(diagram.labelColorHex.map(theme.resolvedDrawingHex) ?? theme.textHex), .paragraphStyle: paragraph]
         (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
     }
 }
@@ -245,7 +271,8 @@ extension MacPageSelectionController {
                                   colorHex: page.inkView.colorHex, lineWidth: page.inkView.lineWidth,
                                   linePattern: page.inkView.linePattern, fill: options.fill,
                                   rows: min(20, max(1, options.rows)), columns: min(12, max(1, options.columns)),
-                                  route: options.route, arrowHeads: options.arrowHeads)
+                                  route: options.route, arrowHeads: options.arrowHeads,
+                                  roundedTableCorners: options.kind == .table && options.roundedTableCorners)
         if options.kind == .connector {
             diagram.start = first
             diagram.end = click ? bounded(InkPoint(x: first.x + 180, y: first.y + 80)) : last

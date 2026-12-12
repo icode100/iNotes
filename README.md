@@ -1,8 +1,13 @@
 # iNotes
 
-**iNotes 1.6.1, build 2039** reopens your last page and expands its workbook, chapter and topics. Choose **Text Box**, click a spot on the page, and start typing.
+**iNotes 2.0.0** opens each workbook in its own window and keeps a browsable
+history of saved changes. Open **Version History** to preview an earlier save
+and recover a page or workbook as a copy. On Mac, choose **New Window** from
+the Dock menu to open another workbook.
 
-[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2039-arm64.dmg) ·
+[Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/latest) ·
+[2.0.0 release notes](docs/releases/2.0.0.md) ·
+[1.6.1 build 2039 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2039-arm64.dmg) ·
 [1.6.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.1)
 
 Build 2037 added page and chapter reordering.
@@ -238,10 +243,11 @@ Requires an Apple silicon Mac and macOS 14+. Building the installer requires ful
 open dist/iNotes.app
 ```
 
-The public installer is **1.6.1, build 2039**. It reopens the last page and shows its workbook, chapter and
-enclosing topics in the sidebar. Choose **Clear last-page cache** in the
-workspace toolbar to return to **Choose a chapter or topic**. Selecting a
-page again sets a new starting point for the next launch.
+In v2, each workbook remembers its last open page. Choose **Clear last-page
+cache** in the workspace toolbar to return to **Choose a chapter or topic**.
+Selecting a page again sets a new starting point for the workbook.
+
+The previous v1.6.1 build 2039 added last-page restoration and click-to-place text boxes.
 [Native run 91](https://github.com/icode100/iNotes/actions/runs/48497742961) · [Signed release run 37](https://github.com/icode100/iNotes/actions/runs/48499678851)
 
 The original v1.6.1 tag identifies the [build 2037 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-arm64.dmg).
@@ -289,29 +295,43 @@ The updater's Ed25519 signatures verify release authenticity and integrity; they
 
 Open `iNotes.xcodeproj` in full Xcode, select the **iNotes-iPad** scheme, set your development team, and build for an iPad simulator or physical iPad running iPadOS 17+. The target compiles for the iPad simulator and is included as source; no signed iPad installer is distributed here. Physical-device and Apple Pencil validation are still required before an iPad release.
 
-## Automatic folder backups
+## Workbook history and automatic folder backups
 
-1. Enable iCloud Drive or install and sign into Google Drive for desktop. On iPad, enable the provider's location in Files.
-2. In iNotes, open **Automatic backups**, choose **iCloud Drive** or **Google Drive**, and select **Connect folder…**. Choose a folder belonging to that provider. Connect each destination separately if you want both.
-3. iNotes writes timestamped `.inotes` archives inside an `iNotes Backups/Automatic-…` subfolder belonging to this local library. After edits, automatic backups occur at most once per minute; **Back up now** runs immediately. Identical copies are skipped. A failed destination retries while the app remains open. Google backups continue independently when the iCloud destination fails.
-4. The cloud provider handles uploading. To bring notes to another device, import a completed backup; import adds a separate notebook copy. Some iPad providers may require reconnecting their folder after restarting.
+Open **Version History** to preview an earlier save and recover a page or
+workbook as a copy. From **Workbooks**, choose **Recover Workbook** to browse
+versions of workbooks you removed from your library.
 
-Automatic backups and **Back up now** use a rotating history: the latest 5 copies,
-up to one per UTC day for 7 days and one per UTC week for 4 weeks (at most 16
-distinct copies), within a 500 MiB budget per local library and destination.
-The budget removes older recovery points first. Cleanup runs only after a current
-archive is read back and verified, and keeps the two newest valid copies. Files
-that cannot be safely checked or removed are kept with a warning; these can leave
-the folder above its budget. Other installations' history and unrecognized files
-are excluded. **Export library backup…** creates an independent permanent copy.
+Connected folders keep their own workbook histories under **iNotes Workbook
+History**. Enable iCloud Drive or sign into Google Drive for desktop, then
+open **Automatic backups**, choose the provider, and select **Connect
+folder…**. On iPad, choose the provider’s location in Files. Connect both
+folders separately if you use both providers.
+
+| Workbook recovery points | Retention |
+| --- | --- |
+| Recent | Up to 20 saved changes |
+| Daily | Last available revision for each of the previous 10 completed UTC days |
+| Monthly | Last available revision for each of the previous 12 completed UTC months |
+
+**500 MiB is the shared storage target across this library’s workbooks at each
+destination.** The two newest verified revisions per workbook are protected.
+With the remaining space, iNotes prioritizes monthly, daily, and then additional
+recent recovery points. It counts data reused by versions of a workbook once.
+Protected revisions or unavailable files can leave history above the target.
+
+iNotes schedules automatic history checkpoints two minutes after saved changes
+and skips unchanged workbooks. Use **Save Version Now** for device history
+or **Back up now** for a connected folder to record the latest local save.
+Use **File → Export Library Backup…** for a portable `.inotes` copy you can
+import on another device. [Version history design and verification](docs/V2.md)
 
 Backups made by earlier versions stay in the original `iNotes Backups` folder.
 Choose **Automatic backups → [destination] → Review older backups…** to inspect
-their dates and sizes, select unwanted copies and confirm deletion. These older
-files may include manual or other-device backups; none are selected automatically.
-The two newest valid older copies are protected, and a current managed backup is
-verified before cleanup. Large folders are reviewed in bounded batches. Deletions
-may also be synchronized by the cloud provider.
+eligible older archives at the top level of that folder, select unwanted copies,
+and confirm deletion. The two newest valid copies in the review are protected,
+and a portable backup of the latest local save is verified before cleanup.
+Large folders are reviewed in bounded batches. The cloud provider may upload
+deletions to other devices.
 
 A successful folder write confirms a local/provider write; it does not confirm a completed cloud upload. The app does not use CloudKit or automatically merge edits from multiple devices. A connected folder can also be on a local or external drive. Google documents [Finder access and offline behavior](https://support.google.com/drive/answer/13401938?hl=en).
 

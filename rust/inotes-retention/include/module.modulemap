@@ -1,0 +1,4 @@
+module INotesRustRetention {
+    header "inotes_retention.h"
+    export *
+}

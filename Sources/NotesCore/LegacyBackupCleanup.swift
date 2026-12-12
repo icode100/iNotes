@@ -81,6 +81,20 @@ public enum LegacyBackupCleanup {
     /// destination. This additionally validates that archive before removing anything.
     /// All selected files are preflighted before the first removal. A later provider
     /// failure is reported with the actual removal counts rather than losing them.
+    /// Creates a fresh portable verification copy without applying the old
+    /// full-archive rotation policy to any existing history.
+    public static func writeVerificationCopy(_ data: Data, in folder: URL) throws -> URL {
+        _ = try LibraryArchive.decode(data)
+        let target = try VersionStoreDirectory(destination: folder)
+        let backups = try VersionStoreDirectory(name: "iNotes Backups", under: target, create: false)
+        let proofs = try VersionStoreDirectory(name: "Cleanup Safety Copies", under: backups, create: true)
+        let name = "iNotes-\(UUID()).inotes"
+        try proofs.publish(data, as: name)
+        try proofs.sync()
+        return folder.appendingPathComponent("iNotes Backups")
+            .appendingPathComponent("Cleanup Safety Copies").appendingPathComponent(name)
+    }
+
     public static func remove(_ ids: Set<String>, from preview: LegacyBackupPreview,
                               verifiedBackupURL: URL) throws -> LegacyBackupCleanupResult {
         try remove(ids, from: preview, verifiedBackupURL: verifiedBackupURL, beforeRemove: nil)

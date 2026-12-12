@@ -4,8 +4,8 @@ set -euo pipefail
 # Direct distribution for Apple silicon, with a native signed Sparkle updater.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-VERSION="${VERSION:-1.6.1}"
-BUILD_NUMBER="${BUILD_NUMBER:-2039}"
+VERSION="${VERSION:-2.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-2040}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 export UPDATE_FEED_URL="${UPDATE_FEED_URL-https://github.com/icode100/iNotes/releases/latest/download/appcast.xml}"
 if [[ ! ${UPDATE_PUBLIC_ED_KEY+x} && -f Resources/UpdatePublicEDKey.txt ]]; then
@@ -48,6 +48,26 @@ ditto Sources "$SCRATCH/source/Sources"
 ditto Tests "$SCRATCH/source/Tests"
 cp Package.swift Package.resolved "$SCRATCH/source/"
 BUILD_OPTIONS=(--package-path "$SCRATCH/source" --build-system native --disable-sandbox --cache-path "$ROOT/.build/cache" --scratch-path "$SCRATCH" -c release --arch arm64)
+RUST_SOURCE=""
+if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 \
+  && RUST_LIBDIR="$(rustc --print target-libdir --target aarch64-apple-darwin)" \
+  && compgen -G "$RUST_LIBDIR/libstd-*.rlib" >/dev/null; then
+  RUST_SOURCE="$SCRATCH/source/rust/inotes-retention"
+  mkdir -p "$RUST_SOURCE"
+  cp rust/inotes-retention/Cargo.toml rust/inotes-retention/Cargo.lock "$RUST_SOURCE/"
+  ditto rust/inotes-retention/src "$RUST_SOURCE/src"
+  ditto rust/inotes-retention/include "$RUST_SOURCE/include"
+  MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --manifest-path "$RUST_SOURCE/Cargo.toml" --target-dir "$SCRATCH/rust" \
+    --locked --offline --release --target aarch64-apple-darwin
+  BUILD_OPTIONS+=(-Xswiftc -DINOTES_RUST_RETENTION -Xswiftc -I -Xswiftc "$RUST_SOURCE/include" \
+    -Xlinker "$SCRATCH/rust/aarch64-apple-darwin/release/libinotes_retention.a")
+  echo "Using the Rust workbook-history retention planner."
+elif [[ "${INOTES_REQUIRE_RUST:-0}" == 1 ]]; then
+  echo "Install the Rust ARM64 Mac toolchain to build the requested Rust workbook-history retention planner." >&2
+  exit 2
+else
+  echo "Using the Swift workbook-history retention planner. The Rust ARM64 Mac toolchain is unavailable."
+fi
 swift package --package-path "$SCRATCH/source" --disable-sandbox --cache-path "$ROOT/.build/cache" --scratch-path "$SCRATCH" resolve
 # Adapt only the pinned dependency's native resource lookup, inside disposable scratch.
 MATH_SOURCE="$SCRATCH/checkouts/SwiftMath/Sources/SwiftMath/MathRender/MTFont.swift"
@@ -58,6 +78,11 @@ BIN_DIR="$(swift build "${BUILD_OPTIONS[@]}" --show-bin-path)"
 APP="$STAGE/iNotes.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/iNotes" "$APP/Contents/MacOS/iNotes"
+if [[ -n "$RUST_SOURCE" ]] \
+  && ! nm -gU "$APP/Contents/MacOS/iNotes" | awk '/ _inotes_retention_plan$/ { found = 1 } END { exit !found }'; then
+  echo "The app executable is missing the Rust workbook-history retention planner." >&2
+  exit 2
+fi
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 ditto "$BIN_DIR/iNotes_NotesApp.bundle" "$APP/Contents/Resources/iNotes_NotesApp.bundle"
 ditto "$BIN_DIR/SwiftMath_SwiftMath.bundle" "$APP/Contents/Resources/SwiftMath_SwiftMath.bundle"
@@ -83,9 +108,8 @@ swift scripts/make-icon.swift "$STAGE/iNotes.iconset"
 iconutil -c icns "$STAGE/iNotes.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 # Compile the native layered icon, including true Aqua/Dark Aqua renditions.
 # Keep the hand-tuned ICNS above as the fallback for older macOS versions.
-swift scripts/make-icon.swift "$STAGE/PencilForeground.iconset" --foreground
 ditto Resources/AppIcon.icon "$STAGE/AppIcon.icon"
-cp "$STAGE/PencilForeground.iconset/icon_512x512@2x.png" "$STAGE/AppIcon.icon/Assets/Pencil.png"
+swift scripts/make-icon.swift "$STAGE/AppIcon.icon/Assets" --adaptive-assets
 mkdir -p "$STAGE/adaptive-icons"
 xcrun actool "$STAGE/AppIcon.icon" --compile "$STAGE/adaptive-icons" \
   --platform macosx --minimum-deployment-target 14.0 --target-device mac \

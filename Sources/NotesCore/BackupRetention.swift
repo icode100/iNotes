@@ -17,66 +17,75 @@ public struct BackupRetentionEntry: Equatable, Sendable {
     }
 }
 
-/// A union of recent, UTC-day and ISO-week recovery points, not three copies
-/// of the same archive. The two newest entries always survive a byte budget.
+fileprivate enum BackupTier: String, CaseIterable {
+    case recent = ""
+    case daily = "Daily"
+    case monthly = "Monthly"
+}
+
+fileprivate struct BackupSlot: Hashable {
+    let tier: BackupTier
+    let name: String
+}
+
+/// Completed UTC periods are finalized on the next backup request. The budget
+/// counts full archive lengths, even if the provider shares physical blocks.
 public struct BackupRetentionPolicy: Sendable {
     public let recentCount: Int
     public let dailyDays: Int
-    public let weeklyWeeks: Int
+    public let monthlyMonths: Int
     public let maximumBytes: Int64
 
-    public init(recentCount: Int = 5, dailyDays: Int = 7, weeklyWeeks: Int = 4,
+    public init(recentCount: Int = 20, dailyDays: Int = 10, monthlyMonths: Int = 12,
                 maximumBytes: Int64 = 500 * 1024 * 1024) {
         self.recentCount = max(2, min(2048, recentCount))
         self.dailyDays = max(0, min(366, dailyDays))
-        self.weeklyWeeks = max(0, min(53, weeklyWeeks))
+        self.monthlyMonths = max(0, min(120, monthlyMonths))
         self.maximumBytes = max(0, maximumBytes)
     }
 
     public func retainedNames(in entries: [BackupRetentionEntry], now: Date) -> Set<String> {
+        Set(plan(recent: entries, history: entries, blocked: [], now: now).map(\.name))
+    }
+
+    fileprivate func plan(recent: [BackupRetentionEntry], history: [BackupRetentionEntry],
+                          blocked: Set<BackupSlot>, now: Date) -> [BackupSlot] {
         guard Self.supportedDate(now) else { return [] }
-        var names = Set<String>()
-        let ordered = entries.filter {
-            !$0.name.isEmpty && Self.supportedDate($0.date) && $0.byteCount >= 0
-        }.sorted {
-            $0.date == $1.date ? $0.name > $1.name : $0.date > $1.date
-        }.filter { names.insert($0.name).inserted }
-        let protected = Set(ordered.prefix(2).map(\.name))
-        var retained = Set(ordered.prefix(recentCount).map(\.name))
+        func ordered(_ entries: [BackupRetentionEntry]) -> [BackupRetentionEntry] {
+            var names = Set<String>()
+            return entries.filter {
+                !$0.name.isEmpty && Self.supportedDate($0.date) && $0.byteCount >= 0
+            }.sorted {
+                $0.date == $1.date ? $0.name > $1.name : $0.date > $1.date
+            }.filter { names.insert($0.name).inserted }
+        }
         var calendar = Calendar(identifier: .iso8601)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let today = calendar.startOfDay(for: now)
-        guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: now)?.start,
-              let firstDay = calendar.date(byAdding: .day, value: -(dailyDays - 1), to: today),
-              let firstWeek = calendar.date(byAdding: .weekOfYear, value: -(weeklyWeeks - 1), to: thisWeek) else {
-            return protected
-        }
-        var days = Set<Date>()
-        var weeks = Set<Date>()
-        for entry in ordered {
-            // Managed filenames can lead the clock during rapid writes. Use
-            // the backup time for their calendar buckets and keep their order.
-            let calendarDate = min(entry.date, now)
-            let day = calendar.startOfDay(for: calendarDate)
-            if dailyDays > 0 && day >= firstDay && days.insert(day).inserted {
-                retained.insert(entry.name)
-            }
-            if weeklyWeeks > 0, let week = calendar.dateInterval(of: .weekOfYear, for: calendarDate)?.start,
-               week >= firstWeek && weeks.insert(week).inserted {
-                retained.insert(entry.name)
+        let all = ordered(history)
+        func representatives(_ tier: BackupTier, component: Calendar.Component, count: Int) -> [BackupRetentionEntry] {
+            guard count > 0, let end = calendar.dateInterval(of: component, for: now)?.start,
+                  let start = calendar.date(byAdding: component, value: -count, to: end) else { return [] }
+            var periods = Set<Date>()
+            return all.filter { entry in
+                guard entry.date >= start && entry.date < end,
+                      !blocked.contains(BackupSlot(tier: tier, name: entry.name)),
+                      let period = calendar.dateInterval(of: component, for: entry.date)?.start else { return false }
+                return periods.insert(period).inserted
             }
         }
-        var bytes = ordered.filter { retained.contains($0.name) }.reduce(Int64(0)) { total, entry in
-            Self.addingBytes(total, entry.byteCount)
+        var result: [BackupSlot] = []
+        var remaining = maximumBytes
+        func reserve(_ entry: BackupRetentionEntry, _ tier: BackupTier, protected: Bool = false) {
+            guard protected || entry.byteCount <= remaining else { return }
+            result.append(BackupSlot(tier: tier, name: entry.name))
+            remaining -= min(remaining, entry.byteCount)
         }
-        for entry in ordered.reversed() where bytes > maximumBytes && retained.contains(entry.name) && !protected.contains(entry.name) {
-            retained.remove(entry.name)
-            // Recalculate instead of subtracting from a possibly saturated sum.
-            bytes = ordered.filter { retained.contains($0.name) }.reduce(Int64(0)) {
-                Self.addingBytes($0, $1.byteCount)
-            }
-        }
-        return retained
+        let recents = ordered(recent).prefix(recentCount)
+        for entry in recents.prefix(2) { reserve(entry, .recent, protected: true) }
+        for entry in representatives(.monthly, component: .month, count: monthlyMonths) { reserve(entry, .monthly) }
+        for entry in representatives(.daily, component: .day, count: dailyDays) { reserve(entry, .daily) }
+        for entry in recents.dropFirst(2) { reserve(entry, .recent) }
+        return result
     }
 
     static func addingBytes(_ lhs: Int64, _ rhs: Int64) -> Int64 {
@@ -149,12 +158,24 @@ public enum ManagedBackupWriter {
                 // The grace period applies to filename ordering only.
                 let latestHistoryDate = date.addingTimeInterval(86_401)
                 let scan = try access.scan(noLaterThan: latestHistoryDate, limit: inspectionLimit)
+                var directories: [BackupTier: BackupDirectoryAccess] = [.recent: access]
                 var warning = scan.warning
+                var files: [BackupSlot: BackupRecord] = [:]
+                func register(_ records: [BackupRecord], in tier: BackupTier) {
+                    for record in records { files[BackupSlot(tier: tier, name: record.entry.name)] = record }
+                }
+                register(scan.records, in: .recent)
+                for tier in [BackupTier.daily, .monthly] {
+                    if let child = try access.child(tier, create: false) {
+                        directories[tier] = child
+                        let history = try child.scan(noLaterThan: latestHistoryDate, limit: inspectionLimit)
+                        register(history.records, in: tier)
+                        warning = history.warning ?? warning
+                    }
+                }
                 var canPrune = true
-                var records = scan.records
-                let budget = BackupReadBudget()
-                var verified: [String: BackupFileState] = [:]
-                var invalid = Set<String>()
+                let records = scan.records
+                var invalid = Set<BackupSlot>()
                 var current: BackupRecord?
                 var didWrite = true
 
@@ -162,17 +183,17 @@ public enum ManagedBackupWriter {
                 // write a fresh copy instead of falling back to an older match.
                 if let newest = records.first {
                     do {
-                        let existing = try access.read(newest, budget: budget)
+                        let existing = try access.read(newest)
                         if existing == data {
-                            verified[newest.entry.name] = newest.state
+                            BackupVerification.remember(newest)
                             current = newest
                             didWrite = false
                         } else {
                             _ = try LibraryArchive.decode(existing)
-                            verified[newest.entry.name] = newest.state
+                            BackupVerification.remember(newest)
                         }
                     } catch {
-                        invalid.insert(newest.entry.name)
+                        invalid.insert(BackupSlot(tier: .recent, name: newest.entry.name))
                         warning = "Some existing backup files could not be verified and were kept."
                     }
                 }
@@ -198,102 +219,92 @@ public enum ManagedBackupWriter {
                     guard let written, try access.read(written) == data else {
                         throw ManagedBackupError.verificationFailed
                     }
-                    verified[name] = written.state
+                    BackupVerification.remember(written)
                     current = written
-                    records.append(written)
-                    records.sort(by: BackupRecord.newestFirst)
+                    register([written], in: .recent)
                 }
                 guard let current else { throw ManagedBackupError.verificationFailed }
-                if !canPrune {
-                    try access.verifyDirectories()
-                    return makeResult(current: current, didWrite: didWrite, removed: 0,
-                                      records: records, warning: warning)
-                }
-
-                // Locate the two newest valid recovery points first. A damaged
-                // file never takes the place of a usable recovery copy.
-                var protected = Set<String>()
-                for record in records where protected.count < 2 && !invalid.contains(record.entry.name) {
-                    if verified[record.entry.name] != nil {
-                        protected.insert(record.entry.name)
-                        continue
+                var removed = 0
+                let verificationBudget = BackupReadBudget()
+                let deletionBudget = BackupReadBudget()
+                func validate(_ record: BackupRecord, in directory: BackupDirectoryAccess, budget: BackupReadBudget) throws {
+                    if !BackupVerification.contains(record) {
+                        _ = try LibraryArchive.decode(directory.read(record, budget: budget))
+                        BackupVerification.remember(record)
                     }
+                }
+                if canPrune {
                     do {
-                        _ = try LibraryArchive.decode(access.read(record, budget: budget))
-                        verified[record.entry.name] = record.state
-                        protected.insert(record.entry.name)
-                    } catch {
-                        invalid.insert(record.entry.name)
-                        warning = "Some existing backup files could not be verified and were kept."
-                        if budget.exhausted { break }
-                    }
-                }
-                // The file just written or matched must never be selected for
-                // deletion, even if a device clock moves backwards.
-                protected.insert(current.entry.name)
-                var retained = Set<String>()
-                while true {
-                    if budget.exhausted {
-                        try access.verifyDirectories()
-                        return makeResult(current: current, didWrite: didWrite, removed: 0, records: records,
-                                          warning: "Backup saved. Cleanup reached its verification limit, so all older copies were kept.")
-                    }
-                    let candidates = records.filter { !invalid.contains($0.entry.name) }
-                    let selected = policy.retainedNames(in: candidates.map(\.entry), now: date)
-                        .union(protected)
-                    retained = selected.union(invalid)
-                    // No files would be deleted, so there is no historical
-                    // alternative to protect in this transaction.
-                    if !records.contains(where: { !retained.contains($0.entry.name) }) { break }
-                    let unchecked = records.filter { selected.contains($0.entry.name) && verified[$0.entry.name] == nil }
-                    if unchecked.isEmpty { break }
-                    // Validate every selected recent/day/week representative
-                    // before deleting alternatives from its recovery period.
-                    // If one is damaged, keep its bytes but exclude it from the
-                    // policy and select the next usable copy on the next pass.
-                    for record in unchecked {
-                        do {
-                            _ = try LibraryArchive.decode(access.read(record, budget: budget))
-                            verified[record.entry.name] = record.state
-                        } catch {
-                            invalid.insert(record.entry.name)
-                            warning = "Some existing backup files could not be verified and were kept."
-                            if budget.exhausted { break }
-                        }
-                    }
-                }
-                let verifiedKeepers = retained.subtracting(invalid)
-                var removed = Set<String>()
-                for record in records.reversed() where !retained.contains(record.entry.name) {
-                    do {
-                        let url = access.url.appendingPathComponent(record.entry.name)
-                        try beforeRemove?(url)
-                        // A changed recent, daily or weekly recovery point
-                        // suspends cleanup before an alternative can be removed.
-                        guard try verifiedKeepers.allSatisfy({ name in
-                            try access.record(named: name)?.state == verified[name]
-                        }) else {
-                            warning = "Backup cleanup stopped because a retained recovery copy changed."
+                        while true {
+                            let usable = files.filter { !invalid.contains($0.key) }
+                            let recent = usable.compactMap { $0.key.tier == .recent ? $0.value.entry : nil }
+                            let selected = policy.plan(recent: recent, history: usable.values.map(\.entry),
+                                                       blocked: invalid, now: date)
+                            let keep = Set(selected)
+                            let obsolete = files.keys.filter { !keep.contains($0) && !invalid.contains($0) }
+                            if obsolete.isEmpty && selected.allSatisfy({ files[$0] != nil }) { break }
+                            var recalculate = false
+                            for slot in selected {
+                                // Prefer the copy already in the intended folder. Backfill from
+                                // existing history when upgrading or returning after a quiet period.
+                                let sources = BackupTier.allCases.map { BackupSlot(tier: $0, name: slot.name) }
+                                let sourceSlot = usable[slot] == nil ? sources.first { usable[$0] != nil } : slot
+                                guard let source = sourceSlot, let record = usable[source],
+                                      let directory = directories[source.tier] else {
+                                    throw ManagedBackupError.changedFile
+                                }
+                                do { try validate(record, in: directory, budget: verificationBudget) }
+                                catch ManagedBackupError.workLimit { throw ManagedBackupError.workLimit }
+                                catch {
+                                    invalid.insert(source)
+                                    warning = "Some existing backup files could not be verified and were kept."
+                                    recalculate = true
+                                    break
+                                }
+                                if files[slot] == nil {
+                                    if directories[slot.tier] == nil {
+                                        directories[slot.tier] = try access.child(slot.tier, create: true)
+                                    }
+                                    guard let destination = directories[slot.tier] else { throw ManagedBackupError.unsafeDirectory }
+                                    let copy = try destination.archive(record, from: directory)
+                                    files[slot] = copy
+                                    BackupVerification.remember(copy)
+                                }
+                            }
+                            if recalculate { continue }
+                            for slot in obsolete.sorted(by: { $0.name < $1.name }) {
+                                guard let record = files[slot], let directory = directories[slot.tier] else { continue }
+                                try beforeRemove?(record.url)
+                                for keeper in selected {
+                                    guard let saved = files[keeper], let dir = directories[keeper.tier] else {
+                                        throw ManagedBackupError.changedFile
+                                    }
+                                    try dir.verifyDirectories()
+                                    guard try dir.record(named: keeper.name)?.state == saved.state else {
+                                        throw ManagedBackupError.changedFile
+                                    }
+                                }
+                                do {
+                                    _ = try LibraryArchive.decode(directory.read(record, budget: deletionBudget))
+                                    try directory.remove(record)
+                                    files.removeValue(forKey: slot)
+                                    removed += 1
+                                } catch ManagedBackupError.workLimit { throw ManagedBackupError.workLimit }
+                                catch { warning = "Backup saved, but some older files could not be safely removed." }
+                            }
                             break
                         }
-                        // Recheck the descriptor and content after any provider
-                        // or test change; never remove a substituted file.
-                        _ = try LibraryArchive.decode(access.read(record, budget: budget))
-                        try access.remove(record)
-                        removed.insert(record.entry.name)
                     } catch {
-                        warning = "Backup saved, but some older files could not be safely removed."
-                        if budget.exhausted { break }
+                        warning = "Backup saved. Cleanup paused: \(error.localizedDescription)"
                     }
                 }
-                records.removeAll { removed.contains($0.entry.name) }
-                let bytes = records.reduce(Int64(0)) { BackupRetentionPolicy.addingBytes($0, $1.entry.byteCount) }
-                if bytes > policy.maximumBytes {
-                    warning = "Backup saved. Older files were kept for safety, so this history is above its storage budget."
+                let remaining = Array(files.values)
+                if remaining.reduce(Int64(0), { BackupRetentionPolicy.addingBytes($0, $1.entry.byteCount) }) > policy.maximumBytes {
+                    warning = (warning.map { $0 + " " } ?? "") + "This managed history is above its storage target."
                 }
                 try access.verifyDirectories()
-                return makeResult(current: current, didWrite: didWrite, removed: removed.count,
-                                  records: records, warning: warning)
+                return makeResult(current: current, didWrite: didWrite, removed: removed,
+                                  records: remaining, warning: warning)
             }
         }
         #if os(macOS) || os(iOS)
@@ -318,7 +329,7 @@ public enum ManagedBackupWriter {
     }
 }
 
-private struct BackupFileState: Equatable {
+struct BackupFileState: Equatable {
     let device: UInt64
     let inode: UInt64
     let size: Int64
@@ -342,6 +353,24 @@ private struct BackupFileState: Equatable {
         changedSeconds = Int64(value.st_ctim.tv_sec)
         changedNanoseconds = Int64(value.st_ctim.tv_nsec)
         #endif
+    }
+}
+
+/// Cache successful decodes in memory. Every scan obtains a fresh no-follow
+/// identity including ctime, and removals recheck every selected recovery file.
+private final class BackupVerification {
+    let state: BackupFileState
+    init(_ state: BackupFileState) { self.state = state }
+    private static let cache: NSCache<NSURL, BackupVerification> = {
+        let cache = NSCache<NSURL, BackupVerification>()
+        cache.countLimit = 256
+        return cache
+    }()
+    static func contains(_ record: BackupRecord) -> Bool {
+        cache.object(forKey: record.url as NSURL)?.state == record.state
+    }
+    static func remember(_ record: BackupRecord) {
+        cache.setObject(BackupVerification(record.state), forKey: record.url as NSURL)
     }
 }
 
@@ -409,6 +438,9 @@ private final class BackupDirectoryAccess {
     private let backupsIdentity: Identity
     private let ownerIdentity: Identity
 
+    private var parent: BackupDirectoryAccess?
+    private var tier: BackupTier?
+
     private struct Identity: Equatable {
         let device: UInt64
         let inode: UInt64
@@ -431,6 +463,32 @@ private final class BackupDirectoryAccess {
         url = ManagedBackupWriter.directory(in: folder, ownerID: ownerID)
     }
 
+    private init(parent: BackupDirectoryAccess, tier: BackupTier, fd: Int32) throws {
+        self.parent = parent
+        self.tier = tier
+        descriptor = fd
+        folder = parent.folder
+        ownerName = parent.ownerName
+        rootIdentity = parent.rootIdentity
+        backupsIdentity = parent.backupsIdentity
+        ownerIdentity = try Self.identity(of: fd)
+        url = parent.url.appendingPathComponent(tier.rawValue, isDirectory: true)
+    }
+
+    func child(_ tier: BackupTier, create: Bool) throws -> BackupDirectoryAccess? {
+        try verifyDirectories()
+        let fd: Int32
+        if create {
+            fd = try Self.openDirectory(tier.rawValue, under: descriptor)
+        } else {
+            fd = openat(descriptor, tier.rawValue, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if fd < 0 && errno == ENOENT { return nil }
+            guard fd >= 0 else { throw ManagedBackupError.unsafeDirectory }
+        }
+        do { return try BackupDirectoryAccess(parent: self, tier: tier, fd: fd) }
+        catch { close(fd); throw error }
+    }
+
     deinit { close(descriptor) }
 
     private static func openDirectory(_ name: String, under parent: Int32) throws -> Int32 {
@@ -448,6 +506,14 @@ private final class BackupDirectoryAccess {
     }
 
     func verifyDirectories() throws {
+        if let parent, let tier {
+            try parent.verifyDirectories()
+            let fd = openat(parent.descriptor, tier.rawValue, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw ManagedBackupError.unsafeDirectory }
+            defer { close(fd) }
+            guard try Self.identity(of: fd) == ownerIdentity else { throw ManagedBackupError.changedFile }
+            return
+        }
         let root = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw ManagedBackupError.unsafeDirectory }
         defer { close(root) }
@@ -481,6 +547,7 @@ private final class BackupDirectoryAccess {
                 $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
             }
             guard name != "." && name != ".." else { continue }
+            if tier == nil && (name == BackupTier.daily.rawValue || name == BackupTier.monthly.rawValue) { continue }
             count += 1
             // A partial listing cannot establish the newest copy. Appending an
             // archive on every retry would keep growing this folder.
@@ -537,6 +604,25 @@ private final class BackupDirectoryAccess {
         }
         try verifyDirectories()
         return data
+    }
+
+    /// Calendar copies are created once per completed period. APFS clones
+    /// share the payload blocks. Providers without cloning get one atomic copy.
+    func archive(_ source: BackupRecord, from directory: BackupDirectoryAccess) throws -> BackupRecord {
+        let name = source.entry.name
+        let bytes = try directory.read(source)
+        try verifyDirectories()
+        #if canImport(Darwin)
+        if clonefileat(directory.descriptor, name, descriptor, name, UInt32(CLONE_NOFOLLOW)) != 0 {
+            guard errno == ENOTSUP || errno == EXDEV || errno == ENOSYS || errno == EINVAL else { throw Self.failure() }
+            try atomicWrite(bytes, named: name)
+        }
+        #else
+        try atomicWrite(bytes, named: name)
+        #endif
+        guard let copy = try record(named: name), try read(copy) == bytes,
+              try directory.record(named: name)?.state == source.state else { throw ManagedBackupError.verificationFailed }
+        return copy
     }
 
     func atomicWrite(_ data: Data, named name: String) throws {

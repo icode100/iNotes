@@ -217,6 +217,14 @@ public final class LibraryRepository {
         }
     }
 
+    /// Bytes already owned by the last successful load/save. The caller must
+    /// read them on the repository queue. Moving them to a background consumer
+    /// shares their storage instead of retaining another live notebook graph.
+    public func durableArchive() throws -> Data {
+        guard case .loaded(let bytes) = state else { throw RepositoryError.recoveryRequired }
+        return bytes
+    }
+
     public func save(_ library: NoteLibrary) throws {
         if case .damaged = state { throw RepositoryError.recoveryRequired }
         let data = try LibraryArchive.encode(library)

@@ -393,6 +393,49 @@ final class PageDiagramTests: XCTestCase {
         XCTAssertEqual(PageTableGeometry.movingDivider(sized, index: 1, on: .row, to: .nan), sized)
     }
 
+    func testRoundedTableWireFormatAndGeometry() throws {
+        let table = PageDiagram(kind: .table, x: 100, y: 200, width: 240, height: 120, rows: 2, columns: 2,
+                                cells: ["One", "Two", "Three", "Four"], roundedTableCorners: true)
+        let plain = PageDiagram(kind: .table, x: 100, y: 200, width: 240, height: 120, rows: 2, columns: 2)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(table)) as? [String: Any])
+        XCTAssertEqual(encoded["kind"] as? String, "table")
+        XCTAssertEqual(encoded["roundedTableCorners"] as? Bool, true)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("roundedTableCorners"))
+        var legacy = encoded
+        legacy.removeValue(forKey: "roundedTableCorners")
+        let square = try JSONDecoder().decode(PageDiagram.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertFalse(square.hasRoundedTableCorners)
+        XCTAssertEqual(square.cells, table.cells)
+        XCTAssertThrowsError(try PageDiagramLimits.validate([PageDiagram(kind: .rectangle, roundedTableCorners: true)]))
+
+        var library = NoteLibrary.sample()
+        var sheet = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
+        let arrow = PageDiagram(kind: .connector, endAttachment: PageDiagramAttachment(targetDiagramID: table.id, side: .left))
+        sheet.diagrams = [table, arrow]
+        try library.update(sheet)
+        XCTAssertEqual(library.formatVersion, 4)
+        let reloaded = try LibraryArchive.decode(LibraryArchive.encode(library))
+        XCTAssertEqual(reloaded.node(id: sheet.id)?.diagrams, [table, arrow])
+        let clipboard = PageClipboardPayload(diagrams: sheet.diagrams)
+        XCTAssertEqual(clipboard.writablePasteboardTypes, [PageClipboardPayload.pasteboardType])
+        XCTAssertEqual(try PageClipboardPayload.decodeValidated(JSONEncoder().encode(clipboard)), clipboard)
+        XCTAssertEqual(PageDiagramGeometry.resolvedEndpoints(for: arrow, in: sheet.diagrams).end, InkPoint(x: 100, y: 260))
+
+        let cutoff = InkPoint(x: 101, y: 201)
+        XCTAssertFalse(PageDiagramGeometry.hitTest(table, at: cutoff, in: [table]))
+        XCTAssertNil(PageTableGeometry.cellIndex(at: cutoff, in: table))
+        XCTAssertEqual(PageTableGeometry.cellIndex(at: cutoff, in: square), 0)
+        XCTAssertEqual(PageTableGeometry.cellIndex(at: InkPoint(x: 125, y: 201), in: table), 0)
+        let curvedSpan = try XCTUnwrap(PageTableGeometry.dividerSpan(in: table, axis: .column, at: 102))
+        XCTAssertTrue(curvedSpan.lowerBound > table.y)
+        XCTAssertLessThan(curvedSpan.upperBound, table.y + table.height)
+        XCTAssertEqual(PageTableGeometry.dividerSpan(in: table, axis: .column, at: 220), 200...320)
+        let resized = PageTableGeometry.movingDivider(table, index: 1, on: .column, to: 250)
+        XCTAssertTrue(resized.hasRoundedTableCorners)
+        XCTAssertEqual(resized.cells, table.cells)
+        XCTAssertEqual(PageTableGeometry.edges(in: resized, axis: .column), [100, 250, 340])
+    }
+
     func testStyledDiagramsRequireFormatFiveAndClipboardReadersRetainOlderTypes() throws {
         let ordinary = fixture()
         var table = ordinary[1]

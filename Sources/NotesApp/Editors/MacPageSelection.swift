@@ -903,15 +903,17 @@ final class MacPageSelectionView: NSView {
             let edges = PageTableGeometry.edges(in: table, axis: axis)
             for index in edges.indices.dropFirst().dropLast() {
                 let edge = edges[index]
+                guard let span = PageTableGeometry.dividerSpan(in: table, axis: axis, at: edge) else { continue }
+                let length = span.upperBound - span.lowerBound
                 let adjacent = min(edge - edges[index - 1], edges[index + 1] - edge)
                 let tolerance = min(4 / scale, adjacent / 4)
                 let hitRect: CGRect, grip: CGRect
                 if axis == .column {
-                    hitRect = CGRect(x: edge - tolerance, y: table.y, width: 2 * tolerance, height: table.height)
-                    grip = CGRect(x: edge - tolerance, y: table.y - 1.5 / scale, width: 2 * tolerance, height: 3 / scale)
+                    hitRect = CGRect(x: edge - tolerance, y: span.lowerBound, width: 2 * tolerance, height: length)
+                    grip = CGRect(x: edge - tolerance, y: span.lowerBound - 1.5 / scale, width: 2 * tolerance, height: 3 / scale)
                 } else {
-                    hitRect = CGRect(x: table.x, y: edge - tolerance, width: table.width, height: 2 * tolerance)
-                    grip = CGRect(x: table.x - 1.5 / scale, y: edge - tolerance, width: 3 / scale, height: 2 * tolerance)
+                    hitRect = CGRect(x: span.lowerBound, y: edge - tolerance, width: length, height: 2 * tolerance)
+                    grip = CGRect(x: span.lowerBound - 1.5 / scale, y: edge - tolerance, width: 3 / scale, height: 2 * tolerance)
                 }
                 dividers.append(TableDivider(tableID: id, axis: axis, index: index, coordinate: edge,
                                               hitRect: hitRect.union(grip), grip: grip))

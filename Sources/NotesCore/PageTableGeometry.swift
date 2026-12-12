@@ -5,6 +5,33 @@ public enum PageTableAxis: Equatable, Sendable { case row, column }
 
 /// Page-space table boundaries shared by previews, exports, editing and hit testing.
 public enum PageTableGeometry {
+    public static func cornerRadius(of table: PageDiagram) -> Double {
+        guard table.kind == .table, table.hasRoundedTableCorners else { return 0 }
+        return max(0, min(18, min(table.width, table.height) * 0.16))
+    }
+
+    static func containsRoundedOutline(_ point: InkPoint, in table: PageDiagram, tolerance: Double = 0) -> Bool {
+        let radius = cornerRadius(of: table)
+        let dx = max(0, table.x + radius - point.x, point.x - (table.x + table.width - radius))
+        let dy = max(0, table.y + radius - point.y, point.y - (table.y + table.height - radius))
+        return hypot(dx, dy) <= radius + tolerance
+    }
+
+    /// The visible length of a divider along the axis perpendicular to its coordinate.
+    public static func dividerSpan(in table: PageDiagram, axis: PageTableAxis, at coordinate: Double) -> ClosedRange<Double>? {
+        let origin = axis == .row ? table.y : table.x
+        let extent = axis == .row ? table.height : table.width
+        let along = axis == .row ? table.x : table.y
+        let length = axis == .row ? table.width : table.height
+        let radius = cornerRadius(of: table)
+        let distance = min(coordinate - origin, origin + extent - coordinate)
+        guard table.kind == .table, distance.isFinite, distance >= 0,
+              along.isFinite, length > 0, (along + length).isFinite else { return nil }
+        let remaining = max(0, radius - distance)
+        let inset = radius - sqrt(max(0, radius * radius - remaining * remaining))
+        return (along + inset)...(along + length - inset)
+    }
+
     static func validFractions(_ sizes: [Double]?, count: Int) -> Bool {
         guard let sizes else { return true }
         // Even on a one-point table at the maximum page coordinate, adjacent
@@ -40,6 +67,7 @@ public enum PageTableGeometry {
     }
 
     public static func cellIndex(at point: InkPoint, in table: PageDiagram) -> Int? {
+        if table.hasRoundedTableCorners && !containsRoundedOutline(point, in: table) { return nil }
         func containing(_ edges: [Double], coordinate: Double) -> Int? {
             guard let first = edges.first, let last = edges.last, coordinate >= first, coordinate <= last else { return nil }
             return edges.firstIndex(where: { $0 > coordinate }).map { $0 - 1 } ?? edges.count - 2

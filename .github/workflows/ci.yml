@@ -5,13 +5,32 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  RUSTUP_TOOLCHAIN: '1.85.1'
 jobs:
+  portable-retention:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
+      - name: Verify shared history retention
+        run: cargo test --manifest-path rust/inotes-retention/Cargo.toml --locked --offline
   macos:
     runs-on: macos-26
+    env:
+      INOTES_REQUIRE_RUST: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: swift --version
+      - name: Install Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
+      - name: Verify Rust-linked workbook history
+        run: bash scripts/test-rust-retention.sh
       - name: Unit and integration tests
         run: bash scripts/test.sh
       - name: Build and package Apple silicon app

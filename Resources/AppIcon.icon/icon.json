@@ -1,23 +1,17 @@
 {
   "fill": {
-    "solid": "srgb:0.95000,0.98000,1.00000,1.00000"
+    "solid": "srgb:0.88000,0.90000,0.95000,1.00000"
   },
   "groups": [
     {
-      "name": "Pencil",
+      "name": "Yellow pencil",
       "layers": [
         {
           "image-name": "Pencil.png",
-          "name": "Pencil",
+          "name": "Yellow pencil",
           "fill-specializations": [
             {
               "value": "automatic"
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "solid": "srgb:0.62000,0.86000,0.91000,1.00000"
-              }
             }
           ],
           "glass": false
@@ -26,7 +20,7 @@
       "lighting": "individual",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.22
+        "opacity": 0.17
       },
       "specular": false,
       "translucency": {
@@ -35,17 +29,49 @@
       }
     },
     {
-      "name": "Paper",
+      "name": "Ink line",
+      "layers": [
+        {
+          "image-name": "Ink.png",
+          "name": "Ink line",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.00000,0.00000,0.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.86667,0.90588,0.95686,1.00000"
+              }
+            }
+          ],
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Frosted tile",
       "layers": [
         {
           "image-name": "Background.svg",
-          "name": "Paper",
+          "name": "Frosted tile",
           "fill-specializations": [
             {
               "value": {
                 "linear-gradient": [
-                  "srgb:0.99000,1.00000,1.00000,1.00000",
-                  "srgb:0.77000,0.85000,0.89000,1.00000"
+                  "srgb:0.99000,0.99000,1.00000,1.00000",
+                  "srgb:0.81000,0.84000,0.92000,1.00000"
                 ]
               }
             },
@@ -53,8 +79,8 @@
               "appearance": "dark",
               "value": {
                 "linear-gradient": [
-                  "srgb:0.10000,0.16000,0.22000,1.00000",
-                  "srgb:0.02500,0.04500,0.07500,1.00000"
+                  "srgb:0.21000,0.23000,0.27000,1.00000",
+                  "srgb:0.07000,0.08400,0.10900,1.00000"
                 ]
               }
             }

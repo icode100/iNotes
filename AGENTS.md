@@ -278,6 +278,22 @@ last-page restoration worked, and approved pushing the source and publishing
 v1.6.1 build 2039.
 [Text Box QA 2 verification](docs/TESTING.md#text-box-qa-2--10-december-2026)
 
+## v2 development handoff — 12 December 2026
+
+Start the v2 project chat with [the design and implementation brief](docs/V2.md).
+Use the current working tree as the baseline. It includes the user's approved
+Mac handwriting smoothness and compact page header on top of published v1.6.1
+build 2039. Backup Policy QA 1 is the unpublished full-archive comparison
+for v2. Its counts, write measurements and local test evidence are recorded
+in [the QA report](docs/TESTING.md#backup-policy-qa-1--11-december-2026).
+
+The first v2 deliverable is a recoverable version-store prototype tested on
+disposable notebooks. Measure changed-save writes, retained bytes and file
+count, and pen latency against that baseline. Design the version-history
+workspace around preview and restore. Keep the 200 MB installed-app ceiling
+and the 500 MiB managed-history target distinct. A year-end preview is a
+planning goal. Publication still follows the local QA and approval workflow.
+
 ## Priorities
 
 - Restore an active page by its stable ID and open its current workbook,
@@ -815,6 +831,8 @@ conflict merging. A successful folder write does not prove cloud delivery.
 Keep destinations, failures, retries, and connection state independent. Imported
 backups add separate copies. Local note/attachment data is not app-level encrypted.
 
+The following retention rules describe published v1.6.1 build 2039. For the
+unpublished QA baseline and proposed v2 policy, consult [the v2 brief](docs/V2.md).
 Managed backups live in `iNotes Backups/Automatic-<local-library owner UUID>`.
 Automatic writes and Back up now share retention (latest 5, up to 7 UTC daily and
 4 UTC weekly copies, 500 MiB); independent exports are permanent. Never prune

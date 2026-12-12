@@ -34,7 +34,7 @@ final class BackupRetentionTests: XCTestCase {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    func testRetentionPlannerKeepsRecentDailyAndWeeklyRecoveryPoints() {
+    func testRetentionPlannerKeepsRecentDailyAndMonthlyRecoveryPoints() {
         var entries: [BackupRetentionEntry] = []
         for index in 0..<12 {
             entries.append(BackupRetentionEntry(name: "recent-\(index)",
@@ -46,17 +46,15 @@ final class BackupRetentionTests: XCTestCase {
             entries.append(BackupRetentionEntry(name: "day-\(day)-old", date: date.addingTimeInterval(-60), byteCount: 1024))
         }
         let kept = BackupRetentionPolicy().retainedNames(in: Array(entries.reversed()), now: now)
-        var expected = Set((0..<5).map { "recent-\($0)" })
-        expected.formUnion((1...6).map { "day-\($0)-new" })
-        // The first six daily points already include the previous ISO week.
-        // Sunday 25 October and Sunday 18 October are the newest available
-        // snapshots in the two older weeks.
-        expected.formUnion(["day-8-new", "day-15-new"])
+        var expected = Set((0..<12).map { "recent-\($0)" })
+        // The twenty most recent snapshots also cover both copies of days 1–4.
+        expected.formUnion((1...4).map { "day-\($0)-old" })
+        expected.formUnion((1...10).map { "day-\($0)-new" })
+        expected.insert("day-33-new") // Last available September snapshot.
         XCTAssertEqual(kept, expected)
-        XCTAssertTrue(kept.count <= 16)
     }
 
-    func testRetentionPlannerUsesUTCDayAndISOWeekBoundaries() {
+    func testRetentionPlannerUsesUTCDayAndMonthBoundaries() {
         let at = ISO8601DateFormatter().date(from: "2026-11-02T00:00:00Z")!
         func entry(_ name: String, _ stamp: String) -> BackupRetentionEntry {
             BackupRetentionEntry(name: name, date: ISO8601DateFormatter().date(from: stamp)!, byteCount: 1)
@@ -64,19 +62,19 @@ final class BackupRetentionTests: XCTestCase {
         let daily = [
             entry("newest", "2026-11-02T00:00:00Z"),
             entry("recent", "2026-11-01T23:59:59Z"),
-            entry("daily-edge", "2026-10-27T00:00:00Z"),
-            entry("daily-expired", "2026-10-26T23:59:59Z")
+            entry("daily-edge", "2026-10-26T00:00:00Z"),
+            entry("daily-expired", "2026-10-25T23:59:59Z")
         ]
-        let dayPolicy = BackupRetentionPolicy(recentCount: 2, dailyDays: 7, weeklyWeeks: 0)
+        let dayPolicy = BackupRetentionPolicy(recentCount: 2, dailyDays: 7, monthlyMonths: 0)
         XCTAssertEqual(dayPolicy.retainedNames(in: daily, now: at), Set(["newest", "recent", "daily-edge"]))
-        let weekly = [
+        let monthly = [
             entry("newest", "2026-11-02T00:00:00Z"),
             entry("recent", "2026-11-01T23:59:59Z"),
-            entry("weekly-edge", "2026-10-12T00:00:00Z"),
-            entry("weekly-expired", "2026-10-11T23:59:59Z")
+            entry("monthly-edge", "2025-11-01T00:00:00Z"),
+            entry("monthly-expired", "2025-10-31T23:59:59Z")
         ]
-        let weekPolicy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 4)
-        XCTAssertEqual(weekPolicy.retainedNames(in: weekly, now: at), Set(["newest", "recent", "weekly-edge"]))
+        let monthPolicy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 12)
+        XCTAssertEqual(monthPolicy.retainedNames(in: monthly, now: at), Set(["newest", "recent", "monthly-edge"]))
     }
 
     func testRetentionBudgetTrimsOlderPointsButPreservesTwoNewest() {
@@ -90,14 +88,14 @@ final class BackupRetentionTests: XCTestCase {
         XCTAssertEqual(impossible.retainedNames(in: entries, now: now), Set(["copy-0", "copy-1"]))
         let old = entries.map { BackupRetentionEntry(name: $0.name,
             date: $0.date.addingTimeInterval(-365 * 86_400), byteCount: $0.byteCount) }
-        XCTAssertEqual(BackupRetentionPolicy().retainedNames(in: old, now: now), Set((0..<5).map { "copy-\($0)" }))
+        XCTAssertEqual(BackupRetentionPolicy().retainedNames(in: old, now: now), Set((0..<8).map { "copy-\($0)" }))
     }
 
     func testRetentionPlannerIsStableForDateTiesAndRejectsMalformedMetadata() {
         let entries = ["a", "b", "c", "d", "e", "f"].map {
             BackupRetentionEntry(name: $0, date: now, byteCount: 1)
         }
-        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 0)
+        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 0)
         XCTAssertEqual(policy.retainedNames(in: entries, now: now), Set(["e", "f"]))
         XCTAssertEqual(policy.retainedNames(in: Array(entries.reversed()), now: now), Set(["e", "f"]))
         let malformed = [
@@ -107,13 +105,13 @@ final class BackupRetentionTests: XCTestCase {
         XCTAssertEqual(policy.retainedNames(in: entries + malformed, now: now), Set(["e", "f"]))
     }
 
-    func testFrequentManagedBackupsRetainFiveCompleteRecentCopies() throws {
+    func testFrequentManagedBackupsRetainTwentyCompleteRecentCopies() throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = UUID()
         var snapshots: [(URL, Data)] = []
         var removed = 0
-        for index in 0..<12 {
+        for index in 0..<27 {
             let data = try archive(index)
             let result = try ManagedBackupWriter.write(data, to: root, ownerID: owner,
                 date: now.addingTimeInterval(Double(index) * 60))
@@ -123,11 +121,11 @@ final class BackupRetentionTests: XCTestCase {
             removed += result.removedCount
         }
         XCTAssertEqual(removed, 7)
-        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 5)
+        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 20)
         for (url, _) in snapshots.prefix(7) {
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         }
-        for (url, data) in snapshots.suffix(5) {
+        for (url, data) in snapshots.suffix(20) {
             XCTAssertEqual(try LibraryArchive.read(from: url), data)
             XCTAssertEqual(try LibraryArchive.decode(LibraryArchive.read(from: url)), try LibraryArchive.decode(data))
         }
@@ -143,12 +141,88 @@ final class BackupRetentionTests: XCTestCase {
         XCTAssertTrue(first.didWrite)
         XCTAssertFalse(duplicate.didWrite)
         XCTAssertEqual(duplicate.url, first.url)
-        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 1)
+        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).filter { $0.pathExtension == "inotes" }.count, 1)
         XCTAssertEqual(try LibraryArchive.read(from: duplicate.url), data)
         let changed = try ManagedBackupWriter.write(archive(2), to: root, ownerID: owner,
             date: now.addingTimeInterval(3 * 86_400 + 60))
         XCTAssertTrue(changed.didWrite)
-        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 2)
+        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).filter { $0.pathExtension == "inotes" }.count, 2)
+    }
+
+    func testCalendarFoldersBackfillRollOverAndKeepTheLastSnapshotOnly() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = UUID(), history = managedDirectory(root, owner: owner)
+        var dates = Calendar(identifier: .iso8601)
+        dates.timeZone = TimeZone(secondsFromGMT: 0)!
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-10-01T12:00:00Z"))
+        // Populate an existing flat history without running rotation, as on upgrade.
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+        var revisions: [(Date, String, Data)] = []
+        func seed(_ time: Date) throws {
+            let date = ISO8601DateFormatter().string(from: time).replacingOccurrences(of: ":", with: "-")
+            let name = "iNotes-\(date)-\(UUID().uuidString).inotes"
+            let bytes = try archive(revisions.count)
+            try bytes.write(to: history.appendingPathComponent(name))
+            revisions.append((time, name, bytes))
+        }
+        for month in 0..<14 { try seed(try XCTUnwrap(dates.date(byAdding: .month, value: month, to: first))) }
+        let today = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-02T12:00:00Z"))
+        for day in (0...11).reversed() {
+            let morning = today.addingTimeInterval(-Double(day) * 86_400)
+            try seed(morning)
+            try seed(morning.addingTimeInterval(60))
+        }
+        let latest = try XCTUnwrap(revisions.last)
+        let result = try ManagedBackupWriter.write(latest.2, to: root, ownerID: owner, date: today.addingTimeInterval(120))
+        XCTAssertFalse(result.didWrite)
+        XCTAssertNil(result.cleanupWarning)
+        XCTAssertEqual(result.retainedCount, 42)
+        let regular = try files(history).filter { $0.pathExtension == "inotes" }
+        XCTAssertEqual(Set(regular.map(\.lastPathComponent)), Set(revisions.suffix(20).map { $0.1 }))
+        let daily = try files(history.appendingPathComponent("Daily"))
+        let monthly = try files(history.appendingPathComponent("Monthly"))
+        XCTAssertEqual(daily.count, 10)
+        XCTAssertEqual(monthly.count, 12)
+        for file in daily + monthly {
+            let component: Calendar.Component = daily.contains(file) ? .day : .month
+            let source = try XCTUnwrap(revisions.first { $0.1 == file.lastPathComponent })
+            let last = try XCTUnwrap(revisions.last { dates.isDate($0.0, equalTo: source.0, toGranularity: component) })
+            XCTAssertEqual(source.1, last.1)
+            XCTAssertEqual(try LibraryArchive.read(from: file), last.2)
+        }
+        let all = regular + daily + monthly
+        let before = try all.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        for _ in 0..<3 {
+            let duplicate = try ManagedBackupWriter.write(latest.2, to: root, ownerID: owner, date: today.addingTimeInterval(300))
+            XCTAssertFalse(duplicate.didWrite)
+            XCTAssertEqual(duplicate.removedCount, 0)
+            XCTAssertEqual(duplicate.retainedBytes, result.retainedBytes)
+            XCTAssertNil(duplicate.cleanupWarning)
+        }
+        XCTAssertEqual(try all.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }, before)
+    }
+
+    func testSharedBudgetIncludesCalendarCopiesAndPreservesRecentFloor() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = UUID(), data = try archive(1)
+        let bytes = Int64(data.count + 3)
+        let policy = BackupRetentionPolicy(maximumBytes: 4 * bytes)
+        var result: ManagedBackupResult?
+        for (index, age) in [35, 3, 2, 1, 0].enumerated() {
+            var revision = data
+            revision.append(contentsOf: Array(repeating: UInt8(32), count: index))
+            result = try ManagedBackupWriter.write(revision, to: root, ownerID: owner,
+                date: now.addingTimeInterval(-Double(age) * 86_400), policy: policy,
+                afterWriteBeforeVerification: nil, beforeRemove: nil)
+            XCTAssertNil(result?.cleanupWarning)
+            XCTAssertTrue((result?.retainedBytes ?? .max) <= policy.maximumBytes)
+        }
+        let history = managedDirectory(root, owner: owner)
+        XCTAssertEqual(try files(history).filter { $0.pathExtension == "inotes" }.count, 2)
+        XCTAssertEqual(try files(history.appendingPathComponent("Monthly")).count, 2)
+        XCTAssertEqual(result?.retainedCount, 4)
     }
 
     func testRetentionPreservesOtherOwnersLegacyExportsAndUnrecognizedFiles() throws {
@@ -194,7 +268,7 @@ final class BackupRetentionTests: XCTestCase {
             XCTAssertEqual(try LibraryArchive.read(from: result.url), data)
         }
         XCTAssertEqual(try LibraryArchive.read(from: unexpected), original)
-        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 6)
+        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 9)
     }
 
     func testFailedManagedWritePreservesAllExistingRecoveryCopies() throws {
@@ -238,37 +312,37 @@ final class BackupRetentionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = UUID(), id = UUID()
         var snapshots: [(URL, Data)] = []
-        for index in 0..<12 {
+        for index in 0..<27 {
             let data = try archive(index)
             let result = try ManagedBackupWriter.write(data, to: root, ownerID: owner,
                 date: index < 8 ? now : now.addingTimeInterval(-86_400), id: id)
-            XCTAssertEqual(result.retainedCount, min(index + 1, 5))
+            XCTAssertEqual(result.retainedCount, min(index + 1, 20))
             snapshots.append((result.url, data))
         }
-        XCTAssertEqual(Set(snapshots.map { $0.0 }).count, 12)
-        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 5)
+        XCTAssertEqual(Set(snapshots.map { $0.0 }).count, 27)
+        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 20)
         for (url, _) in snapshots.prefix(7) { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
-        for (url, data) in snapshots.suffix(5) { XCTAssertEqual(try LibraryArchive.read(from: url), data) }
+        for (url, data) in snapshots.suffix(20) { XCTAssertEqual(try LibraryArchive.read(from: url), data) }
         let latest = snapshots.last!
         let duplicate = try ManagedBackupWriter.write(latest.1, to: root, ownerID: owner,
             date: now.addingTimeInterval(-86_400), id: id)
         XCTAssertFalse(duplicate.didWrite)
         XCTAssertEqual(duplicate.url, latest.0)
-        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 5)
+        XCTAssertEqual(try files(managedDirectory(root, owner: owner)).count, 20)
     }
 
     func testFutureDatedBackupsStayOutsideManagedHistory() throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = UUID()
-        let weekly = try ManagedBackupWriter.write(archive(1), to: root, ownerID: owner,
+        _ = try ManagedBackupWriter.write(archive(1), to: root, ownerID: owner,
             date: now.addingTimeInterval(-14 * 86_400))
         let daily = try ManagedBackupWriter.write(archive(2), to: root, ownerID: owner,
             date: now.addingTimeInterval(-2 * 86_400))
         var recent: [URL] = []
-        for index in 0..<5 {
+        for index in 0..<20 {
             recent.append(try ManagedBackupWriter.write(archive(index + 3), to: root, ownerID: owner,
-                date: now.addingTimeInterval(Double(index - 5) * 60)).url)
+                date: now.addingTimeInterval(Double(index - 20) * 60)).url)
         }
 
         let data = try archive(8)
@@ -288,12 +362,14 @@ final class BackupRetentionTests: XCTestCase {
         XCTAssertNotNil(result.cleanupWarning)
         XCTAssertEqual(result.removedCount, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(recent.first).path))
-        for file in recent.dropFirst() + [daily.url, weekly.url] {
+        for file in recent.dropFirst() {
             XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         }
         for file in [result.url, futureURL, legacyFutureURL] {
             XCTAssertEqual(try LibraryArchive.read(from: file), data)
         }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: history.appendingPathComponent("Daily").appendingPathComponent(daily.url.lastPathComponent).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: history.appendingPathComponent("Monthly").appendingPathComponent(daily.url.lastPathComponent).path))
         let repeated = try ManagedBackupWriter.write(data, to: root, ownerID: owner, date: now.addingTimeInterval(60))
         XCTAssertFalse(repeated.didWrite)
         XCTAssertEqual(repeated.url, result.url)
@@ -303,9 +379,9 @@ final class BackupRetentionTests: XCTestCase {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = UUID()
-        // Late Sunday UTC, before both the daily and weekly windows advance.
+        // Filename ordering advances into tomorrow while the device is still in today.
         let backupTime = now.addingTimeInterval(-12 * 3600 - 0.005)
-        let weekly = try ManagedBackupWriter.write(archive(1), to: root, ownerID: owner,
+        _ = try ManagedBackupWriter.write(archive(1), to: root, ownerID: owner,
             date: now.addingTimeInterval(-27 * 86_400))
         let daily = try ManagedBackupWriter.write(archive(2), to: root, ownerID: owner,
             date: now.addingTimeInterval(-7 * 86_400))
@@ -317,8 +393,9 @@ final class BackupRetentionTests: XCTestCase {
         let result = try ManagedBackupWriter.write(archive(8), to: root, ownerID: owner, date: backupTime)
         XCTAssertTrue(result.url.lastPathComponent.hasPrefix("iNotes-2026-11-02T00-00-00"))
         XCTAssertNil(result.cleanupWarning)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: daily.url.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: weekly.url.path))
+        let history = managedDirectory(root, owner: owner)
+        XCTAssertEqual(try files(history.appendingPathComponent("Daily")).map(\.lastPathComponent), [daily.url.lastPathComponent])
+        XCTAssertEqual(try files(history.appendingPathComponent("Monthly")).map(\.lastPathComponent), [daily.url.lastPathComponent])
     }
 
     func testDestinationsRetainAndDeduplicateIndependently() throws {
@@ -336,7 +413,7 @@ final class BackupRetentionTests: XCTestCase {
             _ = try ManagedBackupWriter.write(latest, to: google, ownerID: owner,
                 date: now.addingTimeInterval(Double(index) * 60))
         }
-        XCTAssertEqual(try files(managedDirectory(google, owner: owner)).count, 5)
+        XCTAssertEqual(try files(managedDirectory(google, owner: owner)).count, 9)
         XCTAssertEqual(try files(managedDirectory(cloud, owner: owner)).count, 1)
         XCTAssertEqual(try LibraryArchive.read(from: initial.url), original)
         let caughtUp = try ManagedBackupWriter.write(latest, to: cloud, ownerID: owner, date: now.addingTimeInterval(600))
@@ -357,7 +434,7 @@ final class BackupRetentionTests: XCTestCase {
         let foreignBytes = Data("Unmanaged file".utf8)
         try foreignBytes.write(to: foreign)
         let expected = [a.url: first, b.url: second, foreign: foreignBytes]
-        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 0)
+        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 0)
 
         // Include retries with identical and changed content. The two archives
         // plus the unrelated file exceed the two-entry inspection budget.
@@ -441,7 +518,7 @@ final class BackupRetentionTests: XCTestCase {
                 date: now.addingTimeInterval(Double(index) * 60)).url)
         }
         let data = try archive(6)
-        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 0)
+        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 0)
         let result = try ManagedBackupWriter.write(data, to: root, ownerID: owner,
             date: now.addingTimeInterval(600), id: UUID(), policy: policy,
             afterWriteBeforeVerification: nil,
@@ -463,7 +540,7 @@ final class BackupRetentionTests: XCTestCase {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = UUID()
-        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 0)
+        let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 0)
         let oldData = try archive(0), laterData = try archive(1)
         let old = try ManagedBackupWriter.write(oldData, to: root, ownerID: owner, date: now)
         let corrupt = try ManagedBackupWriter.write(laterData, to: root, ownerID: owner, date: now.addingTimeInterval(60))
@@ -480,9 +557,9 @@ final class BackupRetentionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: corrupt.url), corruptData)
     }
 
-    func testCorruptHistoricalRepresentativeCannotDisplaceValidDailyOrWeeklyRecovery() throws {
-        // Two days exercises a daily bucket; fourteen days exercises a weekly
-        // bucket outside the daily window. Both are older than the latest five.
+    func testCorruptHistoricalRepresentativeCannotDisplaceValidDailyOrMonthlyRecovery() throws {
+        // Two days exercises a daily bucket; fourteen days exercises a monthly
+        // bucket outside the daily window. Both are older than the latest twenty.
         for ageInDays in [2, 14] {
             let root = try directory()
             defer { try? FileManager.default.removeItem(at: root) }
@@ -494,12 +571,14 @@ final class BackupRetentionTests: XCTestCase {
             let corruptData = Data("Corrupted newer historical recovery point".utf8)
             try corruptData.write(to: damaged.url)
             var latestData = original
-            for index in 0..<7 {
+            for index in 0..<22 {
                 latestData = try archive(index + 10)
                 _ = try ManagedBackupWriter.write(latestData, to: root, ownerID: owner,
                     date: now.addingTimeInterval(Double(index) * 60))
             }
-            XCTAssertEqual(try LibraryArchive.read(from: valid.url), original)
+            let tier = ageInDays == 2 ? "Daily" : "Monthly"
+            let recovered = managedDirectory(root, owner: owner).appendingPathComponent(tier).appendingPathComponent(valid.url.lastPathComponent)
+            XCTAssertEqual(try LibraryArchive.read(from: recovered), original)
             XCTAssertEqual(try Data(contentsOf: damaged.url), corruptData)
             // A later duplicate/cleanup attempt must continue using the valid
             // representative; corruption is not just handled on first detection.
@@ -507,7 +586,7 @@ final class BackupRetentionTests: XCTestCase {
                 date: now.addingTimeInterval(600))
             XCTAssertFalse(repeated.didWrite)
             XCTAssertNotNil(repeated.cleanupWarning)
-            XCTAssertEqual(try LibraryArchive.read(from: valid.url), original)
+            XCTAssertEqual(try LibraryArchive.read(from: recovered), original)
             XCTAssertEqual(try Data(contentsOf: damaged.url), corruptData)
             XCTAssertEqual(try LibraryArchive.read(from: repeated.url), latestData)
         }
@@ -526,21 +605,22 @@ final class BackupRetentionTests: XCTestCase {
                 date: now.addingTimeInterval(Double(index) * 60))
             recent[saved.url] = data
         }
+        let calendarCopy = managedDirectory(root, owner: owner).appendingPathComponent("Daily").appendingPathComponent(historical.url.lastPathComponent)
         var replacementTriggered = false
         let latest = try archive(6)
         let result = try ManagedBackupWriter.write(latest, to: root, ownerID: owner,
-            date: now.addingTimeInterval(600), id: UUID(), policy: BackupRetentionPolicy(),
+            date: now.addingTimeInterval(600), id: UUID(), policy: BackupRetentionPolicy(recentCount: 5),
             afterWriteBeforeVerification: nil,
             beforeRemove: { _ in
                 replacementTriggered = true
-                try replacement.write(to: historical.url, options: .atomic)
+                try replacement.write(to: calendarCopy, options: .atomic)
             })
         XCTAssertTrue(replacementTriggered)
         XCTAssertTrue(result.didWrite)
         XCTAssertNotNil(result.cleanupWarning)
         XCTAssertEqual(result.removedCount, 0)
         for (url, data) in recent { XCTAssertEqual(try LibraryArchive.read(from: url), data) }
-        XCTAssertEqual(try LibraryArchive.read(from: historical.url), replacement)
+        XCTAssertEqual(try LibraryArchive.read(from: calendarCopy), replacement)
         XCTAssertEqual(try LibraryArchive.read(from: result.url), latest)
     }
 
@@ -556,7 +636,7 @@ final class BackupRetentionTests: XCTestCase {
         let protectedURL = originals[0]
         let result = try ManagedBackupWriter.write(archive(6), to: root, ownerID: owner,
             date: now.addingTimeInterval(600), id: UUID(),
-            policy: BackupRetentionPolicy(recentCount: 2, dailyDays: 0, weeklyWeeks: 0),
+            policy: BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 0),
             afterWriteBeforeVerification: nil,
             beforeRemove: { url in
                 if url == protectedURL { try replacement.write(to: url, options: .atomic) }
@@ -576,7 +656,7 @@ final class BackupRetentionTests: XCTestCase {
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         let foreignFile = outside.appendingPathComponent("Preserved.inotes")
         try data.write(to: foreignFile)
-        for component in ["selected", "backups", "owner"] {
+        for component in ["selected", "backups", "owner", "Daily", "Monthly"] {
             let destination = root.appendingPathComponent(component, isDirectory: true)
             if component == "selected" {
                 try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: outside)
@@ -587,7 +667,13 @@ final class BackupRetentionTests: XCTestCase {
                     try FileManager.default.createSymbolicLink(at: backups, withDestinationURL: outside)
                 } else {
                     try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
-                    try FileManager.default.createSymbolicLink(at: managedDirectory(destination, owner: owner), withDestinationURL: outside)
+                    let history = managedDirectory(destination, owner: owner)
+                    if component == "owner" {
+                        try FileManager.default.createSymbolicLink(at: history, withDestinationURL: outside)
+                    } else {
+                        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+                        try FileManager.default.createSymbolicLink(at: history.appendingPathComponent(component), withDestinationURL: outside)
+                    }
                 }
             }
             XCTAssertThrowsError(try ManagedBackupWriter.write(data, to: destination, ownerID: owner, date: now))

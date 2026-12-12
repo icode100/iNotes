@@ -13,12 +13,16 @@ private struct DiagramToolGlyph: View {
     let kind: PageDiagram.Kind
     var route: PageDiagram.ConnectorRoute = .straight
     var heads: PageDiagram.ArrowHeads = .none
+    var roundedTableCorners = false
 
     var body: some View {
         Path { path in
             let rect = CGRect(x: 2, y: 2, width: 24, height: 20)
             switch kind {
-            case .rectangle, .table: path.addRect(rect)
+            case .rectangle: path.addRect(rect)
+            case .table:
+                if roundedTableCorners { path.addRoundedRect(in: rect, cornerSize: CGSize(width: 5, height: 5)) }
+                else { path.addRect(rect) }
             case .roundedRectangle: path.addRoundedRect(in: rect, cornerSize: CGSize(width: 5, height: 5))
             case .ellipse: path.addEllipse(in: rect)
             case .triangle:
@@ -67,8 +71,30 @@ enum InkColors {
         ("Teal", "#177E89"), ("Orange", "#C56A24"), ("Crimson", "#A62D42"),
         ("Indigo", "#4D4BA5"), ("Olive", "#6D762E"), ("Cocoa", "#805538"),
         ("Coral", "#DB746B"), ("Lilac", "#AA85C8"), ("Aqua", "#60B6B2"),
-        ("Silver", "#92989F"), ("Yellow", "#FFD400")
+        ("Silver", "#92989F"), ("Yellow", "#FFD400"), ("Black", "#000000")
     ]
+
+    static let savedLimit = 10
+    static let recentLimit = 5
+
+    static func storedColors(_ preference: String, limit: Int) -> [String] {
+        guard limit > 0 else { return [] }
+        var colors: [String] = []
+        for entry in preference.split(separator: ",") {
+            let hex = entry.uppercased()
+            guard PageTheme.isRGBHex(hex), !colors.contains(hex) else { continue }
+            colors.append(hex)
+            if colors.count == limit { break }
+        }
+        return colors
+    }
+
+    static func remembering(_ hex: String, in preference: String) -> String {
+        let chosen = hex.uppercased()
+        guard PageTheme.isRGBHex(chosen) else { return preference }
+        let otherColors = storedColors(preference, limit: recentLimit).filter { $0 != chosen }
+        return ([chosen] + otherColors).prefix(recentLimit).joined(separator: ",")
+    }
 
     @MainActor static func canonicalHex(_ color: Color) -> String {
         #if os(macOS)
@@ -78,6 +104,74 @@ enum InkColors {
         #endif
     }
 }
+
+private struct PageChromeButtonStyle: ButtonStyle {
+    let tint: Color
+    var selected = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, tint: tint, selected: selected, pressed: configuration.isPressed, enabled: isEnabled)
+    }
+
+    private struct Face: View {
+        let label: ButtonStyleConfiguration.Label
+        let tint: Color
+        let selected: Bool
+        let pressed: Bool
+        let enabled: Bool
+        @ViewState private var hovered = false
+
+        var body: some View {
+            label
+                .foregroundStyle(enabled ? (selected ? tint : Color.primary) : Color.secondary.opacity(0.5))
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(tint.opacity(enabled ? (pressed ? 0.25 : selected ? 0.18 : hovered ? 0.11 : 0) : 0))
+                }
+                .contentShape(Rectangle())
+                .onHover { hovered = $0 }
+        }
+    }
+}
+
+#if os(macOS)
+@MainActor
+private final class PageToolHoverLabel: ObservableObject {
+    private var tool: InkTool?
+    @Published private(set) var text: String?
+
+    func update(_ tool: InkTool, text: String, isInside: Bool) {
+        if isInside {
+            self.tool = tool
+            self.text = text
+        } else if self.tool == tool {
+            clear()
+        }
+    }
+
+    func clear() {
+        tool = nil
+        text = nil
+    }
+}
+
+private struct PageToolHint: View {
+    @ObservedObject var label: PageToolHoverLabel
+
+    var body: some View {
+        if let text = label.text {
+            Text(text)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 11).padding(.vertical, 7)
+                .background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(.primary.opacity(0.13)) }
+                .padding(.leading, 12).offset(y: 33)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+#endif
 
 enum InkNibPreset: String, CaseIterable {
     case extraFine, fine, medium, broad, extraBroad, highlighter
@@ -219,6 +313,7 @@ struct SheetDetail: View {
     @AppStorage("workspaceTheme") private var workspaceTheme = "classic"
     @AppStorage("pageColorScheme") private var pageColorScheme = "system"
     @AppStorage("linePattern") private var linePattern = "solid"
+    @AppStorage("penSmoothing") private var penSmoothing = InkSmoothing.defaultLevel
     let sheetID: UUID
     let zoomSession: PageZoomSession
     @StateObject private var pageHistory = PageToolbarHistory()
@@ -227,8 +322,13 @@ struct SheetDetail: View {
     #if os(macOS)
     @StateObject private var selectedDiagramStyle = MacDiagramSelectionStyle()
     @StateObject private var pageClipboard = MacPageClipboard()
+    @StateObject private var pageToolHoverLabel = PageToolHoverLabel()
+    @ViewState private var showPenSmoothing = false
+    @ViewState private var penSmoothingDraft = InkSmoothing.defaultLevel
     #endif
     @AppStorage("inkColor") private var inkColor = "#30343B"
+    @AppStorage("savedInkColors") private var savedInkColors = ""
+    @AppStorage("recentInkColors") private var recentInkColors = ""
     @AppStorage("inkWidth") private var inkWidth = InkNibPreset.defaultWidth(for: .pen)
     @AppStorage("inkTool") private var selectedTool = "pen"
     @AppStorage("fullScreenToolbarMode") private var fullScreenToolbarMode = FullScreenToolbarMode.docked
@@ -256,6 +356,7 @@ struct SheetDetail: View {
     @AppStorage("diagramFill") private var diagramFill = false
     @AppStorage("diagramTableRows") private var tableRows = 3
     @AppStorage("diagramTableColumns") private var tableColumns = 3
+    @AppStorage("diagramRoundedTableCorners") private var roundedTableCorners = false
     @ViewState private var showAttachmentImporter = false
     @ViewState private var showExporter = false
     @ViewState private var exportData = BackupDocument()
@@ -287,126 +388,44 @@ struct SheetDetail: View {
     private var workspaceAccent: Color {
         WorkspaceTheme(preferenceValue: workspaceTheme).accent(isDark: colorScheme == .dark)
     }
+    private var savedColors: [String] { InkColors.storedColors(savedInkColors, limit: InkColors.savedLimit) }
+    private var recentColors: [String] { InkColors.storedColors(recentInkColors, limit: InkColors.recentLimit) }
+    private var storedPenSmoothing: Int { InkSmoothing.level(penSmoothing) }
+    private var floatsPagePanes: Bool {
+        #if os(macOS)
+        presentation.floatsWorkbookPanes
+        #else
+        false
+        #endif
+    }
+
+    private var pageBadgeTopInset: CGFloat {
+        #if os(macOS)
+        floatsPagePanes ? presentation.floatingTopClearance : 0
+        #else
+        0
+        #endif
+    }
+
+    private var showsPageHeading: Bool { !presentation.fullPage && presentation.headingVisible }
+    private var showsDockedTools: Bool { presentation.toolsVisible && !showsFloatingToolbar }
+
+
+    // Keep touch spacing on iPad and give more vertical room to the Mac canvas.
+    private var headingLayout: (insets: EdgeInsets, rowSpacing: CGFloat, titleSpacing: CGFloat) {
+        #if os(macOS)
+        (EdgeInsets(top: 7, leading: 13, bottom: 6, trailing: 10), 4, 2)
+        #else
+        (EdgeInsets(top: 25, leading: 30, bottom: 18, trailing: 30), 12, 8)
+        #endif
+    }
 
     var body: some View {
         if let sheet {
             VStack(spacing: 0) {
-                if sheet.isTrashed {
-                    HStack {
-                        Label("This page is in Trash", systemImage: "trash").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Restore") { store.restore(sheet.id) }
-                    }.padding().background(.orange.opacity(0.1))
-                }
-                if !presentation.fullPage && presentation.headingVisible {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(store.breadcrumb(sheet.parentID)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            SheetTitleField(title: sheet.title, isReadOnly: sheet.isTrashed) { candidate in
-                                store.rename(sheet.id, to: candidate)
-                                return store.library.node(id: sheet.id)?.title == candidate
-                            }
-                            headerMetadata(sheet)
-                        }
-                        Spacer(minLength: 8)
-                        HStack(alignment: .center, spacing: 6) {
-                            Button { store.update(sheet.id) { $0.isFavorite.toggle() } } label: {
-                                Image(systemName: sheet.isFavorite ? "star.fill" : "star")
-                                    .foregroundStyle(sheet.isFavorite ? Color.orange : Color.secondary)
-                                    .frame(width: 30, height: 30)
-                            }.buttonStyle(.plain).help("Favorite page").disabled(sheet.isTrashed)
-                                .accessibilityLabel(sheet.isFavorite ? "Remove from favorites" : "Favorite page")
-                            Menu {
-                                if !sheet.isTrashed {
-                                    Button("Rename page…") {
-                                        renameRequest = NameRequest(kind: .sheet, renameID: sheet.id, title: sheet.title)
-                                    }
-                                    Button("Save page as template…") { showPageTemplates(.save(pageID: sheet.id)) }
-                                    Divider()
-                                }
-                                Button("Export text…") { exportText(sheet) }
-                                #if os(macOS)
-                                Button("Export rich text…") { MacFileActions.exportRichText(sheet, store: store) }
-                                Button("Export page as PDF…") { MacFileActions.exportPDF(sheet, theme: pageTheme, store: store) }
-                                Button("Export page as PNG…") { MacFileActions.exportPagePNG(sheet, paper: paper, theme: pageTheme, store: store) }
-                                if !sheet.isTrashed, let parentID = sheet.parentID, let folder = store.library.node(id: parentID) {
-                                    Divider()
-                                    NotebookExportButtons(folder: folder)
-                                    if let workbook = store.library.path(to: folder.id).first, workbook.kind == .workbook {
-                                        NotebookExportButtons(folder: workbook)
-                                    }
-                                }
-                                #endif
-                                Divider()
-                                if !sheet.isTrashed {
-                                    Button("Duplicate page") { store.duplicate(sheet.id) }
-                                    MoveMenu(node: sheet)
-                                    Divider()
-                                    Button("Move to Trash", role: .destructive) { store.trash(sheet.id) }
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle").frame(width: 30, height: 30)
-                            }
-                            #if os(macOS)
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            #endif
-                            .frame(width: 30, height: 30)
-                            .help("More page actions").accessibilityLabel("More page actions")
-                        }.font(.system(size: 18)).frame(height: 30)
-                    }
-                    TagsField(store: store, pageID: sheet.id).disabled(sheet.isTrashed)
-                }.padding(.horizontal, 30).padding(.top, 25).padding(.bottom, 18)
-                    .background { WorkspaceScenery() }
-                Divider()
-                }
-                if presentation.toolsVisible && !showsFloatingToolbar {
-                HStack(spacing: 10) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
-                            HStack(spacing: 2) {
-                                pageActionButton("Undo", symbol: "arrow.uturn.backward", group: "history", enabled: pageHistory.canUndo, action: pageHistory.undo)
-                                pageActionButton("Redo", symbol: "arrow.uturn.forward", group: "history", enabled: pageHistory.canRedo, action: pageHistory.redo)
-                                #if os(macOS)
-                                copyButton(readOnly: isPageReadOnly(sheet))
-                                pasteButton(readOnly: isPageReadOnly(sheet))
-                                #endif
-                            }
-                            Divider().frame(height: 22)
-                            drawingTools
-                            #if os(macOS)
-                            diagramTools
-                            #endif
-                            selectionActions
-                            equationActions
-                            Divider().frame(height: 22)
-                            inkSettings
-                            if inkTool == .text || selectedInkStyle.canResizeSelectedText {
-                                textSizeMenu()
-                            }
-                            #if os(macOS)
-                            if inkTool == .text { Divider().frame(height: 22); formattingToolbar }
-                            #endif
-                        }.fixedSize(horizontal: true, vertical: false)
-                    }.frame(height: 34).disabled(isPageReadOnly(sheet))
-                    if presentation.isFullScreenWorkspace {
-                        LibrarySaveButton(store: store, placement: .docked).buttonStyle(.borderless)
-                    }
-                    attachmentButton(sheet).disabled(isPageReadOnly(sheet))
-                    sheetsButton
-                    headingButton
-                    fullPageButton
-                    toolbarButton
-                    if presentation.isFullScreenWorkspace { toolbarLayoutButton }
-                }.padding(.horizontal, 18).padding(.vertical, 10)
-                HStack {
-                    tabletStatusMenu
-                    Spacer(minLength: 0)
-                    Text("Text and ink share this page").font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal, 20).padding(.bottom, 9)
-                Divider()
-                }
+                if !floatsPagePanes && sheet.isTrashed { trashBanner(sheet) }
+                if !floatsPagePanes && showsPageHeading { heading(sheet) }
+                if !floatsPagePanes && showsDockedTools { dockedToolStrip(sheet) }
                 UnifiedPageEditor(text: store.binding(sheet.id, \.body, fallback: ""),
                                   rtfData: store.binding(sheet.id, \.richTextRTF, fallback: nil),
                                   strokes: store.binding(sheet.id, \.strokes, fallback: []),
@@ -418,9 +437,10 @@ struct SheetDetail: View {
                                   tool: inkTool, colorHex: inkColor, lineWidth: inkWidth, paper: paper, theme: pageTheme,
                                   linePattern: LinePattern(rawValue: linePattern) ?? .solid,
                                   pageTemplate: sheet.pageTemplate, templateLinePattern: sheet.templateLinePattern,
+                                  penSmoothing: storedPenSmoothing,
                                   diagramKind: diagramKind, connectorRoute: connectorRoute, arrowHeads: arrowHeads,
                                   tableRows: min(20, max(1, tableRows)), tableColumns: min(12, max(1, tableColumns)),
-                                  diagramFill: diagramFill,
+                                  diagramFill: diagramFill, roundedTableCorners: roundedTableCorners,
                                   onTextChange: { text, data in store.update(sheet.id) { $0.body = text; $0.richTextRTF = data } },
                                   onInkChange: { strokes, data in store.update(sheet.id) { $0.strokes = strokes; $0.pencilKitData = data } },
                                   onInputChange: { inputDevice.report($0) },
@@ -460,14 +480,22 @@ struct SheetDetail: View {
                                 .allowsHitTesting(false)
                                 .accessibilityLabel("Current page, \(number)")
                                 .accessibilityValue(unsaved ? "Unsaved changes" : "")
-                        }.padding(12)
+                        }.padding(12).padding(.top, pageBadgeTopInset)
                     }
                     .overlay {
                         if showsFloatingToolbar { floatingDrawingToolbar(sheet) }
                     }
-                if !sheet.attachments.isEmpty { attachments(sheet) }
+                if !floatsPagePanes && !sheet.attachments.isEmpty { attachments(sheet) }
             }
             .background(editorBackground)
+            #if os(macOS)
+            .overlay(alignment: .top) {
+                if floatsPagePanes { floatingTopPanes(sheet) }
+            }
+            .overlay(alignment: .bottom) {
+                if floatsPagePanes { floatingAttachments(sheet) }
+            }
+            #endif
             .navigationTitle(store.sheetHeading(sheet.id))
             .focusedSceneValue(\.floatingPagePresentation, showsFloatingToolbar ? presentation : nil)
             .onReceive(NotificationCenter.default.publisher(for: .noteToolShortcut)) { note in
@@ -484,6 +512,9 @@ struct SheetDetail: View {
             }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
+            #if os(macOS)
+            .sheet(isPresented: $showPenSmoothing) { penSmoothingPanel }
             #endif
             .sheet(item: $equationDraft) { equation in
                 EquationEditor(equation: equation, theme: pageTheme) { saved in
@@ -515,6 +546,236 @@ struct SheetDetail: View {
                 if case .failure(let error) = result { store.errorMessage = error.localizedDescription }
             }
         }
+    }
+
+    private func trashBanner(_ sheet: NoteNode) -> some View {
+        HStack {
+            Label("This page is in Trash", systemImage: "trash").foregroundStyle(.secondary)
+            Spacer()
+            Button("Restore") { store.restore(sheet.id) }
+        }
+        .padding()
+        .background {
+            if floatsPagePanes {
+                pagePaneSurface(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            } else {
+                Color.orange.opacity(0.1)
+            }
+        }
+        .padding(.horizontal, floatsPagePanes ? 10 : 0)
+    }
+
+    #if os(macOS)
+    private func floatingTopPanes(_ sheet: NoteNode) -> some View {
+        VStack(spacing: 1) {
+            if sheet.isTrashed { trashBanner(sheet) }
+            if showsPageHeading { heading(sheet) }
+            if showsDockedTools { dockedToolStrip(sheet) }
+        }
+        .padding(.top, sheet.isTrashed || showsPageHeading || showsDockedTools ? 7 : 0)
+        .padding(.leading, presentation.floatingLeadingClearance)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            ceil(proxy.size.height)
+        } action: { height in
+            if presentation.floatingTopClearance != height { presentation.floatingTopClearance = height }
+        }
+    }
+    private func floatingAttachments(_ sheet: NoteNode) -> some View {
+        VStack(spacing: 0) {
+            if !sheet.attachments.isEmpty {
+                let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+                attachments(sheet)
+                    .background { pagePaneSurface(shape) }
+                    .overlay { shape.strokeBorder(.primary.opacity(0.11)).allowsHitTesting(false) }
+                    .contentShape(shape)
+                    .background { floatingPaneProbe("floating-page-attachments") }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            ceil(proxy.size.height)
+        } action: { height in
+            if presentation.floatingAttachmentClearance != height { presentation.floatingAttachmentClearance = height }
+        }
+        .padding(.leading, presentation.floatingLeadingClearance)
+        .padding(.bottom, presentation.floatingBottomClearance)
+    }
+    #endif
+
+    @ViewBuilder
+    private func pagePaneSurface(_ shape: RoundedRectangle) -> some View {
+        if floatsPagePanes {
+            let theme = WorkspaceTheme(preferenceValue: workspaceTheme)
+            let dark = colorScheme == .dark
+            Color.clear.floatingWorkspaceGlass(in: shape, tint: theme.solidPanelColor(isDark: dark)) {
+                shape.fill(.regularMaterial).overlay { shape.fill(theme.surface(isDark: dark).opacity(0.38)) }
+            }
+            .shadow(color: .black.opacity(dark ? 0.42 : 0.20), radius: 10, x: 0, y: 4)
+            .allowsHitTesting(false)
+        } else {
+            shape.fill(.regularMaterial)
+        }
+    }
+
+    @ViewBuilder
+    private func floatingPaneProbe(_ id: String) -> some View {
+        #if os(macOS)
+        if floatsPagePanes, let diagnosticControls {
+            WorkspaceDiagnosticControlProbe(controls: diagnosticControls, identifier: id)
+        }
+        #else
+        EmptyView()
+        #endif
+    }
+
+    private func heading(_ sheet: NoteNode) -> some View {
+        VStack(alignment: .leading, spacing: headingLayout.rowSpacing) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: headingLayout.titleSpacing) {
+                    Text(store.breadcrumb(sheet.parentID)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    SheetTitleField(title: sheet.title, isReadOnly: sheet.isTrashed) { candidate in
+                        store.rename(sheet.id, to: candidate)
+                        return store.library.node(id: sheet.id)?.title == candidate
+                    }
+                    #if !os(macOS)
+                    headerMetadata(sheet)
+                    #endif
+                }
+                Spacer(minLength: 8)
+                HStack(alignment: .center, spacing: 6) {
+                    Button { store.update(sheet.id) { $0.isFavorite.toggle() } } label: {
+                        Image(systemName: sheet.isFavorite ? "star.fill" : "star")
+                            .foregroundStyle(sheet.isFavorite ? Color.orange : Color.secondary)
+                            .frame(width: 30, height: 30)
+                    }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent, selected: sheet.isFavorite))
+                        .help("Favorite page").disabled(sheet.isTrashed)
+                        .accessibilityLabel(sheet.isFavorite ? "Remove from favorites" : "Favorite page")
+                    Menu {
+                        if !sheet.isTrashed {
+                            Button("Rename page…") {
+                                renameRequest = NameRequest(kind: .sheet, renameID: sheet.id, title: sheet.title)
+                            }
+                            Button("Save page as template…") { showPageTemplates(.save(pageID: sheet.id)) }
+                            Divider()
+                        }
+                        Button("Export text…") { exportText(sheet) }
+                        #if os(macOS)
+                        Button("Export rich text…") { MacFileActions.exportRichText(sheet, store: store) }
+                        Button("Export page as PDF…") { MacFileActions.exportPDF(sheet, theme: pageTheme, store: store) }
+                        Button("Export page as PNG…") { MacFileActions.exportPagePNG(sheet, paper: paper, theme: pageTheme, store: store) }
+                        if !sheet.isTrashed, let parentID = sheet.parentID, let folder = store.library.node(id: parentID) {
+                            Divider()
+                            NotebookExportButtons(folder: folder)
+                            if let workbook = store.library.path(to: folder.id).first, workbook.kind == .workbook {
+                                NotebookExportButtons(folder: workbook)
+                            }
+                        }
+                        #endif
+                        Divider()
+                        if !sheet.isTrashed {
+                            Button("Duplicate page") { store.duplicate(sheet.id) }
+                            MoveMenu(node: sheet)
+                            Divider()
+                            Button("Move to Trash", role: .destructive) { store.trash(sheet.id) }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 30, height: 30)
+                    }
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    #endif
+                    .frame(width: 30, height: 30)
+                    .help("More page actions").accessibilityLabel("More page actions")
+                    Button(action: presentation.toggleHeading) {
+                        Image(systemName: "chevron.up").font(.caption.weight(.semibold))
+                            .frame(width: 30, height: 30)
+                    }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent))
+                        .help("Hide page title and tags").accessibilityLabel("Hide page title and tags")
+                }.font(.system(size: 18)).frame(height: 30)
+            }
+            #if os(macOS)
+            HStack(alignment: .center, spacing: 14) {
+                headerMetadata(sheet).layoutPriority(1)
+                HStack(spacing: 5) {
+                    Image(systemName: "tag").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TagsField(store: store, pageID: sheet.id).disabled(sheet.isTrashed)
+                }.frame(minWidth: 140)
+            }
+            #else
+            TagsField(store: store, pageID: sheet.id).disabled(sheet.isTrashed)
+            #endif
+        }.padding(headingLayout.insets)
+            .background { pagePaneSurface(RoundedRectangle(cornerRadius: 15, style: .continuous)) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(workspaceAccent.opacity(0.20)).allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background { floatingPaneProbe("floating-page-heading") }
+            .padding(.horizontal, 10).padding(.top, 5).padding(.bottom, floatsPagePanes ? 7 : 3)
+    }
+
+    private func dockedToolStrip(_ sheet: NoteNode) -> some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 2) {
+                        pageActionButton("Undo", symbol: "arrow.uturn.backward", group: "history", enabled: pageHistory.canUndo, action: pageHistory.undo)
+                        pageActionButton("Redo", symbol: "arrow.uturn.forward", group: "history", enabled: pageHistory.canRedo, action: pageHistory.redo)
+                        #if os(macOS)
+                        copyButton(readOnly: isPageReadOnly(sheet))
+                        pasteButton(readOnly: isPageReadOnly(sheet))
+                        #endif
+                    }
+                    Divider().frame(height: 22)
+                    drawingTools
+                    #if os(macOS)
+                    diagramTools
+                    #endif
+                    selectionActions
+                    equationActions
+                    Divider().frame(height: 22)
+                    inkSettings
+                    if inkTool == .text || selectedInkStyle.canResizeSelectedText {
+                        textSizeMenu()
+                    }
+                    #if os(macOS)
+                    if inkTool == .text { Divider().frame(height: 22); formattingToolbar }
+                    #endif
+                }.fixedSize(horizontal: true, vertical: false)
+            }.frame(height: 34).disabled(isPageReadOnly(sheet))
+            if presentation.isFullScreenWorkspace {
+                LibrarySaveButton(store: store, placement: .docked).buttonStyle(.borderless)
+            }
+            tabletStatusMenu
+            attachmentButton(sheet).disabled(isPageReadOnly(sheet))
+            sheetsButton
+            headingButton
+            fullPageButton
+            toolbarButton
+            if presentation.isFullScreenWorkspace { toolbarLayoutButton }
+        }.padding(.horizontal, 8)
+            #if os(macOS)
+            .padding(.vertical, 3)
+            #else
+            .padding(.vertical, 7)
+            #endif
+            .background { pagePaneSurface(RoundedRectangle(cornerRadius: 13, style: .continuous)) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.11)).allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .background { floatingPaneProbe("floating-page-tools") }
+            .padding(.horizontal, 10).padding(.bottom, floatsPagePanes ? 10 : 4)
+            #if os(macOS)
+            .overlay(alignment: .bottomLeading) { PageToolHint(label: pageToolHoverLabel) }
+            .onDisappear { pageToolHoverLabel.clear() }
+            .zIndex(1)
+            #endif
     }
 
     private func pageActionButton(_ title: String, symbol: String, group: String, enabled: Bool, action: @escaping () -> Void,
@@ -578,7 +839,7 @@ struct SheetDetail: View {
         return Button { presentation.toggleSheets() } label: {
             Image(systemName: visible ? "ellipsis.rectangle.fill" : "ellipsis.rectangle")
                 .frame(width: 24, height: 28)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent))
             .help(visible ? "Hide page navigation" : "Show page navigation")
             .accessibilityLabel(visible ? "Hide page navigation" : "Show page navigation")
             .keyboardShortcut("2", modifiers: [.command, .shift])
@@ -587,9 +848,9 @@ struct SheetDetail: View {
     private var headingButton: some View {
         let visible = !presentation.fullPage && presentation.headingVisible
         return Button { presentation.toggleHeading() } label: {
-            Image(systemName: visible ? "text.rectangle" : "text.badge.plus")
+            Image(systemName: visible ? "rectangle.topthird.inset.filled" : "rectangle.topthird.inset")
                 .frame(width: 24, height: 28)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent))
             .help(visible ? "Hide heading" : "Show heading")
             .accessibilityLabel(visible ? "Hide heading" : "Show heading")
             .keyboardShortcut("h", modifiers: [.command, .shift])
@@ -599,7 +860,7 @@ struct SheetDetail: View {
         Button { presentation.fullPage.toggle() } label: {
             Image(systemName: presentation.fullPage ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 .frame(width: 24, height: 28)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent))
             .help(presentation.fullPage ? "Exit full page" : "Full page · hide the sidebar and heading")
             .accessibilityLabel(presentation.fullPage ? "Exit full page" : "Full page")
             .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -607,9 +868,9 @@ struct SheetDetail: View {
 
     private var toolbarButton: some View {
         Button { presentation.toolsVisible.toggle() } label: {
-            Image(systemName: presentation.toolsVisible ? "rectangle.topthird.inset.filled" : "slider.horizontal.3")
+            Image(systemName: presentation.toolsVisible ? "pencil.and.outline" : "pencil.tip.crop.circle")
                 .frame(width: 24, height: 28)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent))
             .help(presentation.toolsVisible ? "Hide drawing toolbar" : "Show drawing toolbar")
             .accessibilityLabel(presentation.toolsVisible ? "Hide drawing toolbar" : "Show drawing toolbar")
             .keyboardShortcut("t", modifiers: [.command, .shift])
@@ -654,9 +915,17 @@ struct SheetDetail: View {
 
     private var tabletStatusMenu: some View {
         Menu { tabletStatusEntries } label: {
-            Label(inputDevice.status, systemImage: inputDevice.detected ? "pencil.tip.crop.circle.badge.checkmark" : "pencil.tip")
-                .font(.caption).foregroundStyle(inputDevice.detected ? workspaceAccent : Color.secondary)
+            Image(systemName: inputDevice.detected ? "pencil.tip.crop.circle.badge.checkmark" : "pencil.tip.crop.circle")
+                .font(.system(size: 14))
+                .foregroundStyle(inputDevice.detected ? workspaceAccent : Color.secondary)
+                .frame(width: 24, height: 28)
         }
+        #if os(macOS)
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        #endif
+        .frame(width: 24, height: 28)
+        .help(inputDevice.status)
+        .accessibilityLabel("Stylus status").accessibilityValue(inputDevice.status)
     }
 
     #if os(macOS)
@@ -707,21 +976,35 @@ struct SheetDetail: View {
         }
     }
 
+    @ViewBuilder
     private func toolButton(_ tool: InkTool, title: String, symbol: String, floating: Bool = false) -> some View {
-        let hint: String
-        switch tool {
-        case .textBox: hint = "Choose a spot on the page to place a text box and start typing."
-        case .line: hint = "Draw a straight line. Nearby horizontal and vertical lines snap into place; hold Shift on Mac to lock an axis."
-        default: hint = "\(title) tool."
+        let hint = switch tool {
+        case .textBox: "Choose a spot on the page to place a text box and start typing."
+        case .line: "Draw a straight line. Nearby horizontal and vertical lines snap into place; hold Shift on Mac to lock an axis."
+        default: "\(title) tool."
         }
-        return Button { selectTool(tool) } label: {
-            Image(systemName: symbol).font(.system(size: 15)).frame(width: 30, height: 30)
-                .background(inkTool == tool ? workspaceAccent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        let shortcutHelp = ToolShortcuts.help(for: tool)
+        let button = Button { selectTool(tool) } label: {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 30, height: 30)
                 .floatingHitArea(floating)
-        }.buttonStyle(.plain)
-            .help(hint + " " + ToolShortcuts.help(for: tool))
+        }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent, selected: inkTool == tool))
             .accessibilityLabel("\(title) tool")
             .accessibilityValue(inkTool == tool ? "Selected" : "Not selected")
+            .accessibilityHint(hint + " " + shortcutHelp)
+        #if os(macOS)
+        if floating {
+            button.help(hint + " " + shortcutHelp)
+                .contextMenu { if supportsSmoothing(tool) { penSmoothingButton } }
+        } else {
+            button.onHover { hovering in
+                let shortcut = ToolShortcuts.all.first(where: { $0.tool == tool })?.hint
+                let label = shortcut.map { "\(title) · \($0)" } ?? title
+                pageToolHoverLabel.update(tool, text: label, isInside: hovering)
+            }.contextMenu { if supportsSmoothing(tool) { penSmoothingButton } }
+        }
+        #else
+        button.help(hint + " " + shortcutHelp)
+        #endif
     }
 
     private func selectTool(_ tool: InkTool) {
@@ -734,13 +1017,63 @@ struct SheetDetail: View {
     }
 
     #if os(macOS)
+    private func supportsSmoothing(_ tool: InkTool) -> Bool {
+        switch tool {
+        case .pen, .pencil, .marker, .highlighter: true
+        default: false
+        }
+    }
+
+    private var penSmoothingButton: some View {
+        Button {
+            penSmoothingDraft = storedPenSmoothing
+            showPenSmoothing = true
+        } label: {
+            Label("Pen smoothing…", systemImage: "waveform.path")
+        }
+    }
+
+    private var penSmoothingPanel: some View {
+        let range = InkSmoothing.range
+        let value = Binding(get: { Double(penSmoothingDraft) }, set: { penSmoothingDraft = Int($0.rounded()) })
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Pen smoothing").font(.title3.weight(.semibold))
+                Spacer()
+                Text(penSmoothingDraft, format: .number).monospacedDigit()
+                    .accessibilityHidden(true)
+            }
+            Text("Applies to new freehand strokes.").font(.callout).foregroundStyle(.secondary)
+            Slider(value: value, in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
+                Text("Smoothing")
+            } minimumValueLabel: {
+                Text(range.lowerBound, format: .number).monospacedDigit()
+            } maximumValueLabel: {
+                Text(range.upperBound, format: .number).monospacedDigit()
+            }
+            .accessibilityValue("\(penSmoothingDraft) of \(range.upperBound)")
+            .accessibilityIdentifier("page.pen.smoothing")
+            HStack {
+                Button("Reset to \(InkSmoothing.defaultLevel)") { penSmoothingDraft = InkSmoothing.defaultLevel }
+                    .disabled(penSmoothingDraft == InkSmoothing.defaultLevel)
+                Spacer()
+                Button("Cancel") { showPenSmoothing = false }.keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    if penSmoothingDraft != penSmoothing { penSmoothing = penSmoothingDraft }
+                    showPenSmoothing = false
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 350)
+    }
+
     private var diagramChoices: [(kind: PageDiagram.Kind, title: String)] {
         [(.rectangle, "Rectangle"), (.roundedRectangle, "Rounded rectangle"),
          (.ellipse, "Ellipse"), (.triangle, "Triangle"), (.diamond, "Diamond")]
     }
 
-    private func chooseDiagram(_ kind: PageDiagram.Kind) {
+    private func chooseDiagram(_ kind: PageDiagram.Kind, roundedTableCorners: Bool = false) {
         diagramKindPreference = kind.rawValue
+        self.roundedTableCorners = roundedTableCorners
         showDiagramPalette = false
         selectTool(.diagram)
     }
@@ -748,9 +1081,10 @@ struct SheetDetail: View {
     private func diagramChoice(_ title: String, kind: PageDiagram.Kind,
                                route: PageDiagram.ConnectorRoute = .straight,
                                heads: PageDiagram.ArrowHeads = .none,
+                               roundedTableCorners: Bool = false,
                                selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            DiagramToolGlyph(kind: kind, route: route, heads: heads)
+            DiagramToolGlyph(kind: kind, route: route, heads: heads, roundedTableCorners: roundedTableCorners)
                 .frame(width: 46, height: 38)
                 .foregroundStyle(selected ? workspaceAccent : Color.primary)
                 .background(selected ? workspaceAccent.opacity(0.16) : Color.primary.opacity(0.04),
@@ -781,7 +1115,8 @@ struct SheetDetail: View {
                 .floatingHitArea(floating)
         }.buttonStyle(.plain).help("Shapes, arrow connectors and tables")
             .accessibilityLabel("Shapes and tables")
-            .accessibilityValue(inkTool == .diagram ? diagramKindPreference : "Not selected")
+            .accessibilityValue(inkTool == .diagram
+                ? (diagramKind == .table && roundedTableCorners ? "Rounded table" : diagramKindPreference) : "Not selected")
             .popover(isPresented: $showDiagramPalette) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Shapes").font(.headline)
@@ -811,10 +1146,14 @@ struct SheetDetail: View {
                                       selected: connectorRoute == .elbow) { connectorRoutePreference = "elbow" }
                     }
                     Divider()
-                    Text("Table").font(.headline)
+                    Text("Tables").font(.headline)
                     HStack(spacing: 12) {
-                        diagramChoice("Draw table", kind: .table, selected: diagramKind == .table) {
+                        diagramChoice("Draw table", kind: .table, selected: diagramKind == .table && !roundedTableCorners) {
                             chooseDiagram(.table)
+                        }
+                        diagramChoice("Draw rounded table", kind: .table, roundedTableCorners: true,
+                                      selected: diagramKind == .table && roundedTableCorners) {
+                            chooseDiagram(.table, roundedTableCorners: true)
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             Stepper("Rows: \(tableRows)", value: $tableRows, in: 1...20)
@@ -917,7 +1256,6 @@ struct SheetDetail: View {
                 inkSwatch(choice)
             }
             inkPaletteButton()
-            if !selectedInkStyle.canRecolorSelection && inkTool != .text { customInkPicker.labelsHidden().frame(width: 26) }
             paperSettingsMenu()
         }
     }
@@ -927,7 +1265,7 @@ struct SheetDetail: View {
         let title = hasSelection ? "Selection color" : (inkTool == .text ? "Text color" : "Ink colors")
         return Button {
             if !showInkColors {
-                recolorDraft = inkColor
+                recolorDraft = PageTheme.isRGBHex(inkColor) ? inkColor.uppercased() : InkColors.palette[0].hex
                 handwritingOnly = false
             }
             showInkColors.toggle()
@@ -937,40 +1275,75 @@ struct SheetDetail: View {
         }.buttonStyle(.plain)
             .help(title).accessibilityLabel(title)
             .popover(isPresented: $showInkColors) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(title).font(.headline)
-                    if selectedInkStyle.canEdit && hasSelection {
-                        Toggle("Handwriting only", isOn: $handwritingOnly)
-                    }
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(42)), count: 4), spacing: 12) {
-                        ForEach(InkColors.palette, id: \.hex) { choice in
-                            inkSwatch(choice, inPalette: true)
-                        }
-                    }
-                    if hasSelection || inkTool == .text {
-                        ColorPicker("Custom color", selection: Binding(get: { Color(hex: recolorDraft) },
-                            set: { recolorDraft = InkColors.canonicalHex($0) }), supportsOpacity: false)
-                        HStack {
-                            Text(recolorDraft).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Apply") {
-                                chooseColor(recolorDraft, inkOnly: handwritingOnly)
-                                showInkColors = false
-                            }
-                        }
-                        if selectedInkStyle.canClearImageTint {
-                            Button("Remove image tint") {
-                                selectedInkStyle.clearImageTint()
-                                showInkColors = false
-                            }
-                        }
-                    } else {
-                        customInkPicker
-                        Text(inkColor.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
-                }.padding(18)
+                inkPalette(title: title, hasSelection: hasSelection)
             }
             .onChange(of: hasSelection) { _, _ in showInkColors = false }
+    }
+
+    private func inkPalette(title: String, hasSelection: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text(title).font(.headline)
+            if selectedInkStyle.canEdit && hasSelection {
+                Toggle("Handwriting only", isOn: $handwritingOnly)
+            }
+            if !recentColors.isEmpty {
+                Text("Recently used").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                paletteGrid {
+                    ForEach(recentColors, id: \.self) { hex in
+                        inkSwatch((InkColors.palette.first { $0.hex == hex }?.name ?? hex, hex), inPalette: true)
+                    }
+                }
+            }
+            if !savedColors.isEmpty {
+                Text("Saved colors").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                paletteGrid {
+                    ForEach(savedColors, id: \.self) { hex in
+                        inkSwatch((hex, hex), inPalette: true)
+                            .contextMenu { Button("Remove saved color") { removeSavedColor(hex) } }
+                            .accessibilityAction(named: Text("Remove saved color")) { removeSavedColor(hex) }
+                    }
+                }
+            }
+            paletteGrid {
+                ForEach(InkColors.palette, id: \.hex) { choice in inkSwatch(choice, inPalette: true) }
+            }
+            Divider()
+            ColorPicker("Custom color", selection: Binding(get: { Color(hex: recolorDraft) },
+                set: { recolorDraft = InkColors.canonicalHex($0) }), supportsOpacity: false)
+                .accessibilityValue(recolorDraft)
+            HStack(spacing: 8) {
+                Text(recolorDraft).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    savedInkColors = (savedColors + [recolorDraft]).joined(separator: ",")
+                } label: {
+                    Label("Add", systemImage: "plus")
+                }
+                .disabled(savedColors.count >= InkColors.savedLimit || savedColors.contains(recolorDraft)
+                    || InkColors.palette.contains { $0.hex == recolorDraft })
+                .help(savedColors.count >= InkColors.savedLimit ? "Remove a saved color to add another" : "Add to saved colors")
+                .accessibilityLabel("Add to saved colors")
+                Button("Apply") {
+                    chooseColor(recolorDraft, inkOnly: handwritingOnly)
+                    showInkColors = false
+                }.buttonStyle(.borderedProminent)
+            }
+            if selectedInkStyle.canClearImageTint {
+                Button("Remove image tint") {
+                    selectedInkStyle.clearImageTint()
+                    showInkColors = false
+                }
+            }
+        }.padding(16).frame(width: 254)
+    }
+
+    private func paletteGrid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5),
+                  alignment: .leading, spacing: 4, content: content)
+    }
+
+    private func removeSavedColor(_ hex: String) {
+        savedInkColors = savedColors.filter { $0 != hex }.joined(separator: ",")
     }
 
     private func paperSettingsMenu(readOnly: Bool = false, floating: Bool = false) -> some View {
@@ -986,6 +1359,9 @@ struct SheetDetail: View {
                         inkWidth = preset.width(for: inkTool)
                     }
                 }
+                #if os(macOS)
+                if supportsSmoothing(inkTool) { penSmoothingButton }
+                #endif
                 Divider()
                 Menu("Straight line style") {
                     ForEach(LinePattern.allCases, id: \.self) { pattern in
@@ -1042,37 +1418,34 @@ struct SheetDetail: View {
         }
     }
 
-    private var customInkPicker: some View {
-        ColorPicker("Custom ink color", selection: Binding(
-            get: { Color(hex: inkColor) },
-            set: { chooseColor(InkColors.canonicalHex($0)) }
-        ), supportsOpacity: false)
-        .help("Choose any ink color. Dark paper adapts dark colors for readability.")
-        .accessibilityLabel("Custom ink color")
-        .accessibilityValue(inkColor.uppercased())
-    }
-
     private func chooseColor(_ hex: String, inkOnly: Bool = false) {
         if selectedInkStyle.canRecolorSelection {
-            if inkOnly && selectedInkStyle.canEdit { selectedInkStyle.apply(hex) }
-            else { selectedInkStyle.applySelectionColor(hex) }
+            let applied = inkOnly && selectedInkStyle.canEdit
+                ? selectedInkStyle.apply(hex) : selectedInkStyle.applySelectionColor(hex)
+            guard applied else { return }
         } else {
             inkColor = hex
             textFormatting.chooseColor(hex, applyToTextSelection: inkTool == .text)
         }
+        let remembered = InkColors.remembering(hex, in: recentInkColors)
+        if recentInkColors != remembered { recentInkColors = remembered }
     }
 
     private func inkSwatch(_ choice: (name: String, hex: String), inPalette: Bool = false) -> some View {
         let hasSelection = selectedInkStyle.canRecolorSelection
         let isCurrent = !hasSelection && inkColor.uppercased() == choice.hex
-        let label = hasSelection ? "Recolor selection " + choice.name : choice.name + (inkTool == .text ? " text" : " ink")
+        let usesTextColor = !hasSelection && inkTool == .text
+        let label = hasSelection ? "Recolor selection " + choice.name : choice.name + (usesTextColor ? " text" : " ink")
+        let displayed = usesTextColor ? pageTheme.resolvedInkHex(choice.hex) : pageTheme.resolvedDrawingHex(choice.hex)
         return Button {
             chooseColor(choice.hex, inkOnly: inPalette && handwritingOnly)
             if inPalette { showInkColors = false }
         } label: {
-            Circle().fill(Color(hex: pageTheme.resolvedInkHex(choice.hex))).frame(width: 15, height: 15)
+            Circle().fill(Color(hex: displayed)).frame(width: 15, height: 15)
+                .overlay { Circle().strokeBorder(.primary.opacity(0.15)) }
                 .padding(5).overlay(Circle().stroke(isCurrent ? Color.primary : .clear, lineWidth: 1.5))
-        }.buttonStyle(.plain).help(label)
+                .frame(width: inPalette ? 38 : 25, height: inPalette ? 31 : 27)
+        }.buttonStyle(PageChromeButtonStyle(tint: workspaceAccent)).help(label)
             .accessibilityLabel(label)
             .accessibilityValue(hasSelection ? "" : (isCurrent ? "Selected" : "Not selected"))
     }
@@ -1139,7 +1512,8 @@ extension SheetDetail {
     func floatingDrawingToolbar(_ sheet: NoteNode) -> some View {
         let selected = FloatingToolbarChoice.visibleIDs(in: floatingButtons)
         let items = FloatingToolbarChoice.all.filter { selected.contains($0.id) }.map(\.tool)
-        return FloatingPageToolbar(items: items, hoverOnly: floatingHoverOnly, anchor: floatingAnchor) { item in
+        return FloatingPageToolbar(items: items, hoverOnly: floatingHoverOnly, anchor: floatingAnchor,
+                                   usesWorkspaceGlass: floatsPagePanes) { item in
             floatingControl(item, sheet: sheet)
         }
     }
@@ -1263,6 +1637,7 @@ extension SheetDetail {
                 Menu("Selection") { selectionCommands }
                 Menu("Equations") { equationCommands }
                 #if os(macOS)
+                if supportsSmoothing(inkTool) { penSmoothingButton }
                 if inkTool == .text {
                     Menu("Format text") {
                         ForEach(FloatingToolbarChoice.formatCommands, id: \.command) { item in

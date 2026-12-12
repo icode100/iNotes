@@ -7,9 +7,63 @@ import QuartzCore
 import UIKit
 #endif
 
+extension View {
+    func floatingWorkspaceGlass<S: Shape, Fallback: View>(in shape: S, tint: Color,
+                                                         @ViewBuilder fallback: () -> Fallback) -> some View {
+        background { WorkspaceGlassSurface(shape: shape, solid: tint, fallback: fallback()) }
+    }
+}
+
+private struct WorkspaceGlassSurface<S: Shape, Fallback: View>: View {
+    let shape: S
+    let solid: Color
+    let fallback: Fallback
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    #if os(macOS)
+    @Environment(\.workspaceDiagnosticControls) private var diagnostics
+    #endif
+
+    private var usesSolidSurface: Bool {
+        #if os(macOS)
+        if diagnostics?.rendersOpaqueWorkspaceChrome == true { return true }
+        #endif
+        return reduceTransparency || contrast == .increased
+    }
+
+    @ViewBuilder private var surface: some View {
+        if usesSolidSurface {
+            shape.fill(solid).overlay { shape.stroke(.primary.opacity(0.35), lineWidth: 1) }
+        } else {
+            #if os(macOS) && compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                // Regular glass follows the system appearance and Glass style.
+                Color.clear.glassEffect(.regular, in: shape)
+            } else {
+                fallback
+            }
+            #else
+            fallback
+            #endif
+        }
+    }
+
+    var body: some View { surface.allowsHitTesting(false).accessibilityHidden(true) }
+}
+
 /// Window-local presentation state. Hiding chrome never replaces the page editor.
 @MainActor
 final class EditorPresentation: ObservableObject {
+    let floatsWorkbookPanes: Bool
+    @Published var floatingLeadingClearance: CGFloat = 0
+    @Published var floatingTopClearance: CGFloat = 0
+    @Published var floatingBottomClearance: CGFloat = 0
+    @Published var floatingAttachmentClearance: CGFloat = 0
+
+    init(floatsWorkbookPanes: Bool = false) {
+        self.floatsWorkbookPanes = floatsWorkbookPanes
+    }
+
     @Published var fullPage = false
     @Published var nativeFullScreen = false
     var isFullScreenWorkspace: Bool { fullPage || nativeFullScreen }
@@ -812,6 +866,10 @@ enum WorkspaceTheme: String, CaseIterable, Identifiable {
         case .rubyHills: return Color(hex: isDark ? "#302229" : "#F8EEEE")
         case .nature: return Color(hex: isDark ? "#252C20" : "#F1F3E8")
         }
+    }
+
+    func solidPanelColor(isDark: Bool) -> Color {
+        self == .classic ? Color(hex: isDark ? "#343945" : "#FFFFFF") : surface(isDark: isDark)
     }
 
     /// Opaque labels avoid native sidebar vibrancy fading small text into artwork.

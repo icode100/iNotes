@@ -16,6 +16,16 @@ private final class EditorDiagnosticWindow: NSWindow {
     }
 }
 
+private final class PenBenchmarkWorker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome: Result<Int, Error>?
+    var result: Result<Int, Error>? { lock.withLock { outcome } }
+
+    func finish(_ result: Result<Int, Error>) {
+        lock.withLock { outcome = result }
+    }
+}
+
 @MainActor
 private final class HeadingFieldDiagnosticState: ObservableObject {
     @Published var identity = 0
@@ -55,6 +65,206 @@ private struct HeadingFieldDiagnosticView: View {
 enum EditorDiagnostics {
     struct Failure: Error, CustomStringConvertible {
         let description: String
+    }
+
+    static func runFloatingPaperCursorChecks() throws -> Int {
+        _ = NSApplication.shared
+        let window = EditorDiagnosticWindow(contentRect: NSRect(x: -5600, y: -5600, width: 1000, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { NSCursor.arrow.set(); window.close() }
+        let scroll = PageZoomScrollView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
+        let clip = CenteredPageClipView()
+        scroll.contentView = clip
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 0.25
+        let page = UnifiedMacPageView(frame: NSRect(origin: .zero, size: InkExport.paperSize))
+        page.paperView.paper = .blank
+        scroll.documentView = page
+        window.contentView = scroll
+        scroll.configureFloatingPage(EdgeInsets(top: 72, leading: 196, bottom: 64, trailing: 0), paperHex: page.theme.paperHex)
+        var checks = 0
+        func check(_ condition: Bool, _ detail: String) throws {
+            guard condition else { throw Failure(description: "Floating paper cursor: \(detail)") }
+            checks += 1
+        }
+        func tracking(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            guard let event = NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil) else {
+                throw Failure(description: "Cannot construct local paper tracking event")
+            }
+            return event
+        }
+        func contact(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0.6) else {
+                throw Failure(description: "Cannot construct local paper contact event")
+            }
+            return event
+        }
+        for zoom in [0.34, 0.43] {
+            scroll.applyZoom(.scale(zoom))
+            scroll.layoutSubtreeIfNeeded()
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: 140))
+            scroll.reflectScrolledClipView(clip)
+            let paper = page.convert(page.bounds, to: nil)
+            let viewport = scroll.convert(scroll.bounds, to: nil)
+            let y = paper.intersection(viewport).midY
+            try check(scroll.documentCursor === NSCursor.arrow, "the clip fallback is an arrow at \(zoom) zoom")
+            for (edge, direction) in [(paper.minX, -1.0), (paper.maxX, 1.0)] {
+                let gutter = NSPoint(x: edge + 3 * direction, y: y)
+                let inside = NSPoint(x: edge - 3 * direction, y: y)
+                try check(viewport.contains(gutter) && paper.contains(inside) && page.isInPaperGutter(at: gutter)
+                    && page.hitTest(clip.convert(gutter, from: nil)) == nil,
+                    "paper and nonwriting gutter land on opposite sides of the exact edge")
+                page.inkView.mouseEntered(with: try tracking(.mouseEntered, at: inside))
+                try check(NSCursor.current === page.inkView.tipCursor(), "entering either edge restores the pen dot")
+                page.inkView.mouseExited(with: try tracking(.mouseExited, at: gutter))
+                try check(NSCursor.current === NSCursor.arrow, "leaving either edge restores the arrow")
+                page.textView.cursorUpdate(with: try tracking(.cursorUpdate, at: gutter))
+                try check(NSCursor.current === NSCursor.arrow, "a late body cursor update respects the gutter")
+            }
+        }
+        let paper = page.convert(page.bounds, to: nil)
+        let y = paper.intersection(scroll.convert(scroll.bounds, to: nil)).midY
+        let inside = NSPoint(x: paper.minX + 14, y: y)
+        let gutter = NSPoint(x: paper.minX - 6, y: y)
+        page.inkView.mouseEntered(with: try tracking(.mouseEntered, at: inside))
+        page.inkView.mouseDown(with: try contact(.leftMouseDown, at: inside))
+        page.inkView.mouseUp(with: try contact(.leftMouseUp, at: gutter))
+        try check(NSCursor.current === NSCursor.arrow && page.inkView.strokes.last?.points.last?.x == 0,
+                    "lifting outside restores the arrow and keeps the existing edge-clamped stroke")
+        page.activeTool = .text
+        page.textView.cursorUpdate(with: try tracking(.cursorUpdate, at: inside))
+        try check(NSCursor.current === NSCursor.iBeam && scroll.documentCursor === NSCursor.arrow,
+                    "Text keeps its native I-beam on paper and an arrow outside")
+        return checks
+    }
+
+    /// Time direct AppKit event handlers and the real page commit on disposable notes.
+    /// Event construction, visible drawing and compositor delivery are outside this measurement.
+    static func measurePenWithHistory() throws -> String {
+        _ = NSApplication.shared
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-pen-history-\(UUID())")
+        let preferencesName = "io.inotes.pen-history.\(UUID())"
+        guard let preferences = UserDefaults(suiteName: preferencesName) else {
+            throw Failure(description: "Cannot allocate disposable pen benchmark preferences")
+        }
+        defer {
+            preferences.removePersistentDomain(forName: preferencesName)
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        preferences.set(false, forKey: "autoSaveEnabled")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
+        var library = NoteLibrary()
+        let workbook = try library.create(kind: .workbook, title: "Pen benchmark")
+        let chapter = try library.create(kind: .chapter, title: "Notes", parentID: workbook)
+        let pageID = try library.create(kind: .sheet, title: "Writing", parentID: chapter)
+        guard var page = library.node(id: pageID) else { throw Failure(description: "Missing pen benchmark page") }
+        let seedStrokeCount = 500
+        page.strokes = (0..<seedStrokeCount).map { index in
+            let origin = Double(20 + index % 300)
+            let points: [InkPoint] = (0..<80).map { step in
+                InkPoint(x: 35 + Double(step) * 3, y: origin + sin(Double(step) / 3) * 4, pressure: 0.6)
+            }
+            return InkStroke(points: points)
+        }
+        page.attachments = [NoteAttachment(filename: "sample.dat", data: Data(repeating: 137, count: 6 * 1024 * 1024))]
+        try library.update(page)
+        let seed = try LibraryArchive.encode(library)
+        let history = WorkbookHistory(destination: fixture, ownerID: UUID())
+        _ = try history.record(seed, workbooks: [workbook])
+        var archives: [URL] = []
+        for number in 1...4 {
+            try library.rename(id: pageID, title: "Writing \(number)")
+            if number == 3, var replacement = library.node(id: pageID) {
+                replacement.attachments[0].data = Data(repeating: 83, count: 6 * 1024 * 1024)
+                try library.update(replacement)
+            }
+            let url = fixture.appendingPathComponent("snapshot-\(number).inotes")
+            try LibraryArchive.encode(library).write(to: url, options: .atomic)
+            archives.append(url)
+        }
+        let worker = PenBenchmarkWorker()
+        let ready = DispatchSemaphore(value: 0)
+        let group = DispatchGroup()
+        let historyQueue = DispatchQueue(label: "io.inotes.diagnostic.pen-history", qos: .utility)
+        let trials = 80
+        func recordSamples(active: Bool) throws -> String {
+            let name = active ? "active" : "idle"
+            let trial = fixture.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: trial, withIntermediateDirectories: false)
+            try seed.write(to: trial.appendingPathComponent("Library.json"), options: .atomic)
+            let store = NotesStore(directory: trial, preferences: preferences)
+            let canvas = InkDocumentView(frame: NSRect(x: 0, y: 0, width: 900, height: 740))
+            canvas.tool = .pen
+            canvas.strokes = page.strokes
+            canvas.undoManager?.levelsOfUndo = 5
+            canvas.commitStrokes = { strokes in store.update(pageID) { $0.strokes = strokes } }
+            func event(_ type: NSEvent.EventType, x: Double, y: Double, pressure: Float) throws -> NSEvent {
+                guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                    timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: pressure) else {
+                    throw Failure(description: "Cannot construct pen benchmark event")
+                }
+                return event
+            }
+            let down = try event(.leftMouseDown, x: 120, y: 270, pressure: 0.55)
+            let drags = try (1...10).map { step in
+                try event(.leftMouseDragged, x: 120 + Double(step) * 3, y: 270 + sin(Double(step)) * 3, pressure: 0.6)
+            }
+            let lift = try event(.leftMouseUp, x: 153, y: 269, pressure: 0)
+            if active {
+                historyQueue.async(group: group) { [archives] in
+                    ready.signal()
+                    worker.finish(Result {
+                        try archives.reduce(0) { published, url in
+                            let bytes = try LibraryArchive.read(from: url)
+                            return published + (try history.record(bytes, workbooks: [workbook])).publishedCount
+                        }
+                    })
+                }
+                guard ready.wait(timeout: .now() + 5) == .success else {
+                    throw Failure(description: "The history workload did not start")
+                }
+            }
+            var input: [Double] = [], lifts: [Double] = []
+            func timed(_ perform: () -> Void) -> Double {
+                let start = DispatchTime.now().uptimeNanoseconds
+                perform()
+                return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            }
+            for _ in 0..<trials {
+                autoreleasepool {
+                    canvas.mouseDown(with: down)
+                    var samples: [Double] = []
+                    let overlaps = !active || worker.result == nil
+                    for drag in drags { samples.append(timed { canvas.mouseDragged(with: drag) }) }
+                    let liftTime = timed { canvas.mouseUp(with: lift) }
+                    if overlaps && (!active || worker.result == nil) {
+                        input.append(contentsOf: samples)
+                        lifts.append(liftTime)
+                    }
+                }
+            }
+            guard lifts.count >= trials / 2, store.library.node(id: pageID)?.strokes.count == seedStrokeCount + trials else {
+                throw Failure(description: "Too few overlapping pen samples or an incomplete pen fixture")
+            }
+            func summarize(_ values: [Double]) -> String {
+                let sorted = values.sorted(), middle = sorted.count / 2
+                let median = sorted.count.isMultiple(of: 2) ? (sorted[middle] + sorted[middle - 1]) / 2 : sorted[middle]
+                let p95 = sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1]
+                return String(format: "n=%d, median %.3f ms, p95 %.3f ms", sorted.count, median, p95)
+            }
+            return "History \(name): drag (\(summarize(input))), lift (\(summarize(lifts)))"
+        }
+        let idle = try recordSamples(active: false)
+        let active = Result { try recordSamples(active: true) }
+        guard group.wait(timeout: .now() + 45) == .success, let result = worker.result else {
+            throw Failure(description: "The pen benchmark history workload did not complete")
+        }
+        let published = try result.get()
+        guard published == archives.count else { throw Failure(description: "The history workload missed one or more snapshots") }
+        return "\(idle)\n\(try active.get())\n\(published) history revisions published; synthetic AppKit handler time only."
     }
 
     static func run() throws -> String {
@@ -220,6 +430,46 @@ enum EditorDiagnostics {
             freehand.mouseDown(with: down)
             freehand.mouseUp(with: tapLift)
             try check(freehand.strokes.last?.points.count == 1, "\(tool) keeps stationary taps as dots")
+            let wobble = try event(.leftMouseDragged, x: 104, y: 101, pressure: 0.7)
+            freehand.mouseDown(with: down)
+            freehand.mouseDragged(with: wobble)
+            freehand.mouseUp(with: flickLift)
+            let points = freehand.strokes.last!.points
+            try check(points.count == 3 && points[0].x == 100 && points[2].x == 108
+                      && points[0].y == points[2].y && points[1].x == 104
+                      && abs(abs(points[1].y - points[0].y) - 0.82) < 0.000001
+                      && abs(points[1].pressure - 0.7) < 0.001,
+                      "\(tool) lightly damps an interior deviation and preserves the endpoints and pressure")
+            freehand.mouseDown(with: down)
+            freehand.mouseDragged(with: try event(.leftMouseDragged, x: 104, y: 102, pressure: 0.7))
+            freehand.mouseUp(with: flickLift)
+            let capped = freehand.strokes.last!.points
+            try check(capped.count == 3 && abs(abs(capped[1].y - capped[0].y) - 1.74) < 0.000001,
+                      "\(tool) caps the interior correction at 0.26 page points")
+            freehand.mouseDown(with: down)
+            freehand.mouseDragged(with: try event(.leftMouseDragged, x: 104, y: 100, pressure: 0.7))
+            freehand.mouseUp(with: try event(.leftMouseUp, x: 104, y: 104, pressure: 0))
+            let corner = freehand.strokes.last!.points
+            try check(corner.count == 3 && corner[1].x == corner[2].x && corner[0].y == corner[1].y,
+                      "\(tool) preserves a deliberate right-angle corner")
+        }
+        let adjustableInk = InkDocumentView(frame: canvas.frame)
+        let adjustableDrag = try event(.leftMouseDragged, x: 104, y: 101, pressure: 0.7)
+        for (level, expectedDeviation) in [(-1, 1.0), (0, 1.0), (4, 0.82), (10, 0.55), (99, 0.55)] {
+            let prior = adjustableInk.strokes
+            adjustableInk.penSmoothing = level
+            try check(adjustableInk.strokes == prior, "changing Smoothing preserves saved strokes")
+            adjustableInk.mouseDown(with: down)
+            adjustableInk.mouseDragged(with: adjustableDrag)
+            adjustableInk.penSmoothing = level == 0 ? 10 : 0
+            adjustableInk.mouseUp(with: flickLift)
+            guard let chosen = adjustableInk.strokes.last?.points, chosen.count == 3 else {
+                throw Failure(description: "Adjustable smoothing must save the three supplied samples")
+            }
+            try check(abs(abs(chosen[1].y - chosen[0].y) - expectedDeviation) < 0.000001
+                      && chosen[0].x == 100 && chosen[2].x == 108 && chosen[0].y == chosen[2].y
+                      && abs(chosen[1].pressure - 0.7) < 0.001,
+                      "Smoothing \(level) follows the bounded level chosen at contact and preserves endpoints and pressure")
         }
         let guardedInk = InkDocumentView(frame: canvas.frame)
         let guardedHistory = PageUndoManager()
@@ -322,7 +572,7 @@ enum EditorDiagnostics {
                                              rtfData: Binding(get: { pageRTF }, set: { pageRTF = $0 }),
                                              strokes: Binding(get: { pageStrokes }, set: { pageStrokes = $0 }),
                                              pencilKitData: Binding(get: { pageNativeInk }, set: { pageNativeInk = $0 }),
-                                             tool: .text, paper: .grid)
+                                             tool: .text, paper: .grid, penSmoothing: 8)
         let sharedHost = NSHostingView(rootView: sharedEditor)
         window.contentView = sharedHost
         sharedHost.layoutSubtreeIfNeeded()
@@ -334,6 +584,7 @@ enum EditorDiagnostics {
         guard let page = findPage(sharedHost) else { throw Failure(description: "Shared page did not mount") }
         guard let pageScroll = page.enclosingScrollView else { throw Failure(description: "Shared page scroll view did not mount") }
         try check(page.textView.string == pageText && page.inkView.strokes == pageStrokes, "text and ink mount on the same paper")
+        try check(page.inkView.penSmoothing == 8, "the mounted native page receives the configured Smoothing setting")
         try check(pageScroll.contentView is CenteredPageClipView, "shared page uses the centering clip without a replacement document hierarchy")
         guard let fitScroll = pageScroll as? PageZoomScrollView else { throw Failure(description: "Fit-width page scroll view did not mount") }
         func pageFitsVisibleWidth() -> Bool {
@@ -534,6 +785,7 @@ enum EditorDiagnostics {
         }
         try check(!page.inkView.showsTipCursor && !page.inkView.trackingAreas.contains { $0.options.contains(.cursorUpdate) },
                   "Text mode removes ink cursor tracking")
+        checks += try runFloatingPaperCursorChecks()
         page.displayObjects(textBoxes: [], equations: [], editable: true, onTextBoxChange: { _, _, _ in }, onEquationEdit: nil)
         try check(!UnifiedMacPageView.inputIsTablet(event: nil), "no current event is safe during view layout")
         try check(!down.isPenPointEvent && !down.isPenProximityEvent && down.safeInkPressure != nil,
@@ -705,7 +957,8 @@ enum EditorDiagnostics {
         lineCanvas.mouseUp(with: try event(.leftMouseUp, x: 400, y: 245, pressure: 0))
         try check(committedLines.count == 1 && committedLines[0].points.count == 2 && committedLines[0].style == .pen,
                   "straight-line gesture discards wobble and stores two pen endpoints")
-        try check(abs(committedLines[0].points[1].pressure - 0.8) < 0.001, "straight line retains tablet endpoint pressure")
+        try check(committedLines[0].points.allSatisfy { $0.pressure == 1 },
+                  "straight-line endpoints use nominal width regardless of contact and lift pressure")
         try check(committedLines[0].points[0].x != committedLines[0].points[1].x && committedLines[0].points[0].y != committedLines[0].points[1].y,
                   "arbitrary line angles remain available")
         lineCanvas.undo(nil)
@@ -722,6 +975,9 @@ enum EditorDiagnostics {
         lineCanvas.mouseUp(with: try event(.leftMouseUp, x: 120, y: 400, pressure: 0))
         let vertical = committedLines.last!.points
         try check(vertical[0].x == vertical[1].x && vertical[0].y != vertical[1].y, "table line auto-snaps near vertical")
+        try check(committedLines.allSatisfy { line in
+            line.width == lineCanvas.lineWidth && line.points.allSatisfy { $0.pressure == 1 }
+        }, "vertical, horizontal and diagonal lines store the same nominal width")
         lineCanvas.mouseDown(with: down)
         lineCanvas.mouseDragged(with: try event(.leftMouseDragged, x: 260, y: 200, pressure: 0.7, modifiers: .shift))
         lineCanvas.mouseUp(with: try event(.leftMouseUp, x: 260, y: 200, pressure: 0, modifiers: .shift))
@@ -782,6 +1038,25 @@ enum EditorDiagnostics {
         func pixelDistance(_ a: NSColor?, _ b: NSColor?) -> CGFloat {
             guard let a = a?.usingColorSpace(.sRGB), let b = b?.usingColorSpace(.sRGB) else { return 0 }
             return abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
+        }
+        func lineBitmaps(to end: CGPoint, pressure: Float) throws -> (preview: Data?, saved: Data?) {
+            let canvas = InkDocumentView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+            canvas.tool = .line
+            canvas.lineWidth = 8
+            canvas.paper = .blank
+            canvas.mouseDown(with: try event(.leftMouseDown, x: 80, y: 70, pressure: pressure))
+            canvas.mouseDragged(with: try event(.leftMouseDragged, x: end.x, y: end.y, pressure: pressure))
+            let preview = renderAppearanceSample(canvas: canvas)?.representation(using: .png, properties: [:])
+            canvas.mouseUp(with: try event(.leftMouseUp, x: end.x, y: end.y, pressure: 0))
+            let saved = renderAppearanceSample(canvas: canvas)?.representation(using: .png, properties: [:])
+            return (preview, saved)
+        }
+        for end in [CGPoint(x: 83, y: 180), CGPoint(x: 200, y: 170)] {
+            let gentle = try lineBitmaps(to: end, pressure: 0.1)
+            let firm = try lineBitmaps(to: end, pressure: 0.95)
+            try check(gentle.preview != nil && gentle.preview == gentle.saved
+                      && gentle.saved == firm.preview && gentle.saved == firm.saved,
+                      "light and firm pressure render the same straight-line pixels during preview and after lift")
         }
         let excessivePattern = InkStroke(points: (0..<1_000).map {
             InkPoint(x: $0.isMultiple(of: 2) ? 100 : 1500, y: 100)
@@ -888,6 +1163,16 @@ enum EditorDiagnostics {
         let darkPaperRed = red(darkBitmap, x: 900, y: 900)
         try check(darkPaperRed < 0.2, "dark page exports a dark paper background")
         try check(strongestRed(darkBitmap, x: 200, y: 180) > 0.75, "canonical dark pen renders light and readable on dark paper")
+        let selectedBlack = InkColors.canonicalHex(Color(hex: "#000000"))
+        let blackStroke = InkStroke(points: canonicalThemeStrokes[0].points, colorHex: selectedBlack, width: 6)
+        guard let darkBlackPNG = InkExport.png(strokes: [blackStroke], paper: .blank, theme: .dark),
+              let darkBlackBitmap = NSBitmapImageRep(data: darkBlackPNG) else {
+            throw Failure(description: "Cannot export literal black ink on dark paper")
+        }
+        let blackPixel = min(red(darkBlackBitmap, x: 200, y: 180),
+                             red(darkBlackBitmap, x: 200, y: darkBlackBitmap.pixelsHigh - 181))
+        try check(selectedBlack == "#000000" && blackPixel < darkPaperRed * 0.2,
+                  "explicit black selected through the picker renders black on dark paper")
         let lightPaperRed = red(lightGridBitmap, x: 45, y: 45)
         let lightRuleRed = brightness(lightGridBitmap, x: 28, y: 45)
         let darkRuleRed = strongestRed(darkGridBitmap, x: 28, y: 45)
@@ -924,7 +1209,7 @@ enum EditorDiagnostics {
         }
         try check(abs(red(unboundedPaper, x: 12, y: 12) - darkPaperRed) < 0.01, "infinite AppKit dirty rectangles clip to the actual bitmap (actual: \(red(unboundedPaper, x: 12, y: 12)), expected: \(darkPaperRed))")
         try check(abs(red(oversizedPaper, x: 12, y: 12) - darkPaperRed) < 0.01, "oversized paper requests build only the visible grid")
-        let pickerColors = InkColors.palette.map(\.hex) + ["#000000", "#FFFFFF", "#102040", "#27B8CD"]
+        let pickerColors = InkColors.palette.map(\.hex) + ["#FFFFFF", "#102040", "#27B8CD"]
         let extendedInk = NSColor(colorSpace: .extendedSRGB, components: [-0.2, 1.2, 0.5, 1], count: 4)
         try check(ThemeTextAttributes.hex(extendedInk) == "#00FF80",
                   "Extended native RGB components clamp to valid six-digit canonical ink")
@@ -942,6 +1227,14 @@ enum EditorDiagnostics {
             try check(converted == pickerColors,
                       "native color-picker sRGB conversion preserves every palette and custom color in \(appearanceName.rawValue)")
         }
+        let stored = "#cafe20,invalid,#CAFE20,#00ff55,#007277"
+        try check(InkColors.storedColors(stored, limit: 2) == ["#CAFE20", "#00FF55"],
+                  "palette preferences keep canonical, unique saved colors in order")
+        let recent = ["#112233", "#223344", "#334455", "#445566", "#556677"].joined(separator: ",")
+        let updatedRecent = InkColors.remembering("#aaffbb", in: InkColors.remembering("#334455", in: recent))
+        try check(InkColors.storedColors(updatedRecent, limit: InkColors.recentLimit) ==
+                    ["#AAFFBB", "#334455", "#112233", "#223344", "#445566"],
+                  "recent colors move repeated choices first and cap the saved history")
         var themedBody = "Default custom"
         let canonicalText = NSMutableAttributedString(string: themedBody, attributes: [
             .font: NSFont.systemFont(ofSize: 16), .foregroundColor: ThemeTextAttributes.color("#30343B")

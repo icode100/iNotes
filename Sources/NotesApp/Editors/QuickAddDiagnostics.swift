@@ -87,14 +87,20 @@ enum QuickAddDiagnostics {
             page.inkView.colorHex = "#7852A9"
             page.inkView.lineWidth = 3
             let menu = quick.menu(for: QuickAddSource(id: box.id))
-            try check(menu.items.map(\.title) == ["Rectangle", "Rounded rectangle", "Ellipse", "Triangle", "Diamond", "Table"],
-                      "The native picker offers all closed shapes and tables")
-            for (i, kind) in [PageDiagram.Kind.rectangle, .roundedRectangle, .ellipse, .triangle, .diamond, .table].enumerated() {
+            try check(menu.items.map(\.title) == ["Rectangle", "Rounded rectangle", "Ellipse", "Triangle", "Diamond", "Table", "Rounded table"],
+                      "The native picker offers all closed shapes and both table styles")
+            let choices: [(PageDiagram.Kind, Bool)] = [
+                (.rectangle, false), (.roundedRectangle, false), (.ellipse, false), (.triangle, false),
+                (.diamond, false), (.table, false), (.table, true)
+            ]
+            for (i, choice) in choices.enumerated() {
+                let (kind, rounded) = choice
                 menu.performActionForItem(at: i)
                 let added = Array(saved.diagrams.dropFirst(base.diagrams.count))
                 guard added.count == 2 else { throw Failure(description: "Menu did not insert a connected " + kind.rawValue) }
                 let object = added[0], link = added[1]
-                try check(object.kind == kind && object.fill && (kind != .table || object.rows == 2 && object.columns == 4),
+                try check(object.kind == kind && object.fill && object.hasRoundedTableCorners == rounded
+                          && (kind != .table || object.rows == 2 && object.columns == 4),
                           "Menu inserts requested object with creation defaults")
                 try check(link.kind == .connector && link.arrowHeads == .end && link.route == .elbow && link.linePattern == .dashed
                           && link.colorHex == "#7852A9" && link.startAttachment?.targetDiagramID == box.id

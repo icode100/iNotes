@@ -41,8 +41,9 @@ enum GroupedPageExport {
         defer { if scopedAccess { destination.stopAccessingSecurityScopedResource() } }
         let lookup = Dictionary(uniqueKeysWithValues: library.nodes.map { ($0.id, $0) })
         let manager = FileManager.default
-        let staging = manager.temporaryDirectory.appendingPathComponent("iNotes-export-\(UUID())", isDirectory: true)
-        try manager.createDirectory(at: staging, withIntermediateDirectories: false,
+        let exportCache = NotesCacheDirectory.root().appendingPathComponent("Exports", isDirectory: true)
+        let staging = exportCache.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
         defer { try? manager.removeItem(at: staging) }
         var completed = 0

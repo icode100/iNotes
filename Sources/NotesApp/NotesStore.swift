@@ -5,6 +5,17 @@ import Darwin
 import AppKit
 #endif
 
+enum NotesCacheDirectory {
+    static func root(libraryOverride: URL? = nil) -> URL {
+        let override = libraryOverride ?? ProcessInfo.processInfo.environment["INOTES_DATA_DIR"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        }
+        let caches = override?.appendingPathComponent("Caches", isDirectory: true)
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("iNotes", isDirectory: true)
+    }
+}
+
 enum LibraryFilter: String, CaseIterable { case all = "All pages", favorites = "Favorites", trash = "Trash" }
 
 /// Each repository operation runs on one queue, including the compare-and-replace
@@ -14,17 +25,53 @@ private final class LocalLibraryWriter: @unchecked Sendable {
     let queue = DispatchQueue(label: "io.inotes.local-save", qos: .utility)
     private let repository: LibraryRepository
     private var lastResult: (id: UUID, value: Result<Void, Error>)?
+    private let archiveLock = NSLock()
+    private var archive: Data?
 
     init(url: URL) { repository = LibraryRepository(url: url) }
 
-    func load() throws -> NoteLibrary? { try queue.sync { try repository.load() } }
+    func load() throws -> NoteLibrary? {
+        try queue.sync {
+            let library = try repository.load()
+            updateArchive()
+            return library
+        }
+    }
+
+    func durableArchive() throws -> Data {
+        try archiveLock.withLock {
+            guard let archive else { throw RepositoryError.recoveryRequired }
+            return archive
+        }
+    }
+
     func hasBackup() -> Bool { queue.sync { (try? repository.recoverBackup()) != nil } }
-    func restore() throws -> NoteLibrary { try queue.sync { try repository.restoreFromBackup() } }
-    func save(_ snapshot: NoteLibrary) throws { try queue.sync { try repository.save(snapshot) } }
+    func restore() throws -> NoteLibrary {
+        try queue.sync {
+            let library = try repository.restoreFromBackup()
+            updateArchive()
+            return library
+        }
+    }
+
+    func save(_ snapshot: NoteLibrary) throws {
+        try queue.sync {
+            try repository.save(snapshot)
+            updateArchive()
+        }
+    }
+
+    private func updateArchive() {
+        let durable = try? repository.durableArchive()
+        archiveLock.withLock { archive = durable }
+    }
 
     func autosave(_ snapshot: NoteLibrary, id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         queue.async { [self] in
-            let result = Result { try repository.save(snapshot) }
+            let result = Result {
+                try repository.save(snapshot)
+                updateArchive()
+            }
             lastResult = (id, result)
             DispatchQueue.main.async { completion(result) }
         }
@@ -40,7 +87,9 @@ private final class LocalLibraryWriter: @unchecked Sendable {
 
 @MainActor
 final class NotesStore: ObservableObject {
-    @Published var library = NoteLibrary()
+    @Published var library = NoteLibrary() {
+        didSet { updateNavigationSearchCache(from: oldValue) }
+    }
     @Published var folderID: UUID?
     @Published var sheetID: UUID? {
         didSet {
@@ -70,7 +119,16 @@ final class NotesStore: ObservableObject {
     var displayedSaveStatus: String { hasPendingTagEdits && !dirty ? "Unsaved tag edits" : saveStatus }
     @Published var recoveryAvailable = false
     private let writer: LocalLibraryWriter
-    private let backupQueue = DispatchQueue(label: "io.inotes.folder-backup", qos: .utility)
+    private enum HistoryTarget: Hashable {
+        case device, folder(BackupDestination)
+        static var all: [Self] { [.device] + BackupDestination.allCases.map(Self.folder) }
+    }
+    private let historyQueues = Dictionary(uniqueKeysWithValues: HistoryTarget.all.map {
+        ($0, DispatchQueue(label: "io.inotes.workbook-history.\($0)", qos: .utility))
+    })
+    private let backupInterval: Duration
+    private let historyBase: URL
+    private let legacyWorkspaceCacheURL: URL
     private let preferences: UserDefaults
     private let backupOwnerID: UUID
     let libraryURL: URL
@@ -78,6 +136,7 @@ final class NotesStore: ObservableObject {
     private static let workspaceCacheQueue = DispatchQueue(label: "io.inotes.workspace-cache", qos: .utility)
     private var rememberedPageID: UUID?
     private var pendingCacheWrite: DispatchWorkItem?
+    private var rememberedWorkbookPages: [UUID: UUID] = [:]
     private var saveTask: Task<Void, Never>?
     private var scheduledSave: ContinuousClock.Instant?
     private var lastBackgroundSave: ContinuousClock.Instant?
@@ -104,6 +163,21 @@ final class NotesStore: ObservableObject {
         }
     }
     private var nodePositions: [UUID: NodePosition] = [:]
+    private struct NavigationSearchCache {
+        var index: NotebookSearchIndex
+        let offsets: [UUID: Int]
+        let workbooks: Set<UUID>
+        var scopes: [UUID: Set<UUID>] = [:]
+
+        init(nodes: [NoteNode]) {
+            index = NotebookSearchIndex(nodes: nodes)
+            offsets = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { ($0.element.id, $0.offset) })
+            workbooks = Set(nodes.lazy.filter { $0.kind == .workbook }.map(\.id))
+        }
+    }
+    private var navigationSearchCache: NavigationSearchCache?
+    // Non-nil only while publishing an accepted same-position transaction.
+    private var navigationSearchEdits: [Int]?
     private var unsavedNodeRevisions: [UUID: UInt64] = [:]
     private var tagIndicatorIDs: Set<UUID> = []
 
@@ -159,36 +233,39 @@ final class NotesStore: ObservableObject {
     }
     private var savingRequest: SaveRequest?
     private var pendingManualRequest: SaveRequest?
-    private var lastSaved: SaveRequest?
+    private struct DurableReceipt {
+        let revision: UInt64
+        let date: Date
+    }
+    private var lastSaved: DurableReceipt?
     private var lastEditTime: ContinuousClock.Instant?
-    private var backupTasks: [BackupDestination: Task<Void, Never>] = [:]
-    private var backupNeedsWrite: Set<BackupDestination> = []
-    // Back up now can verify a newer in-memory revision while an older local save completes.
-    private var verifiedBackupRevision: [BackupDestination: UInt64] = [:]
-    private var backupRetryAfter: [BackupDestination: Date] = [:]
+    private var backupTasks: [HistoryTarget: Task<Void, Never>] = [:]
+    private var backupNeedsWrite: Set<HistoryTarget> = []
+    private var verifiedBackupRevision: [HistoryTarget: UInt64] = [:]
     private var backupAccesses: [BackupDestination: BackupFolderAccess] = [:]
     private var backupSessionOnly: Set<BackupDestination> = []
     private var backupPermissionErrors: [BackupDestination: String] = [:]
     private var canSave = true
     private var serializedBytes = 0
 
-    init(directory: URL? = nil, preferences: UserDefaults = .standard) {
+    init(directory: URL? = nil, preferences: UserDefaults = .standard, backupInterval: Duration = .seconds(120)) {
+        self.backupInterval = backupInterval
         self.preferences = preferences
         self.autoSaveEnabled = (preferences.object(forKey: "autoSaveEnabled") as? Bool) ?? true
         self.notebookDefaults = NotebookDefaults.load(from: preferences)
         let base: URL
-        let cacheRoot: URL
         if let override = directory ?? ProcessInfo.processInfo.environment["INOTES_DATA_DIR"].map({
             URL(fileURLWithPath: $0, isDirectory: true)
         }) {
             base = override
-            cacheRoot = override.appendingPathComponent("Caches", isDirectory: true)
         } else {
             base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("iNotes", isDirectory: true)
-            cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         }
-        workspaceCacheURL = cacheRoot.appendingPathComponent("iNotes", isDirectory: true).appendingPathComponent("LastPage")
+        let appCache = NotesCacheDirectory.root(libraryOverride: directory)
+        legacyWorkspaceCacheURL = appCache.appendingPathComponent("LastPage")
+        workspaceCacheURL = appCache.appendingPathComponent("Workspace", isDirectory: true).appendingPathComponent("LastPage")
+        historyBase = base
         libraryURL = base.appendingPathComponent("Library.json")
         // A separate identity per local library keeps QA libraries and other
         // installations from rotating each other's history in a shared folder.
@@ -205,7 +282,7 @@ final class NotesStore: ObservableObject {
             if let saved = try writer.load() {
                 library = saved
                 nodePositions = Self.positions(in: saved)
-                lastSaved = SaveRequest(revision: editRevision, snapshot: saved)
+                lastSaved = DurableReceipt(revision: editRevision, date: saved.modifiedAt)
                 serializedBytes = try LibraryArchive.encode(saved).count
                 saveStatus = "Saved on this device"
             } else {
@@ -223,6 +300,7 @@ final class NotesStore: ObservableObject {
             errorMessage = "Your original library has been left untouched. \(error.localizedDescription)\nUse File → Show Library in Finder to preserve or repair it, then restart iNotes."
         }
         restoreBackupFolders()
+        if canSave, lastSaved != nil { backupNeedsWrite.insert(.device); scheduleBackups() }
     }
 
     func workspaceFolderPath(for id: UUID) -> Set<UUID> {
@@ -240,11 +318,13 @@ final class NotesStore: ObservableObject {
         guard canSave else { return }
         search = ""
         filter = .all
-        let url = workspaceCacheURL
+        let locations = [workspaceCacheURL, legacyWorkspaceCacheURL]
         let cachedID = Self.workspaceCacheQueue.sync { () -> UUID? in
-            guard let bytes = try? BoundedFileReader.read(from: url, maximumBytes: 36), bytes.count == 36,
-                  let string = String(data: bytes, encoding: .utf8) else { return nil }
-            return UUID(uuidString: string)
+            for url in locations {
+                if let bytes = try? BoundedFileReader.read(from: url, maximumBytes: 36), bytes.count == 36,
+                   let string = String(data: bytes, encoding: .utf8), let id = UUID(uuidString: string) { return id }
+            }
+            return nil
         }
         if let id = cachedID, let position = nodePositions[id], position.kind == .sheet,
            !position.isTrashed, !workspaceFolderPath(for: id).isEmpty {
@@ -279,10 +359,12 @@ final class NotesStore: ObservableObject {
 
     private func removeWorkspaceCacheFile() throws {
         pendingCacheWrite?.cancel()
-        let url = workspaceCacheURL
+        let locations = [workspaceCacheURL, legacyWorkspaceCacheURL]
         try Self.workspaceCacheQueue.sync {
-            guard unlink(url.path) == 0 || errno == ENOENT else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            for url in locations {
+                guard unlink(url.path) == 0 || errno == ENOENT else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
             }
         }
         rememberedPageID = nil
@@ -302,6 +384,56 @@ final class NotesStore: ObservableObject {
         }
     }
 
+    private func workspacePageURL(for workbookID: UUID) -> URL {
+        workspaceCacheURL.deletingLastPathComponent().appendingPathComponent("Workbooks", isDirectory: true)
+            .appendingPathComponent(workbookID.uuidString)
+    }
+
+    func cachedWorkspacePage(for workbookID: UUID) -> UUID? {
+        let url = workspacePageURL(for: workbookID)
+        let id = rememberedWorkbookPages[workbookID] ?? Self.workspaceCacheQueue.sync {
+            (try? BoundedFileReader.read(from: url, maximumBytes: 36)).flatMap {
+                UUID(uuidString: String(decoding: $0, as: UTF8.self))
+            }
+        } ?? rememberedPageID
+        guard let id, let page = nodePositions[id], page.kind == .sheet, !page.isTrashed,
+              workspaceFolderPath(for: id).contains(workbookID) else { return nil }
+        return id
+    }
+
+    func rememberWorkspacePage(_ pageID: UUID, for workbookID: UUID) {
+        guard rememberedWorkbookPages[workbookID] != pageID,
+              nodePositions[pageID]?.kind == .sheet, workspaceFolderPath(for: pageID).contains(workbookID) else { return }
+        rememberedWorkbookPages[workbookID] = pageID
+        let url = workspacePageURL(for: workbookID)
+        Self.workspaceCacheQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(pageID.uuidString.utf8).write(to: url, options: .atomic)
+            } catch { /* The workspace cache is optional. */ }
+        }
+    }
+
+    @discardableResult
+    func clearWorkspacePage(for workbookID: UUID) -> Bool {
+        do {
+            if let rememberedPageID, workspaceFolderPath(for: rememberedPageID).contains(workbookID) {
+                try removeWorkspaceCacheFile()
+            }
+            let url = workspacePageURL(for: workbookID)
+            try Self.workspaceCacheQueue.sync {
+                guard unlink(url.path) == 0 || errno == ENOENT else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            rememberedWorkbookPages[workbookID] = nil
+            return true
+        } catch {
+            errorMessage = "Could not clear the last-page cache. \(error.localizedDescription)"
+            return false
+        }
+    }
+
     var selectedSheet: NoteNode? { library.nodes.first { $0.id == sheetID } }
 
     private func zoomKey(for pageID: UUID) -> String {
@@ -317,6 +449,10 @@ final class NotesStore: ObservableObject {
         }
     }
     var canReorderSiblings: Bool {
+        canReorderSiblings(filter: filter, search: search)
+    }
+
+    func canReorderSiblings(filter: LibraryFilter, search: String) -> Bool {
         canSave && filter == .all && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     var canReorderSheets: Bool { canReorderSiblings && folderID != nil }
@@ -328,10 +464,53 @@ final class NotesStore: ObservableObject {
     }
     var folders: [NoteNode] { library.nodes.filter { $0.kind != .sheet && !$0.isTrashed } }
     var visibleSheets: [NoteNode] {
-        let hits: Set<UUID>? = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? nil : Set(library.search(search, includingTrash: filter == .trash).map(\.id))
-        let scopedIDs = hits == nil && filter == .all
-            ? folderID.map { library.subtreeIDs(rootID: $0) } : nil
+        visibleSheets(filter: filter, search: search, folderID: folderID)
+    }
+
+    func navigationSearch(_ query: String, filter: LibraryFilter = .all,
+                          in workbookID: UUID? = nil, kind: NoteKind? = nil) -> [NoteNode] {
+        guard query.contains(where: { !$0.isWhitespace }) else { return [] }
+        if navigationSearchCache == nil { navigationSearchCache = NavigationSearchCache(nodes: library.nodes) }
+        let scope: Set<UUID>?
+        if let workbookID {
+            if navigationSearchCache?.scopes[workbookID] == nil {
+                navigationSearchCache?.scopes[workbookID] = library.subtreeIDs(rootID: workbookID)
+            }
+            scope = navigationSearchCache?.scopes[workbookID]
+        } else {
+            scope = kind == .workbook ? navigationSearchCache?.workbooks : nil
+        }
+        guard let cache = navigationSearchCache else { return [] }
+        return cache.index.matchingIDs(query, within: scope).compactMap { id -> NoteNode? in
+            guard let offset = cache.offsets[id] else { return nil }
+            let node = library.nodes[offset]
+            guard kind == nil || node.kind == kind else { return nil }
+            switch filter {
+            case .all: return node.isTrashed ? nil : node
+            case .favorites: return !node.isTrashed && node.kind == .sheet && node.isFavorite ? node : nil
+            case .trash: return node.isTrashed ? node : nil
+            }
+        }.sorted(by: NoteLibrary.pageOrder)
+    }
+
+    private func updateNavigationSearchCache(from previous: NoteLibrary) {
+        guard navigationSearchCache != nil else { return }
+        guard let edited = navigationSearchEdits else { navigationSearchCache = nil; return }
+        for offset in edited {
+            let old = previous.nodes[offset]
+            let new = library.nodes[offset]
+            let changed = new.kind == .sheet ? old.tags != new.tags : old.title != new.title
+            if changed { navigationSearchCache?.index.update(new) }
+        }
+    }
+
+    func visibleSheets(filter: LibraryFilter, search: String, folderID: UUID?, in workbookID: UUID? = nil) -> [NoteNode] {
+        let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let folder = !searching && filter == .all ? folderID : nil
+        if let workbookID, let folder, !workspaceFolderPath(for: folder).contains(workbookID) { return [] }
+        let scopedIDs = (folder ?? workbookID).map { library.subtreeIDs(rootID: $0) }
+        let hits: Set<UUID>? = searching
+            ? Set(library.search(search, includingTrash: filter == .trash, matchingIDs: scopedIDs).map(\.id)) : nil
         return library.nodes.filter { node in
             guard node.kind == .sheet else { return false }
             switch filter {
@@ -382,18 +561,22 @@ final class NotesStore: ObservableObject {
         } else { sheetID = visibleSheets.first?.id }
     }
 
+    @discardableResult
     func create(_ kind: NoteKind, title: String = "", parent: UUID?,
-                usingTemplate choice: NewPageTemplateChoice = .workbookDefault) {
+                usingTemplate choice: NewPageTemplateChoice = .workbookDefault,
+                selectInLegacyWorkspace: Bool = true) -> UUID? {
         var createdID: UUID?
         let defaults = notebookDefaults
-        if mutate({ library in
+        guard mutate({ library in
             createdID = try library.create(kind: kind, title: title, parentID: parent, usingTemplate: choice,
                                            blankPaper: (defaults.paper, defaults.template, defaults.guideStyle))
-        }), let id = createdID {
+        }), let id = createdID else { return nil }
+        if selectInLegacyWorkspace {
             filter = .all; search = ""
             if kind == .sheet { folderID = parent; sheetID = id }
             else { folderID = id; sheetID = nil }
         }
+        return id
     }
 
     @discardableResult
@@ -520,15 +703,21 @@ final class NotesStore: ObservableObject {
     func restore(_ id: UUID) {
         if mutate({ try $0.restore(id: id) }), filter == .trash { sheetID = visibleSheets.first?.id }
     }
-    func duplicate(_ id: UUID) {
+    @discardableResult
+    func duplicate(_ id: UUID, selectInLegacyWorkspace: Bool = true) -> UUID? {
         var newID: UUID?
-        if mutate({ newID = try $0.duplicate(id: id) }) { sheetID = newID }
+        guard mutate({ newID = try $0.duplicate(id: id) }) else { return nil }
+        if selectInLegacyWorkspace { sheetID = newID }
+        return newID
     }
-    func move(_ id: UUID, to parent: UUID) {
-        if mutate({ try $0.move(id: id, to: parent) }) {
+    @discardableResult
+    func move(_ id: UUID, to parent: UUID, selectInLegacyWorkspace: Bool = true) -> Bool {
+        guard mutate({ try $0.move(id: id, to: parent) }) else { return false }
+        if selectInLegacyWorkspace {
             chooseFolder(parent)
             if library.node(id: id)?.kind == .sheet { sheetID = id }
         }
+        return true
     }
 
     @discardableResult
@@ -540,8 +729,9 @@ final class NotesStore: ObservableObject {
     /// Resolve both ends at drop time. A chapter stays in its workbook and a
     /// page stays in its immediate chapter or topic, even if navigation changed.
     @discardableResult
-    func reorderSibling(_ id: UUID, in parentID: UUID, relativeTo targetID: UUID, after: Bool) -> Bool {
-        guard canReorderSiblings else { return false }
+    func reorderSibling(_ id: UUID, in parentID: UUID, relativeTo targetID: UUID, after: Bool,
+                        filter: LibraryFilter? = nil, search: String? = nil) -> Bool {
+        guard canReorderSiblings(filter: filter ?? self.filter, search: search ?? self.search) else { return false }
         return reorder(id, in: parentID, relativeTo: targetID, after: after)
     }
 
@@ -581,7 +771,9 @@ final class NotesStore: ObservableObject {
             serializedBytes = try knownSize ?? LibraryArchive.encode(candidate).count
             editRevision &+= 1
             recordNodeEdits(editedIndices, in: candidate)
+            navigationSearchEdits = editedIndices
             library = candidate
+            navigationSearchEdits = nil
             if editedIndices == nil, let id = rememberedPageID, nodePositions[id]?.isTrashed != false {
                 try? removeWorkspaceCacheFile()
             }
@@ -693,9 +885,9 @@ final class NotesStore: ObservableObject {
     }
 
     private func recordDurable(_ request: SaveRequest) {
-        lastSaved = request
-        for destination in BackupDestination.allCases where needsBackup(request.revision, at: destination) {
-            backupNeedsWrite.insert(destination)
+        lastSaved = DurableReceipt(revision: request.revision, date: request.snapshot.modifiedAt)
+        for target in HistoryTarget.all where history(for: target) != nil {
+            if verifiedBackupRevision[target].map({ $0 < request.revision }) ?? true { backupNeedsWrite.insert(target) }
         }
         scheduleBackups()
     }
@@ -730,21 +922,22 @@ final class NotesStore: ObservableObject {
             cancelPendingAutosave()
             editRevision &+= 1
             serializedBytes = try LibraryArchive.encode(library).count
-            lastSaved = SaveRequest(revision: editRevision, snapshot: library)
+            recordDurable(SaveRequest(revision: editRevision, snapshot: library))
             canSave = true
             recoveryAvailable = false
             dirty = false
             saveStatus = "Previous version restored"
             errorMessage = nil
             restoreWorkspaceFromCache()
+            scheduleBackups()
         } catch { errorMessage = error.localizedDescription }
     }
 
-    func importArchive(_ data: Data) {
+    func importArchive(_ data: Data, selectInLegacyWorkspace: Bool = true) {
         do {
             let incoming = try LibraryArchive.decode(data)
             var roots: [UUID] = []
-            if mutate({ roots = try $0.merge(incoming) }) {
+            if mutate({ roots = try $0.merge(incoming) }), selectInLegacyWorkspace {
                 chooseFolder(roots.first)
             }
         } catch { errorMessage = "Could not import this backup. \(error.localizedDescription)" }
@@ -768,81 +961,155 @@ final class NotesStore: ObservableObject {
 
     func backupToDrive() { backupNow(to: .googleDrive) }
 
-    func backupNow(to destination: BackupDestination) {
-        backupTasks.removeValue(forKey: destination)?.cancel()
-        performBackup(to: destination, reportFailure: true)
+    func backupNow(to destination: BackupDestination, workbookID: UUID? = nil) {
+        startBackup(.folder(destination), immediate: true, workbooks: workbookID.map { [$0] })
     }
 
-    @discardableResult
-    private func performBackup(to destination: BackupDestination, reportFailure: Bool) -> ManagedBackupResult? {
-        guard let write = backupWrite(to: destination, snapshot: library) else { return nil }
-        let result = Result { try backupQueue.sync(execute: write) }
-        return finishBackup(result, to: destination, revision: editRevision, snapshotDate: library.modifiedAt,
-                            reportFailure: reportFailure)
+    func checkpointWorkbook(_ workbook: UUID) async {
+        startBackup(.device, immediate: true, workbooks: [workbook])
+        await backupTasks[.device]?.value
     }
 
-    private func backupWrite(to destination: BackupDestination, snapshot: NoteLibrary) -> (@Sendable () throws -> ManagedBackupResult)? {
-        guard let folder = backupFolder(for: destination) else { return nil }
-        return { [access = backupAccesses[destination], backupOwnerID, canSave] in
-            guard canSave else { throw RepositoryError.recoveryRequired }
-            return try withExtendedLifetime(access) {
-                try ManagedBackupWriter.write(LibraryArchive.encode(snapshot), to: folder, ownerID: backupOwnerID)
-            }
+    private func history(for target: HistoryTarget) -> WorkbookHistory? {
+        switch target {
+        case .device: return WorkbookHistory(destination: historyBase, ownerID: backupOwnerID)
+        case .folder(let destination):
+            return backupFolder(for: destination).map { WorkbookHistory(destination: $0, ownerID: backupOwnerID) }
         }
     }
 
-    private func needsBackup(_ revision: UInt64, at destination: BackupDestination) -> Bool {
-        verifiedBackupRevision[destination].map { revision > $0 } ?? true
+    private func startBackup(_ target: HistoryTarget, immediate: Bool, workbooks: Set<UUID>? = nil) {
+        guard canSave, lastSaved != nil, history(for: target) != nil, let queue = historyQueues[target] else { return }
+        if immediate {
+            backupTasks.removeValue(forKey: target)?.cancel()
+            if case .folder(let destination) = target { backupStatuses[destination] = "Preparing workbook versions…" }
+        }
+        guard backupTasks[target] == nil else { return }
+        let deadline = ContinuousClock.now + (immediate ? .zero : backupInterval)
+        backupTasks[target] = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard let self, !Task.isCancelled, let request = self.backupTasks[target],
+                  let receipt = self.lastSaved, let location = self.history(for: target) else { return }
+            let access: BackupFolderAccess?
+            if case .folder(let destination) = target {
+                access = self.backupAccesses[destination]
+                self.backupStatuses[destination] = "Saving workbook versions…"
+            } else {
+                access = nil
+            }
+            let archive = Result { try self.writer.durableArchive() }
+            let result: Result<WorkbookHistory.Batch, Error> = await withCheckedContinuation { continuation in
+                queue.async {
+                    continuation.resume(returning: Result {
+                        guard !request.isCancelled else { throw CancellationError() }
+                        let archive = try archive.get()
+                        return try withExtendedLifetime(access) {
+                            if case .folder = target {
+                                return try coordinateWorkbookFolder(location.directory.deletingLastPathComponent().deletingLastPathComponent()) {
+                                    try location.record(archive, workbooks: workbooks, cancelled: { request.isCancelled })
+                                }
+                            }
+                            return try location.record(archive, workbooks: workbooks, cancelled: { request.isCancelled })
+                        }
+                    })
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.backupTasks.removeValue(forKey: target)
+            self.finishBackup(result, target: target, receipt: receipt, scoped: workbooks != nil, manual: immediate)
+        }
     }
 
-    @discardableResult
-    private func finishBackup(_ write: Result<ManagedBackupResult, Error>, to destination: BackupDestination,
-                              revision: UInt64, snapshotDate: Date, reportFailure: Bool) -> ManagedBackupResult? {
-        do {
-            let result = try write.get()
-            let now = Date()
-            verifiedBackupRevision[destination] = revision
-            let latest = revision >= (lastSaved?.revision ?? editRevision)
-            // Relaunch compares modifiedAt with this date. Never mark edits
-            // made during a provider write as already backed up.
-            let backedUpThrough = revision == editRevision ? now : snapshotDate
-            if destination == .googleDrive { lastBackup = backedUpThrough } else { lastICloudBackup = backedUpThrough }
-            preferences.set(backedUpThrough, forKey: destination.lastBackupKey)
-            if latest { backupNeedsWrite.remove(destination) }
-            backupRetryAfter[destination] = latest ? nil : now.addingTimeInterval(BackupSchedule.minimumInterval)
-            let history = result.cleanupWarning == nil
-                ? "\(result.retainedCount) managed backups · \(ByteCountFormatter.string(fromByteCount: result.retainedBytes, countStyle: .file)). " : ""
-            backupStatuses[destination] = (result.didWrite ? "Backup saved to folder. " : "Backup already current. ")
-                + history + "\(destination.title) handles uploading."
-                + (result.cleanupWarning.map { " Cleanup needs attention: \($0)" } ?? "")
-                + (latest ? "" : " Newer edits are pending.")
-                + (backupSessionOnly.contains(destination) ? " Reconnect after restarting iNotes." : "")
-            if !latest { scheduleBackups() }
-            return result
-        } catch {
-            let canRetry = lastSaved.map { needsBackup($0.revision, at: destination) } ?? false
-            if canRetry {
-                backupNeedsWrite.insert(destination)
-                backupRetryAfter[destination] = Date().addingTimeInterval(BackupSchedule.minimumInterval)
-            } else {
-                backupNeedsWrite.remove(destination)
-                backupRetryAfter.removeValue(forKey: destination)
+    private func finishBackup(_ result: Result<WorkbookHistory.Batch, Error>, target: HistoryTarget,
+                              receipt: DurableReceipt, scoped: Bool, manual: Bool) {
+        switch result {
+        case .success(let saved):
+            let latest = receipt.revision == lastSaved?.revision
+            if !scoped {
+                verifiedBackupRevision[target] = receipt.revision
+                if latest { backupNeedsWrite.remove(target) }
             }
-            if case ManagedBackupError.historyInspectionLimit = error {
-                backupStatuses[destination] = error.localizedDescription
-            } else if canRetry {
-                backupStatuses[destination] = "Backup failed; retrying in 1 minute. Your notes remain on this device."
-            } else {
-                backupStatuses[destination] = "Backup failed. Choose Back up now to retry."
+            if case .folder(let destination) = target {
+                let now = Date()
+                if destination == .googleDrive { lastBackup = now } else { lastICloudBackup = now }
+                let size = ByteCountFormatter.string(fromByteCount: saved.managedBytes, countStyle: .file)
+                backupStatuses[destination] = (saved.publishedCount > 0 ? "Workbook versions saved to folder. " : "Workbook versions are current. ")
+                    + "\(size) managed · \(destination.title) handles uploading."
+                    + (saved.cleanupWarning.map { " \($0)" } ?? "")
+                    + (backupNeedsWrite.contains(target) ? " More saved changes are pending." : "")
+                if !scoped && latest { preferences.set(receipt.date, forKey: workbookBackupKey(destination)) }
             }
-            if reportFailure { errorMessage = "The \(destination.title) folder backup failed. Your notes remain in iNotes. \(error.localizedDescription)" }
-            scheduleBackups()
-            return nil
+        case .failure(let error):
+            backupNeedsWrite.insert(target)
+            if case .folder(let destination) = target {
+                backupStatuses[destination] = "Workbook history needs attention. Retrying in 2 minutes. \(error.localizedDescription)"
+            }
+            if manual { errorMessage = error.localizedDescription }
         }
+        scheduleBackups()
     }
 
     func managedBackupDirectory(for destination: BackupDestination) -> URL? {
-        backupFolder(for: destination).map { ManagedBackupWriter.directory(in: $0, ownerID: backupOwnerID) }
+        history(for: .folder(destination))?.directory
+    }
+
+    func recoverableWorkbooks(in destination: BackupDestination?) async throws -> [WorkbookHistory.SavedWorkbook] {
+        try await readHistory(destination: destination) { try $0.savedWorkbooks() }
+    }
+
+    func historySummary(workbook: UUID, destination: BackupDestination?) async throws -> (entries: [VersionStoreRevision], usage: VersionStoreUsage) {
+        try await readHistory(destination: destination) { history in
+            (try history.revisions(for: workbook), try history.usage(for: workbook))
+        }
+    }
+
+    func loadHistoryRevision(_ id: String, workbook: UUID, destination: BackupDestination?) async throws -> NoteLibrary {
+        try await readHistory(destination: destination) { try $0.restore(id, of: workbook) }
+    }
+
+    private func readHistory<Value: Sendable>(destination: BackupDestination?,
+                                               operation: @escaping @Sendable (WorkbookHistory) throws -> Value) async throws -> Value {
+        let target = destination.map(HistoryTarget.folder) ?? .device
+        guard let location = history(for: target), let queue = historyQueues[target] else {
+            throw LibraryError.invalidData("Reconnect the backup folder to view its versions.")
+        }
+        let access = destination.flatMap { backupAccesses[$0] }
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result { try withExtendedLifetime(access) { try operation(location) } })
+            }
+        }
+    }
+
+    @discardableResult
+    func restoreHistoryCopy(_ snapshot: NoteLibrary, workbook: UUID, page: UUID?) -> UUID? {
+        guard snapshot.node(id: workbook)?.kind == .workbook else { return nil }
+        var restored: UUID?
+        if let page, let previous = snapshot.node(id: page), previous.kind == .sheet {
+            guard library.node(id: workbook)?.isTrashed == false else {
+                errorMessage = "Restore the workbook as a copy to recover pages from a workbook in Trash."
+                return nil
+            }
+            let surviving = library.subtreeIDs(rootID: workbook)
+            let accepted = mutate { library in
+                let former = snapshot.path(to: page).dropLast().reversed().first {
+                    ($0.kind == .chapter || $0.kind == .topic) && surviving.contains($0.id)
+                        && library.node(id: $0.id)?.isTrashed == false
+                }
+                let existing = library.children(of: workbook).first { $0.kind == .chapter && $0.title == "Recovered pages" }
+                let parent = try former?.id ?? existing?.id ?? library.create(kind: .chapter, title: "Recovered pages", parentID: workbook)
+                restored = try library.copyHistoricalPage(previous, into: parent, minimumFormat: snapshot.formatVersion)
+            }
+            if !accepted { restored = nil }
+        } else {
+            let accepted = mutate { library in
+                var recovered = snapshot
+                if recovered.node(id: workbook)?.isTrashed == true { try recovered.restore(id: workbook) }
+                restored = try library.merge(recovered).first
+            }
+            if !accepted { restored = nil }
+        }
+        return restored
     }
 
     func previewOlderBackups(for destination: BackupDestination) async throws -> LegacyBackupPreview {
@@ -861,52 +1128,26 @@ final class NotesStore: ObservableObject {
               folder.standardizedFileURL == preview.folderURL.standardizedFileURL else {
             throw LibraryError.invalidData("The backup folder changed. Review its older backups again.")
         }
-        // A current, read-back-verified copy must exist before the user's
-        // explicit legacy cleanup. Local notes and manual exports are untouched.
-        backupTasks.removeValue(forKey: destination)?.cancel()
-        guard let current = performBackup(to: destination, reportFailure: false) else {
-            throw LibraryError.invalidData("A current backup could not be verified. Older copies were kept. \(backupStatus(for: destination))")
-        }
+        // The legacy review requires a verified portable archive as a safety
+        // copy for this explicitly requested cleanup.
         let access = backupAccesses[destination]
+        let writer = writer
         return try await Task.detached(priority: .utility) {
             try withExtendedLifetime(access) {
-                try LegacyBackupCleanup.remove(ids, from: preview, verifiedBackupURL: current.url)
+                let current = try coordinateWorkbookFolder(folder) {
+                    try LegacyBackupCleanup.writeVerificationCopy(writer.durableArchive(), in: folder)
+                }
+                return try LegacyBackupCleanup.remove(ids, from: preview, verifiedBackupURL: current)
             }
         }.value
     }
 
     private func scheduleBackups() {
-        for destination in BackupDestination.allCases {
-            guard backupFolder(for: destination) != nil, backupNeedsWrite.contains(destination), backupTasks[destination] == nil else { continue }
-            let delay = BackupSchedule.delay(now: Date(), lastSuccess: lastBackup(for: destination), retryAfter: backupRetryAfter[destination])
-            backupTasks[destination] = Task { [weak self] in
-                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                guard !Task.isCancelled, let self else { return }
-                guard let saved = self.lastSaved, self.needsBackup(saved.revision, at: destination),
-                      let write = self.backupWrite(to: destination, snapshot: saved.snapshot),
-                      let request = self.backupTasks[destination] else {
-                    self.backupTasks.removeValue(forKey: destination)
-                    return
-                }
-                let revision = saved.revision
-                let snapshotDate = saved.snapshot.modifiedAt
-                self.backupStatuses[destination] = "Saving backup to folder…"
-                let result: Result<ManagedBackupResult, Error> = await withCheckedContinuation { continuation in
-                    self.backupQueue.async {
-                        continuation.resume(returning: Result {
-                            guard !request.isCancelled else { throw CancellationError() }
-                            return try write()
-                        })
-                    }
-                }
-                // A manual backup or reconnect may already have superseded
-                // this operation. Its completion belongs to the old request.
-                guard !Task.isCancelled else { return }
-                self.backupTasks.removeValue(forKey: destination)
-                self.finishBackup(result, to: destination, revision: revision, snapshotDate: snapshotDate,
-                                  reportFailure: false)
-            }
-        }
+        for target in backupNeedsWrite { startBackup(target, immediate: false) }
+    }
+
+    private func workbookBackupKey(_ destination: BackupDestination) -> String {
+        "\(destination.lastBackupKey).workbooks.\(backupOwnerID)"
     }
 
     private func drainRequestedSaves() {
@@ -929,7 +1170,7 @@ final class NotesStore: ObservableObject {
     }
 
     func prepareForQuit(saveUnsaved: Bool = false) -> Bool {
-        if pendingCacheWrite != nil {
+        if pendingCacheWrite != nil || !rememberedWorkbookPages.isEmpty {
             // Background, updater and termination callbacks may each flush the
             // same navigation. Drain the serial queue after all submitted writes.
             Self.workspaceCacheQueue.sync {}
@@ -941,32 +1182,31 @@ final class NotesStore: ObservableObject {
             drainRequestedSaves()
             guard canSave && !hasUnsavedChanges else { return false }
         }
-        for destination in BackupDestination.allCases where backupNeedsWrite.contains(destination) && backupFolder(for: destination) != nil {
-            backupTasks.removeValue(forKey: destination)?.cancel()
-            performBackup(to: destination, reportFailure: false)
-        }
+        // Quit waits for the local primary. Provider history follows its
+        // normal checkpoint cadence and can resume on the next launch.
         return true
     }
 
-    func emptyTrash() {
-        let removed = library.nodes.filter { $0.isTrashed && $0.kind == .sheet }.map(\.id)
-        guard mutate({ $0.emptyTrash() }) else { return }
+    func emptyTrash(in workbookID: UUID? = nil) {
+        let scope = workbookID.map { library.subtreeIDs(rootID: $0) }
+        let removed = library.nodes.filter { $0.isTrashed && $0.kind == .sheet && (scope?.contains($0.id) ?? true) }.map(\.id)
+        guard mutate({ $0.emptyTrash(in: workbookID) }) else { return }
         for pageID in removed { preferences.removeObject(forKey: zoomKey(for: pageID)) }
-        sheetID = nil
+        if workbookID == nil { sheetID = nil }
     }
 
     func rememberDriveFolder(_ url: URL) { rememberBackupFolder(url, for: .googleDrive) }
 
     func rememberBackupFolder(_ url: URL, for destination: BackupDestination) {
         let access = BackupFolderAccess(url: url)
-        backupTasks.removeValue(forKey: destination)?.cancel()
-        verifiedBackupRevision.removeValue(forKey: destination)
+        let target = HistoryTarget.folder(destination)
+        backupTasks.removeValue(forKey: target)?.cancel()
+        verifiedBackupRevision.removeValue(forKey: target)
         backupAccesses[destination] = access
         if destination == .googleDrive { driveFolder = url; lastBackup = nil }
         else { iCloudFolder = url; lastICloudBackup = nil }
-        preferences.removeObject(forKey: destination.lastBackupKey)
+        preferences.removeObject(forKey: workbookBackupKey(destination))
         backupSessionOnly.remove(destination)
-        backupRetryAfter.removeValue(forKey: destination)
         do {
             preferences.set(try access.bookmark(), forKey: destination.bookmarkKey)
             backupPermissionErrors.removeValue(forKey: destination)
@@ -976,22 +1216,18 @@ final class NotesStore: ObservableObject {
             backupPermissionErrors[destination] = BackupFolderAccess.diagnostic(error)
             errorMessage = "The \(destination.title) folder is connected for this session. Reconnect it after restarting iNotes. \(error.localizedDescription)"
         }
-        if dirty {
-            backupNeedsWrite.insert(destination)
-            backupStatuses[destination] = "Connected. Automatic backups use your saved changes."
-            scheduleBackups()
-        } else {
-            backupNow(to: destination)
-        }
+        backupNeedsWrite.insert(target)
+        backupStatuses[destination] = "Connected. Automatic versions use your saved changes."
+        backupNow(to: destination)
     }
 
     func disconnectDrive() { disconnectBackup(.googleDrive) }
 
     func disconnectBackup(_ destination: BackupDestination) {
-        backupTasks.removeValue(forKey: destination)?.cancel()
-        verifiedBackupRevision.removeValue(forKey: destination)
-        backupNeedsWrite.remove(destination)
-        backupRetryAfter.removeValue(forKey: destination)
+        let target = HistoryTarget.folder(destination)
+        backupTasks.removeValue(forKey: target)?.cancel()
+        verifiedBackupRevision.removeValue(forKey: target)
+        backupNeedsWrite.remove(target)
         backupSessionOnly.remove(destination)
         backupPermissionErrors.removeValue(forKey: destination)
         backupAccesses.removeValue(forKey: destination)
@@ -999,7 +1235,7 @@ final class NotesStore: ObservableObject {
         else { iCloudFolder = nil; lastICloudBackup = nil }
         backupStatuses[destination] = "Not connected"
         preferences.removeObject(forKey: destination.bookmarkKey)
-        preferences.removeObject(forKey: destination.lastBackupKey)
+        preferences.removeObject(forKey: workbookBackupKey(destination))
     }
 
     private func restoreBackupFolders() {
@@ -1008,7 +1244,7 @@ final class NotesStore: ObservableObject {
             do {
                 let restored = try BackupFolderAccess.restore(bookmark)
                 backupAccesses[destination] = restored.access
-                let last = preferences.object(forKey: destination.lastBackupKey) as? Date
+                let last = preferences.object(forKey: workbookBackupKey(destination)) as? Date
                 if destination == .googleDrive { driveFolder = restored.access.url; lastBackup = last }
                 else { iCloudFolder = restored.access.url; lastICloudBackup = last }
                 backupStatuses[destination] = "Folder connected. Cloud upload is managed by \(destination.title)."
@@ -1020,7 +1256,7 @@ final class NotesStore: ObservableObject {
                     }
                 }
                 if last.map({ library.modifiedAt > $0 }) ?? true {
-                    backupNeedsWrite.insert(destination)
+                    backupNeedsWrite.insert(.folder(destination))
                     backupStatuses[destination] = "Automatic backup pending. The provider handles cloud uploading."
                 }
             } catch {
@@ -1037,7 +1273,7 @@ final class NotesStore: ObservableObject {
         let id = try library.create(kind: .sheet, title: "A little space for big ideas", parentID: chapter)
         if var page = library.nodes.first(where: { $0.id == id }) {
             page.strokes = [InkStroke(points: [InkPoint(x: 385, y: 58, pressure: 0.5), InkPoint(x: 397, y: 72, pressure: 0.8), InkPoint(x: 426, y: 39, pressure: 0.6)], colorHex: "#3869B2", width: 3)]
-            page.body = "Welcome to iNotes\n\nA quiet, native home for your notes.\n\n• Organize workbooks into chapters, nested topics, and pages.\n• Type rich text and write over or alongside it with your pen.\n• Use pen, pencil, marker, highlighter, and Text on the same page.\n• Choose dotted, grid, ruled, or blank paper; your choice saves with the page.\n• Find anything with search, or keep a page in Favorites.\n• Auto Save is on by default. In Notebook defaults, turn it off to save changes with Save or ⌘S.\n\nGoogle Drive\nChoose a folder in Google Drive for desktop from the cloud menu. iNotes saves versioned backups there. Import a backup on another device to bring notes across.\n\nKeyboard\n⌘N — New page\n⌘S — Save now\n⌘B / ⌘I — Bold / Italic\n⌘F — Search\n\nMake yourself at home."
+            page.body = "Welcome to iNotes\n\nA quiet, native home for your notes.\n\n• Organize workbooks into chapters, nested topics, and pages.\n• Type rich text and write over or alongside it with your pen.\n• Use pen, pencil, marker, highlighter, and Text on the same page.\n• Choose dotted, grid, ruled, or blank paper; your choice saves with the page.\n• Search by folder name or page tag, or keep a page in Favorites.\n• Auto Save is on by default. In Notebook defaults, turn it off to save changes with Save or ⌘S.\n\nWorkbook history\nOpen Version History to preview a saved version or recover a copy. Connect a folder in Automatic backups to keep a separate history. To move notes to another device, export a library backup and import it there.\n\nKeyboard\n⌘N — New page\n⌘S — Save now\n⌘B / ⌘I — Bold / Italic\n⌘F — Search\n\nMake yourself at home."
             try library.update(page)
         }
     }
@@ -1076,7 +1312,7 @@ extension NotesStore {
             preferences.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
-        let store = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences)
+        let store = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences, backupInterval: .milliseconds(180))
         try store.selectWelcomePageForDiagnostics()
         guard let id = store.selectedSheet?.id else { throw LibraryError.nodeNotFound }
         let reader = LibraryRepository(url: store.libraryURL)
@@ -1128,40 +1364,38 @@ extension NotesStore {
         let folder = root.appendingPathComponent("provider", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store.driveFolder = folder
-        let providerGate = hold(store.backupQueue)
+        let target = HistoryTarget.folder(.googleDrive)
+        let queue = store.historyQueues[target]!
+        let providerGate = hold(queue)
         defer { providerGate.signal() }
-        try check(store.flush(), "The pending edit saves before a scheduled folder backup")
+        try check(store.flush(), "The pending edit saves before a scheduled folder version")
         try wait("A scheduled backup leaves the main loop available while its writer is held") {
-            store.backupStatus(for: .googleDrive) == "Saving backup to folder…"
+            store.backupStatus(for: .googleDrive) == "Saving workbook versions…"
         }
-        let backedUpDate = store.library.modifiedAt
         store.rename(id, to: "Edited during folder backup")
         try check(store.flush(), "Local saves continue while a provider is busy")
         providerGate.signal()
         try wait("The earlier provider write completes") { store.lastBackup != nil }
-        try check(store.lastBackup == backedUpDate && store.backupNeedsWrite.contains(.googleDrive),
-                  "The earlier snapshot cannot mark later folder changes backed up")
-        try check(store.prepareForQuit() && !store.backupNeedsWrite.contains(.googleDrive),
-                  "Quit saves the latest provider revision")
-        let backupDir = store.managedBackupDirectory(for: .googleDrive)!
-        let archives = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
-        let titles = try archives.map { try LibraryArchive.decode(LibraryArchive.read(from: $0)).node(id: id)?.title }
-        try check(titles.contains("Still dirty") && titles.contains("Edited during folder backup"),
-                  "Provider history contains both complete snapshots")
+        try check(store.backupNeedsWrite.contains(target), "The earlier snapshot cannot mark later changes backed up")
+        try wait("The next scheduled checkpoint completes") { !store.backupNeedsWrite.contains(target) }
+        guard let workbook = store.library.roots.first?.id, let history = store.history(for: target) else {
+            throw LibraryError.nodeNotFound
+        }
+        let revisions = try history.revisions(for: workbook)
+        let titles = try revisions.map { try history.restore($0.id, of: workbook).node(id: id)?.title }
+        try check(titles == ["Edited during folder backup", "Still dirty"], "Both verified revisions match their durable receipts")
 
-        let disconnectGate = hold(store.backupQueue)
+        let disconnectGate = hold(queue)
         defer { disconnectGate.signal() }
-        store.lastBackup = nil
         store.rename(id, to: "Disconnected write")
         try check(store.flush(), "A new folder backup can be scheduled")
-        try wait("The second backup is pending on the writer") {
-            store.backupStatus(for: .googleDrive) == "Saving backup to folder…"
+        try wait("The next backup is pending on the writer") {
+            store.backupStatus(for: .googleDrive) == "Saving workbook versions…"
         }
         store.disconnectDrive()
         disconnectGate.signal()
-        store.backupQueue.sync {}
-        try check(try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil).count == archives.count
-                  && store.backupStatus(for: .googleDrive) == "Not connected",
+        queue.sync {}
+        try check(try history.revisions(for: workbook) == revisions && store.backupStatus(for: .googleDrive) == "Not connected",
                   "Disconnect cancels a queued write to the former destination")
 
         var external = try reader.load()!
@@ -1176,6 +1410,7 @@ extension NotesStore {
         // A synchronous flush can then encounter an external edit, and the
         // user's retry owns a new request for the very same local revision.
         let retryStore = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences)
+        retryStore.driveFolder = folder
         retryStore.rename(id, to: "Manual revision")
         retryStore.saveNow()
         retryStore.writer.queue.sync {}
@@ -1185,8 +1420,8 @@ extension NotesStore {
         retryStore.setAutoSaveEnabled(false)
         try check(!retryStore.flush() && retryStore.dirty, "A later external edit blocks explicit flush")
         try check(retryStore.showsUnsavedIndicator(for: id), "A failed current flush keeps its page marked despite an older callback for the same revision")
-        try check(retryStore.lastSaved?.snapshot.node(id: id)?.title == "Manual revision"
-                  && retryStore.backupNeedsWrite.contains(.googleDrive),
+        try check(try LibraryArchive.decode(retryStore.writer.durableArchive()).node(id: id)?.title == "Manual revision"
+                  && retryStore.backupNeedsWrite.contains(.folder(.googleDrive)),
                   "A failed flush retains its preceding successful snapshot for folder backup")
         let retryGate = hold(retryStore.writer.queue)
         defer { retryGate.signal() }
@@ -1209,7 +1444,7 @@ extension NotesStore {
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
         let directory = root.appendingPathComponent("manual-library")
-        let store = NotesStore(directory: directory, preferences: preferences)
+        let store = NotesStore(directory: directory, preferences: preferences, backupInterval: .milliseconds(480))
         try store.selectWelcomePageForDiagnostics()
         guard let id = store.sheetID else { throw LibraryError.nodeNotFound }
         let reader = LibraryRepository(url: store.libraryURL)
@@ -1219,7 +1454,7 @@ extension NotesStore {
         try FileManager.default.createDirectory(at: provider, withIntermediateDirectories: true)
         store.driveFolder = provider
         store.rename(id, to: "Saved before switching off")
-        try check(store.flush() && store.backupTasks[.googleDrive] != nil,
+        try check(store.flush() && store.backupTasks[.folder(.googleDrive)] != nil,
                   "A durable snapshot schedules a backup before the next edit")
         let savedBytes = try LibraryArchive.read(from: store.libraryURL)
         store.rename(id, to: "Pending at switch-off")
@@ -1237,10 +1472,14 @@ extension NotesStore {
         try check(try LibraryArchive.read(from: store.libraryURL) == savedBytes,
                   "The canceled debounce and scene callbacks leave the primary archive byte-for-byte intact")
         try wait("The queued provider backs up the previously saved snapshot") { store.lastBackup != nil }
-        guard let history = store.managedBackupDirectory(for: .googleDrive) else { throw LibraryError.nodeNotFound }
-        let exported = try FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: nil)
-        try check(exported.count == 1 && (try LibraryArchive.read(from: exported[0])) == savedBytes,
-                  "A provider scheduled before the edit copies only the durable snapshot")
+        guard let history = store.history(for: .folder(.googleDrive)),
+              let workbook = store.library.roots.first?.id,
+              let saved = try LibraryArchive.decode(savedBytes).workbookSnapshots(among: [workbook]).first else {
+            throw LibraryError.nodeNotFound
+        }
+        let revisions = try history.revisions(for: workbook)
+        try check(revisions.count == 1 && (try history.restore(revisions[0].id, of: workbook)) == saved.library,
+                  "A provider scheduled before the edit copies only the durable workbook")
         store.disconnectDrive()
         try check(!store.prepareForQuit() && store.dirty && (try LibraryArchive.read(from: store.libraryURL)) == savedBytes,
                   "A quit without the user's Save leaves the unsaved edit in memory")
@@ -1381,63 +1620,45 @@ extension NotesStore {
         let suite = "io.inotes.provider-order.\(UUID())"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let store = NotesStore(directory: root.appendingPathComponent("provider-order-library"), preferences: preferences)
+        let store = NotesStore(directory: root.appendingPathComponent("provider-order-library"), preferences: preferences,
+                               backupInterval: .milliseconds(480))
         try store.selectWelcomePageForDiagnostics()
-        guard let pageID = store.sheetID else { throw LibraryError.nodeNotFound }
+        guard let workbook = store.library.roots.first?.id, let page = store.selectedSheet else { throw LibraryError.nodeNotFound }
         let folder = root.appendingPathComponent("provider-order-folder", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        func snapshots() throws -> [Data] {
-            guard let history = store.managedBackupDirectory(for: .googleDrive) else { throw LibraryError.nodeNotFound }
-            let files = try FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: nil)
-            return try files.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { try LibraryArchive.read(from: $0) }
-        }
-
-        let initial = try LibraryArchive.read(from: store.libraryURL)
-        let connectionGate = hold(store.writer.queue)
-        defer { connectionGate.signal() }
-        store.rename(pageID, to: "Pending when the provider connects")
-        let upcoming = try store.archiveData()
-        store.saveNow()
         store.rememberBackupFolder(folder, for: .googleDrive)
         defer { store.disconnectDrive() }
-        try wait("A newly connected backup folder receives the durable snapshot") { store.lastBackup != nil }
-        try check(store.dirty && (try snapshots()) == [initial],
-                  "Connecting a provider while Auto Save is on backs up only the existing disk version")
-        // Make the ordinary provider interval due without waiting a minute.
-        store.lastBackup = nil
-        connectionGate.signal()
-        try wait("The connected provider follows the completed local save") {
-            !store.dirty && store.lastBackup != nil && store.backupTasks[.googleDrive] == nil
+        try wait("A newly connected destination receives the durable snapshot") { store.lastBackup != nil }
+        guard let history = store.history(for: .folder(.googleDrive)) else { throw LibraryError.nodeNotFound }
+        func titles() throws -> [String] {
+            try history.revisions(for: workbook).compactMap { try history.restore($0.id, of: workbook).node(id: page.id)?.title }
         }
-        try check(try snapshots() == [initial, upcoming], "The newly durable edit advances the provider's history")
 
         store.setAutoSaveEnabled(false)
-        let gate = hold(store.writer.queue)
-        defer { gate.signal() }
-        store.rename(pageID, to: "Earlier local Save")
-        let local = try store.archiveData()
-        store.saveNow()
-        store.rename(pageID, to: "Newer Back up now")
-        let manualBackup = try store.archiveData()
-        store.backupNow(to: .googleDrive)
-        let afterBackup = try snapshots()
-        try check(afterBackup.last == manualBackup && store.dirty,
-                  "Back up now writes the requested newer page without saving it locally")
-        gate.signal()
-        try wait("The earlier local Save completes after the newer Back up now") { store.savingRequest == nil }
-        try check(try LibraryArchive.read(from: store.libraryURL) == local && store.dirty &&
-                  !store.backupNeedsWrite.contains(.googleDrive) && store.backupTasks[.googleDrive] == nil,
-                  "The older local receipt cannot enqueue an automatic backup over the newer explicit backup")
-        try check(try snapshots() == afterBackup, "The newer manual archive remains the latest copy")
+        store.rename(page.id, to: "Unsaved transient edit")
+        store.backupNow(to: .googleDrive, workbookID: workbook)
+        try wait("Manual checkpoint finishes asynchronously") { store.backupTasks[.folder(.googleDrive)] == nil }
+        try check(try titles() == [page.title] && store.dirty, "Manual checkpoint reads only durable changes")
 
-        store.lastBackup = nil
-        store.rename(pageID, to: "New durable revision after Back up now")
-        let newer = try store.archiveData()
-        store.saveNow()
-        try wait("A newer durable revision still reaches the automatic backup destination") {
-            !store.dirty && store.lastBackup != nil && store.backupTasks[.googleDrive] == nil
-        }
-        try check(try snapshots() == afterBackup + [newer], "The next automatic archive advances the manual backup history")
+        store.rename(page.id, to: "Intermediate save")
+        try check(store.flush(), "First edit becomes durable")
+        store.rename(page.id, to: "Final coalesced save")
+        try check(store.flush(), "Second edit becomes durable")
+        try check(try titles() == [page.title], "Intermediate local saves do not produce immediate history writes")
+        try wait("The cadence writes the latest durable checkpoint") { store.backupTasks[.folder(.googleDrive)] == nil }
+        try check(try titles() == ["Final coalesced save", page.title], "The timer coalesces successive durable saves")
+    }
+
+    static func waitForHistoryDiagnostics(_ operation: () -> Bool) throws {
+        try wait("Workbook history task completes", for: operation)
+    }
+
+    func completedHistoryDiagnostics(_ destination: BackupDestination) -> Bool {
+        backupTasks[.folder(destination)] == nil || backupStatus(for: destination).contains("Retrying")
+    }
+
+    func historyDiagnostics(_ destination: BackupDestination) -> WorkbookHistory? {
+        history(for: .folder(destination))
     }
 }
 
@@ -1457,55 +1678,81 @@ enum BackupDiagnostics {
         let google = root.appendingPathComponent("Google", isDirectory: true)
         let cloud = root.appendingPathComponent("iCloud", isDirectory: true)
         for folder in [google, cloud] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let store = NotesStore(directory: root.appendingPathComponent("Library"), preferences: preferences)
+        let store = NotesStore(directory: root.appendingPathComponent("Library"), preferences: preferences,
+                               backupInterval: .milliseconds(450))
+        guard let book = store.library.roots.first?.id else { throw LibraryError.nodeNotFound }
         store.rememberBackupFolder(google, for: .googleDrive)
         store.rememberBackupFolder(cloud, for: .iCloudDrive)
-        try require(store.lastBackup != nil && store.lastICloudBackup != nil, "Both destinations back up immediately after connection")
-        try require(preferences.data(forKey: BackupDestination.googleDrive.bookmarkKey) != nil && preferences.data(forKey: BackupDestination.iCloudDrive.bookmarkKey) != nil, "Both folder permissions persist independently: Google \(store.backupPermissionDiagnostic(for: .googleDrive)); iCloud \(store.backupPermissionDiagnostic(for: .iCloudDrive)); \(store.errorMessage ?? "no bookmark error")")
+        try NotesStore.waitForHistoryDiagnostics { store.lastBackup != nil && store.lastICloudBackup != nil }
+        try require(preferences.data(forKey: BackupDestination.googleDrive.bookmarkKey) != nil
+                    && preferences.data(forKey: BackupDestination.iCloudDrive.bookmarkKey) != nil,
+                    "Folder permissions persist independently")
         if BackupFolderAccess.isKnownNonSandboxed {
             let fallback = try BackupFolderAccess(url: google).bookmark(scopedCreator: { _ in throw CocoaError(.fileReadNoPermission) })
-            try require(BackupFolderAccess.isOrdinaryBookmark(fallback), "A forced scoped failure uses an explicit ordinary bookmark only outside the sandbox")
+            try require(BackupFolderAccess.isOrdinaryBookmark(fallback), "Forced scoped failures use ordinary bookmarks outside the sandbox")
             let restoredFallback = try BackupFolderAccess.restore(fallback)
             let proof = restoredFallback.access.url.appendingPathComponent("ordinary-bookmark-proof.txt")
             try Data("fallback access proof".utf8).write(to: proof, options: .atomic)
-            try require(try String(contentsOf: proof, encoding: .utf8) == "fallback access proof", "The forced ordinary fallback restores real writable folder access")
+            try require(try String(contentsOf: proof, encoding: .utf8) == "fallback access proof", "The fallback restores real writable access")
         }
         let restored = NotesStore(directory: root.appendingPathComponent("Library"), preferences: preferences)
-        try require(restored.driveFolder?.resolvingSymlinksInPath() == google.resolvingSymlinksInPath() && restored.iCloudFolder?.resolvingSymlinksInPath() == cloud.resolvingSymlinksInPath(), "Both folder bookmarks reopen after restarting")
-        guard let googleDirectory = store.managedBackupDirectory(for: .googleDrive),
-              let cloudDirectory = store.managedBackupDirectory(for: .iCloudDrive) else { throw LibraryError.nodeNotFound }
-        try require(restored.managedBackupDirectory(for: .googleDrive)?.resolvingSymlinksInPath() == googleDirectory.resolvingSymlinksInPath(), "Managed history ownership persists after restarting")
-        store.backupNow(to: .googleDrive)
-        try require(try FileManager.default.contentsOfDirectory(at: googleDirectory, includingPropertiesForKeys: nil).count == 1, "Repeated Back up now skips an identical archive")
+        try require(restored.driveFolder?.resolvingSymlinksInPath() == google.resolvingSymlinksInPath()
+                    && restored.iCloudFolder?.resolvingSymlinksInPath() == cloud.resolvingSymlinksInPath(),
+                    "Both folder bookmarks reopen after restarting")
+        guard let googleHistory = store.historyDiagnostics(.googleDrive), let cloudHistory = store.historyDiagnostics(.iCloudDrive) else {
+            throw LibraryError.nodeNotFound
+        }
+        try require(restored.managedBackupDirectory(for: .googleDrive)?.resolvingSymlinksInPath().path
+                    == googleHistory.directory.resolvingSymlinksInPath().path, "Workbook history ownership survives relaunch")
+        store.backupNow(to: .googleDrive, workbookID: book)
+        try NotesStore.waitForHistoryDiagnostics { store.completedHistoryDiagnostics(.googleDrive) }
+        try require(try googleHistory.revisions(for: book).count == 1, "Rechecking a workbook skips identical versions")
+
         try store.selectWelcomePageForDiagnostics()
         guard let sheet = store.selectedSheet else { throw LibraryError.nodeNotFound }
         store.iCloudFolder = root.appendingPathComponent("Unavailable")
-        store.update(sheet.id) { $0.body += "\nAutomatic Google backup survives an unavailable iCloud folder." }
-        try require(store.prepareForQuit(), "An unavailable backup destination does not prevent a successful local quit save")
-        let googleFiles = try FileManager.default.contentsOfDirectory(at: googleDirectory, includingPropertiesForKeys: nil)
-        let cloudFiles = try FileManager.default.contentsOfDirectory(at: cloudDirectory, includingPropertiesForKeys: nil)
-        try require(googleFiles.count == 2 && cloudFiles.count == 1, "Google receives the changed backup independently of iCloud failure")
-        try require(store.backupStatus(for: .iCloudDrive).contains("retrying"), "A failed target advertises its automatic retry")
-        // Filenames may share a timestamp; find the completed archive by content.
-        let contents = try googleFiles.map { try LibraryArchive.decode(LibraryArchive.read(from: $0)) }
-        try require(contents.contains(where: { $0.node(id: sheet.id)?.body == store.library.node(id: sheet.id)?.body }), "The automatic Google archive includes the latest edits")
+        store.update(sheet.id) { $0.body = "A new durable workbook edit" }
+        try require(store.prepareForQuit(), "An offline provider cannot block the primary save")
+        try NotesStore.waitForHistoryDiagnostics { store.backupStatus(for: .iCloudDrive).contains("Retrying") }
+        try NotesStore.waitForHistoryDiagnostics { store.completedHistoryDiagnostics(.googleDrive) }
+        let googleEntries = try googleHistory.revisions(for: book)
+        try require(googleEntries.count == 2 && (try cloudHistory.revisions(for: book)).count == 1,
+                    "One destination succeeding does not change the other history")
+        try require(try googleHistory.restore(googleEntries[0].id, of: book).node(id: sheet.id)?.body == "A new durable workbook edit",
+                    "A folder version restores the exact latest saved page")
         store.iCloudFolder = cloud
         store.backupNow(to: .iCloudDrive)
-        try require(store.backupStatus(for: .iCloudDrive).contains("saved to folder"), "A repaired destination can retry without discarding notes")
-        for index in 0..<9 {
-            store.update(sheet.id) { $0.body = "Rotating backup revision \(index)" }
-            store.backupNow(to: .googleDrive)
+        try NotesStore.waitForHistoryDiagnostics { store.completedHistoryDiagnostics(.iCloudDrive) }
+        try require(try cloudHistory.revisions(for: book).count == 2, "A repaired destination can retry without discarding versions")
+        for index in 0..<22 {
+            store.update(sheet.id) { $0.body = "Rotating workbook version \(index)" }
+            try require(store.flush(), "Checkpoint uses the durable primary")
+            store.backupNow(to: .googleDrive, workbookID: book)
+            try NotesStore.waitForHistoryDiagnostics { store.completedHistoryDiagnostics(.googleDrive) }
         }
-        let rotated = try FileManager.default.contentsOfDirectory(at: googleDirectory, includingPropertiesForKeys: nil)
-        try require(rotated.count == 5, "A burst of same-day edits retains only the five most recent managed archives")
-        try require(try rotated.contains { try LibraryArchive.decode(LibraryArchive.read(from: $0)).node(id: sheet.id)?.body == "Rotating backup revision 8" }, "Rotation preserves the newest complete notes")
-        try require(try FileManager.default.contentsOfDirectory(at: cloudDirectory, includingPropertiesForKeys: nil).count == 2, "Rotating Google history does not prune iCloud history")
+        let retained = try googleHistory.revisions(for: book)
+        try require(retained.count == 20, "Same-day edits retain the twenty most recent versions")
+        try require(try googleHistory.restore(retained[0].id, of: book).node(id: sheet.id)?.body == "Rotating workbook version 21",
+                    "Rotation preserves the newest complete revision")
+        try require(try cloudHistory.revisions(for: book).count <= 20, "Cloud history has independent retention")
         store.disconnectDrive()
         try require(store.driveFolder == nil && store.iCloudFolder == cloud && preferences.data(forKey: BackupDestination.iCloudDrive.bookmarkKey) != nil, "Disconnecting Google preserves iCloud connection and permission")
         store.disconnectBackup(.iCloudDrive)
         restored.disconnectDrive()
         restored.disconnectBackup(.iCloudDrive)
-        return "Backup integration checks passed: independent destinations, bookmarks/ownership on relaunch, duplicate suppression, bounded rotation, latest content, auto-backup on quit, Google fallback, failed-target retry, independent disconnect"
+        return "Workbook history checks passed: independent destinations, bookmarks on relaunch, duplicate suppression, bounded rotation, durable restore, offline provider isolation and retry"
     }
 }
 #endif
+
+private func coordinateWorkbookFolder<T>(_ folder: URL, writing: @escaping () throws -> T) throws -> T {
+    var result: Result<T, Error>?
+    var coordinationError: NSError?
+    NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: folder, options: .forMerging,
+                                                      error: &coordinationError) { _ in
+        result = Result { try writing() }
+    }
+    if let coordinationError { throw coordinationError }
+    guard let result else { throw CocoaError(.fileWriteUnknown) }
+    return try result.get()
+}

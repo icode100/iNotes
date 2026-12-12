@@ -99,7 +99,7 @@ enum MacFileActions {
     static func chooseBackupFolder(_ store: NotesStore, destination: BackupDestination) {
         let panel = NSOpenPanel()
         panel.title = "Auto-save to \(destination.title)"
-        panel.message = "Choose a folder inside \(destination.title) in Finder. Automatic versioned backups start after connecting; the provider uploads them. Import a backup to transfer edits to another device."
+        panel.message = "Choose a folder inside \(destination.title) in Finder. iNotes saves workbook history there and the provider handles uploading. To transfer notes to another device, export a portable library backup."
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -130,7 +130,7 @@ enum MacFileActions {
         panel.allowsMultipleSelection = false
         panel.message = "Import adds a separate copy of the backup. Your existing notes are kept."
         if panel.runModal() == .OK, let url = panel.url {
-            do { store.importArchive(try LibraryArchive.read(from: url)) }
+            do { store.importArchive(try LibraryArchive.read(from: url), selectInLegacyWorkspace: false) }
             catch { store.errorMessage = error.localizedDescription }
         }
     }
@@ -187,6 +187,8 @@ enum MacFileActions {
 struct NotesCommands: Commands {
     @ObservedObject var store: NotesStore
     @ObservedObject var updater: AppUpdater
+    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.workbookWindowCommands) private var workspaceCommands
     var body: some Commands {
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { NativeUndoActions.undo() }
@@ -201,7 +203,14 @@ struct NotesCommands: Commands {
                 .disabled(updater.isConfigured && !updater.canCheckForUpdates)
         }
         CommandGroup(replacing: .newItem) {
-            Button("New Page") { NotificationCenter.default.post(name: .newSheet, object: nil) }.keyboardShortcut("n")
+            Button("New Page") { workspaceCommands?.addPage?() }
+                .keyboardShortcut("n")
+                .disabled(workspaceCommands?.addPage == nil)
+            Button("Workbooks…") { openWindow(id: WorkbookWindow.sceneID) }
+                .keyboardShortcut("o", modifiers: .command)
+            if let createWorkbook = workspaceCommands?.createWorkbook {
+                Button("New Workbook…", action: createWorkbook).keyboardShortcut("n", modifiers: [.command, .shift])
+            }
         }
         CommandGroup(after: .newItem) {
             Divider()
@@ -212,7 +221,9 @@ struct NotesCommands: Commands {
         }
         CommandGroup(after: .textEditing) {
             Divider()
-            Button("Search All Notes") { NotificationCenter.default.post(name: .focusSearch, object: nil) }.keyboardShortcut("f")
+            Button("Search") { workspaceCommands?.focusSearch?() }
+                .keyboardShortcut("f")
+                .disabled(workspaceCommands?.focusSearch == nil)
         }
         CommandGroup(after: .sidebar) {
             Divider()

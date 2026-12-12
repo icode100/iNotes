@@ -52,7 +52,7 @@ final class EquationDisplayView: EquationPlatformView {
         setNeedsLayout()
         #endif
         let fontSize = max(8, min(120, equation.fontSize.isFinite ? equation.fontSize : 24))
-        let colorHex = equation.colorHex.map(theme.resolvedInkHex) ?? theme.textHex
+        let colorHex = equation.colorHex.map(theme.resolvedDrawingHex) ?? theme.textHex
         let signature = RenderSignature(latex: equation.latex, fontSize: fontSize, colorHex: colorHex, theme: theme)
         guard signature != renderSignature else { return }
         renderSignature = signature

@@ -20,15 +20,21 @@ extension EnvironmentValues {
 
 struct NewPageTemplateButtons: View {
     @EnvironmentObject private var store: NotesStore
+    @Environment(\.workbookWorkspace) private var workspace
     let parentID: UUID
 
     var body: some View {
-        Button("Empty page") { store.create(.sheet, parent: parentID, usingTemplate: .blank) }
+        Button("Empty page") { create(.blank) }
         ForEach(store.library.savedPageTemplates) { template in
             Button(template.name) {
-                store.create(.sheet, parent: parentID, usingTemplate: .saved(template.id))
+                create(.saved(template.id))
             }
         }
+    }
+
+    private func create(_ choice: NewPageTemplateChoice) {
+        if let workspace { workspace.addPage(parentID, choice) }
+        else { store.create(.sheet, parent: parentID, usingTemplate: choice) }
     }
 }
 

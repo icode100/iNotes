@@ -217,26 +217,32 @@ final class MacDiagramQuickAdd: NSObject {
 
     func menu(for source: QuickAddSource) -> NSMenu {
         let menu = NSMenu(title: "Add connected object")
-        for (kind, title, symbol) in Self.choices {
+        for (kind, title, symbol, roundedTableCorners) in Self.choices {
             let item = NSMenuItem(title: title, action: #selector(addObject(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = Choice(source: source, kind: kind)
+            item.representedObject = Choice(source: source, kind: kind, roundedTableCorners: roundedTableCorners)
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             menu.addItem(item)
         }
         return menu
     }
 
-    private struct Choice { let source: QuickAddSource; let kind: PageDiagram.Kind }
-    private static let choices: [(PageDiagram.Kind, String, String)] = [
-        (.rectangle, "Rectangle", "rectangle"), (.roundedRectangle, "Rounded rectangle", "capsule"),
-        (.ellipse, "Ellipse", "oval"), (.triangle, "Triangle", "triangle"),
-        (.diamond, "Diamond", "diamond"), (.table, "Table", "tablecells")
+    private struct Choice {
+        let source: QuickAddSource
+        let kind: PageDiagram.Kind
+        let roundedTableCorners: Bool
+    }
+    private static let choices: [(PageDiagram.Kind, String, String, Bool)] = [
+        (.rectangle, "Rectangle", "rectangle", false), (.roundedRectangle, "Rounded rectangle", "capsule", false),
+        (.ellipse, "Ellipse", "oval", false), (.triangle, "Triangle", "triangle", false),
+        (.diamond, "Diamond", "diamond", false), (.table, "Table", "tablecells", false),
+        (.table, "Rounded table", "tablecells", true)
     ]
 
     @objc func addObject(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? Choice else { return }
-        _ = page?.selectionController?.addConnectedObject(from: choice.source, kind: choice.kind)
+        _ = page?.selectionController?.addConnectedObject(from: choice.source, kind: choice.kind,
+                                                          roundedTableCorners: choice.roundedTableCorners)
     }
 }
 
@@ -267,7 +273,7 @@ extension MacPageSelectionController {
     /// Attach both objects before committing so limit failures and Undo cannot
     /// leave a shape without its arrow. A free-ended arrow is completed in place.
     @discardableResult
-    func addConnectedObject(from source: QuickAddSource, kind: PageDiagram.Kind) -> Bool {
+    func addConnectedObject(from source: QuickAddSource, kind: PageDiagram.Kind, roundedTableCorners: Bool = false) -> Bool {
         guard let page, page.inkView.isInputEnabled, !hasPreview, !page.inkView.isDrawing, kind != .connector,
               var sourceFrame = source.frame(on: page) else { return false }
         let arrowIndex = source.kind == nil ? content.diagrams.firstIndex(where: { $0.id == source.id && $0.kind == .connector }) : nil
@@ -298,7 +304,8 @@ extension MacPageSelectionController {
                                  colorHex: page.inkView.colorHex, lineWidth: page.inkView.lineWidth,
                                  linePattern: page.inkView.linePattern, fill: options.fill,
                                  rows: min(PageDiagramLimits.maximumRows, max(1, options.rows)),
-                                 columns: min(PageDiagramLimits.maximumColumns, max(1, options.columns)))
+                                 columns: min(PageDiagramLimits.maximumColumns, max(1, options.columns)),
+                                 roundedTableCorners: kind == .table && roundedTableCorners)
         let end = PageDiagramGeometry.anchorPoint(on: object, side: sides.1)
         let endAttachment = PageDiagramAttachment(targetDiagramID: object.id, side: sides.1, followsTarget: true)
         var next = content

@@ -25,8 +25,11 @@ open dist/iNotes.app
 
 Command line tools can compile the Swift sources. Installer packaging requires
 Xcode's `actool` to compile `Resources/AppIcon.icon`, which contains genuine light
-and dark appearances. The build regenerates its pencil layer from the same native
-vector code as the ICNS fallback. Full Xcode also provides the iPad SDK and simulator.
+and dark appearances. The v2 icon uses a rounded yellow pencil with a black
+stroke on the pearly Aqua tile and a light silver stroke on the deep graphite
+Dark Aqua tile. The native generator supplies the icon artwork and the light
+ICNS fallback. Installer verification requires both compiled Appearance
+stacks. Full Xcode also provides the iPad SDK and simulator.
 
 ## Build an app and drag-to-install DMG
 
@@ -38,9 +41,9 @@ bash scripts/verify-macos.sh
 The build creates:
 
 - `dist/iNotes.app`: native ARM64 app bundle.
-- `dist/iNotes-1.6.1-arm64.dmg`: compressed disk image containing the app, an
+- `dist/iNotes-2.0.0-arm64.dmg`: compressed disk image containing the app, an
   Applications shortcut, and installation instructions.
-- `dist/iNotes-1.6.1-arm64.dmg.sha256`: SHA-256 checksum.
+- `dist/iNotes-2.0.0-arm64.dmg.sha256`: SHA-256 checksum.
 
 Open the disk image and drag iNotes to Applications. The DMG does not install
 background services, kernel extensions, browser runtimes, or privileged helpers.
@@ -48,7 +51,9 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public Mac installer is **v1.6.1 / build 2039**, with last-page restoration and text box placement. [Native run 91](https://github.com/icode100/iNotes/actions/runs/48497742961) · [Signed release run 37](https://github.com/icode100/iNotes/actions/runs/48499678851)
+The v2.0.0 Mac release introduces workbook windows and workbook history. [Release notes](releases/2.0.0.md)
+
+The v1.6.1 build 2039 installer added last-page restoration and text box placement. [Native run 91](https://github.com/icode100/iNotes/actions/runs/48497742961) · [Signed release run 37](https://github.com/icode100/iNotes/actions/runs/48499678851)
 
 Build 2038 cleared the selection when switching page tools.
 Run 36 published the rebuild, then timed out reading back the latest feed.
@@ -368,20 +373,18 @@ enabled. No runtime download is needed for mathematical fonts on either platform
 iCloud Drive and Google Drive connect to independently chosen folders. Bookmarks
 retain folder access where supported, and each destination has its own automatic
 backup schedule, last-success time, retry state, and disconnect action. Google
-backups continue when the iCloud folder is unavailable. The app writes complete,
-versioned `.inotes` files and leaves cloud uploading to the selected provider; it
-does not include CloudKit, a cloud SDK, server credentials, or concurrent-edit
-merging. Real provider uploads and physical-device folder permission behavior
+backups continue when the iCloud folder is unavailable. The selected provider
+handles uploading the version store. Use **Export Library Backup…** for a
+portable `.inotes` archive. Provider uploads and physical-device folder permissions
 require separate verification.
 
 Managed folder backups use a local-library owner ID persisted in preferences,
-separate automatic-history directories, and bounded recent/daily/weekly retention
-with a 500 MiB budget. Cleanup verifies the current archive before removing older
-copies and preserves the newest two valid recovery points. Independent exports,
-legacy root archives and other owners' histories are excluded. Legacy cleanup is
-an explicit review/selection operation with file-identity and content checks;
-large reviews use bounded batches. This changes backup management, not the
-portable archive format, local autosave or provider upload mechanism.
+separate workbook histories, and bounded recent, daily, and monthly retention.
+Each owner shares a 500 MiB storage target across workbooks at a destination.
+History protects the two newest verified recovery points per workbook. Files
+from earlier releases remain in `iNotes Backups`. Legacy cleanup uses explicit
+review and selection, checks file identity and content, and bounds the size of
+each review. See the [workbook history design](V2.md#workbook-preview-implementation).
 
 Archive format 2 preserves positioned rich-text boxes and editable equations.
 The app reads format 1 libraries with empty object arrays and promotes them to
