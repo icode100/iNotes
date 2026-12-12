@@ -1,5 +1,51 @@
 # Validation
 
+## iNotes 2.0.0 — 12 December 2026
+
+### Hosted and public build 2040
+
+[Native run 93](https://github.com/icode100/iNotes/actions/runs/48946618566)
+passed on `d5f41d113c8eaf5baf98930d81c5c8abc0cd59a1`, including the packaged Mac
+checks, iPad simulator compilation, and Rust retention tests on Mac, Linux,
+and Windows. The annotated `v2.0.0` tag identifies that source.
+[Signed release run 38](https://github.com/icode100/iNotes/actions/runs/48947770674)
+passed and published the Mac DMG, checksum, and Sparkle feed.
+
+Independent public downloads passed SHA-256 and Ed25519 verification. The
+latest and versioned feeds were byte-identical and offered 2.0.0/build 2040.
+The public DMG mounted read-only on macOS 27.2.1. The mounted app passed strict
+signing and ARM64 checks, contained both native icon appearances and the Rust
+planner, and passed the disposable persistence and workbook-history checks.
+The DMG contains 38,895,420 bytes. The app contains 53,536,037 regular-file bytes.
+
+| Public artifact | SHA-256 |
+| --- | --- |
+| DMG | `a15108c2c0e4844f82d0efd8fdf294409b1e55d9583b67488625232b168f2468` |
+| App executable | `ae710ff87ad44f7ef5854cb5b326739689feb597d457672e0e4657e21c5de608` |
+| Signed appcast | `88370330c639968734459b0a6a86ba8dc219578a6eaeb25aeb5c8cd6e08695c0` |
+
+The mounted-app log is
+`.build/inotes-v2-qa/public-v2.aJHCu7/mounted-verification.log`.
+
+### Upgrade rehearsal from 1.6.1 build 2039
+
+The released 2039 writer source created a disposable format-8 library with
+two workbooks, eight nodes and one saved page template. A test executable
+using the v2 production `NotesStore` opened that library in place. It retained
+the Auto Save preference and resolved the existing ordinary backup-folder
+bookmark. The first scheduled checkpoint made two workbook revisions each
+on device and in the simulated connected folder. All four restored
+byte-for-byte. The primary, previous local recovery file, and all three v1
+backups kept their original hashes, inodes and modification times. Importing
+an older v1 backup added independent copies.
+
+The rehearsal injected a 260 ms interval to exercise startup scheduling. A
+security-scoped bookmark failed across the two ad hoc test signatures. If
+macOS denies an existing scoped bookmark after an update, reconnecting the
+folder grants fresh access. The rehearsal used disposable data and local
+folders. Its log is
+`.build/inotes-v2-qa/production-upgrade-rehearsal.DMyP8F/upgrade.log`.
+
 ## iNotes v2 workbook preview — 12 December 2026
 
 The isolated ARM64 preview uses its own bundle identifier and disposable

@@ -294,6 +294,13 @@ workspace around preview and restore. Keep the 200 MB installed-app ceiling
 and the 500 MiB managed-history target distinct. A year-end preview is a
 planning goal. Publication still follows the local QA and approval workflow.
 
+The user approved publication of **v2.0.0 / build 2040** on 12 December 2026.
+Native run 93 passed on `d5f41d113c8eaf5baf98930d81c5c8abc0cd59a1`, including
+iPad simulator compilation and portable Rust tests. Signed run 38 published
+the Mac installer and feed from the annotated `v2.0.0` tag. A disposable v1
+upgrade rehearsal and independent public installer verification passed.
+[Build 2040 verification](docs/TESTING.md#inotes-200--12-december-2026)
+
 ## Priorities
 
 - Restore an active page by its stable ID and open its current workbook,
@@ -954,6 +961,7 @@ QA 1 and Native run 82 checked `25a65c77`.
 Run 35 published v1.6.1/build 2037 from `2cbd7872` after Native run 84 passed.
 Run 36 published v1.6.1/build 2038 from `42fee1ac` after Native run 88 passed.
 Run 37 published build 2039 after Native run 91 passed.
+Run 38 published v2.0.0/build 2040 from `d5f41d11` after Native run 93 passed.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -961,7 +969,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (38) should produce build 2040. Recheck the feed and counter
+signed-release run (39) should produce build 2041. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

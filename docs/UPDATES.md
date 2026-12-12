@@ -44,6 +44,13 @@ does not publish a release.
 
 ## Build and sign a local update
 
+**2.0.0 / build 2040** was published on 12 December 2026. The existing signed
+Sparkle channel offers the new Mac version. Independent downloads verified
+the DMG, checksum, both feed URLs, and the mounted app.
+[Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-arm64.dmg) ·
+[Release run 38](https://github.com/icode100/iNotes/actions/runs/48947770674) ·
+[Verification](TESTING.md#hosted-and-public-build-2040)
+
 **1.6.1 / build 2038** clears the selection when the user switches tools.
 The approved source passed the hosted Native checks. Signed run 36 published the
 build-specific installer and checksum and updated the feed on the v1.6.1 release.
@@ -270,10 +277,10 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=1.6.1 BUILD_NUMBER=2038 bash scripts/build-macos.sh
-VERSION=1.6.1 bash scripts/verify-macos.sh
-VERSION=1.6.1 bash scripts/generate-appcast.sh
-VERSION=1.6.1 bash scripts/test-update-signatures.sh
+VERSION=2.0.0 BUILD_NUMBER=2040 bash scripts/build-macos.sh
+VERSION=2.0.0 bash scripts/verify-macos.sh
+VERSION=2.0.0 bash scripts/generate-appcast.sh
+VERSION=2.0.0 bash scripts/test-update-signatures.sh
 ```
 
 The appcast command prepares `dist/update/appcast.xml`. It uses Sparkle's official
@@ -282,7 +289,8 @@ using Apple CryptoKit and the committed public key. It does not upload anything.
 For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
-Signed run 37 published v1.6.1 build 2039. Local packaging defaults to `2.0.0`, build 2040. Hosted releases use the workflow's
+Signed run 37 published v1.6.1 build 2039. Signed run 38 published v2.0.0 build
+2040, which is the local packaging default. Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.
 Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and

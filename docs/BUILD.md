@@ -51,7 +51,9 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The v2.0.0 Mac release introduces workbook windows and workbook history. [Release notes](releases/2.0.0.md)
+The public Mac installer is **v2.0.0 / build 2040**. It introduces workbook
+windows and workbook history. [Apple silicon installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-arm64.dmg) ·
+[Release notes](releases/2.0.0.md) · [Public verification](TESTING.md#hosted-and-public-build-2040)
 
 The v1.6.1 build 2039 installer added last-page restoration and text box placement. [Native run 91](https://github.com/icode100/iNotes/actions/runs/48497742961) · [Signed release run 37](https://github.com/icode100/iNotes/actions/runs/48499678851)
 
