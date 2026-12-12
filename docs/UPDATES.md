@@ -44,6 +44,14 @@ does not publish a release.
 
 ## Build and sign a local update
 
+**2.0.0 / build 2041** is the light-blue icon rebuild. The signed channel
+offers build 2041, and the original build 2040 installer remains available.
+Run 39 timed out during the post-publication feed readback. Independent
+downloads verified both public feeds and the new installer.
+[Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2041-arm64.dmg) ·
+[Release run 39](https://github.com/icode100/iNotes/actions/runs/48955236913) ·
+[Verification](TESTING.md#light-blue-icon-rebuild--build-2041)
+
 **2.0.0 / build 2040** was published on 12 December 2026. The existing signed
 Sparkle channel offers the new Mac version. Independent downloads verified
 the DMG, checksum, both feed URLs, and the mounted app.
@@ -277,7 +285,7 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=2.0.0 BUILD_NUMBER=2040 bash scripts/build-macos.sh
+VERSION=2.0.0 BUILD_NUMBER=2041 bash scripts/build-macos.sh
 VERSION=2.0.0 bash scripts/verify-macos.sh
 VERSION=2.0.0 bash scripts/generate-appcast.sh
 VERSION=2.0.0 bash scripts/test-update-signatures.sh
@@ -290,7 +298,8 @@ For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
 Signed run 37 published v1.6.1 build 2039. Signed run 38 published v2.0.0 build
-2040, which is the local packaging default. Hosted releases use the workflow's
+2040. Signed run 39 published build 2041, which is the local packaging default.
+Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.
 Runs 13, 14 and 15 published 2015, 2016 and 2017. Runs 16 and 17 built 2018 and

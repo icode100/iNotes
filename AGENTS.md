@@ -301,6 +301,15 @@ the Mac installer and feed from the annotated `v2.0.0` tag. A disposable v1
 upgrade rehearsal and independent public installer verification passed.
 [Build 2040 verification](docs/TESTING.md#inotes-200--12-december-2026)
 
+The user approved the light-blue icon rebuild **v2.0.0 / build 2041** on
+12 December 2026 after reviewing its light and dark renders at small sizes.
+Native run 96 passed on `c9a58fbe4bc30fe4ba4053773230342bf7a44d11`. Signed run
+39 published the build-numbered installer and updated the signed feed. The
+run timed out reading back the versioned feed after publication. Independent
+checks verified the installer and both public feeds. The original tag and
+build 2040 installer remain available.
+[Build 2041 verification](docs/TESTING.md#light-blue-icon-rebuild--build-2041)
+
 The v2.0.0 public installer targets Apple silicon Macs. The portable Rust
 crate in `rust/inotes-retention` plans which revisions to keep and accounts
 for shared object bytes. The Mac build links it through a C ABI, and Native
@@ -984,6 +993,7 @@ Run 35 published v1.6.1/build 2037 from `2cbd7872` after Native run 84 passed.
 Run 36 published v1.6.1/build 2038 from `42fee1ac` after Native run 88 passed.
 Run 37 published build 2039 after Native run 91 passed.
 Run 38 published v2.0.0/build 2040 from `d5f41d11` after Native run 93 passed.
+Run 39 published v2.0.0/build 2041 from `c9a58fbe` after Native run 96 passed.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -991,7 +1001,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (39) should produce build 2041. Recheck the feed and counter
+signed-release run (40) should produce build 2042. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

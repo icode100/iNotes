@@ -2,6 +2,38 @@
 
 ## iNotes 2.0.0 — 12 December 2026
 
+### Light-blue icon rebuild — build 2041
+
+The user approved the thinner light-blue pencil with a more defined shoulder
+and a rounded tip after reviewing the native light and dark previews at 256,
+32, and 16 pixels. The earlier draft's Native run 95 was cancelled. The exact
+refinement source `c9a58fbe4bc30fe4ba4053773230342bf7a44d11` passed
+[Native run 96](https://github.com/icode100/iNotes/actions/runs/48953884606),
+including Mac packaging, mounted Mac checks, and iPad simulator compilation.
+
+[Signed release run 39](https://github.com/icode100/iNotes/actions/runs/48955236913)
+published the separate build 2041 installer and signed feed. The workflow
+then timed out after 120 seconds reading back the versioned feed and was
+marked failed. Independent downloads passed checksum and Ed25519 verification.
+The standard latest and versioned feeds returned the same signed bytes and
+offered build 2041. The original v2.0.0 tag still points to build 2040's source
+and its installer checksum is unchanged.
+
+The mounted build passed ARM64, signing, and disposable workbook backup
+checks on macOS 27.2.1. The adaptive asset catalog contained both Aqua and
+Dark Aqua icon stacks. The ICNS light fallback matched the approved local
+preview's blue silhouette and pencil color at 1024 and 32 pixels. The DMG
+contains 38,728,349 bytes and the app contains 53,317,711 regular-file bytes.
+
+| Public artifact | SHA-256 |
+| --- | --- |
+| DMG | `39c12bc0514f88297b95e20f450553b4beb7beecf11c7b343f0a9b8b9aea44bd` |
+| App executable | `47aad37c25374fd4b3f5f2f5f3d0cde01097757f675e5e4a6e305ce0642a05d2` |
+| Signed appcast | `357358a54b2dcc7b418444eb44b5b7a1cc75ed6c33b73512c65a83bf8f187c5f` |
+
+The mounted-app log is
+`.build/inotes-v2-qa/public-v2-blue.d3onjo/mounted-verification.log`.
+
 ### Hosted and public build 2040
 
 [Native run 93](https://github.com/icode100/iNotes/actions/runs/48946618566)
