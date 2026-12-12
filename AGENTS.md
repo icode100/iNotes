@@ -301,6 +301,14 @@ the Mac installer and feed from the annotated `v2.0.0` tag. A disposable v1
 upgrade rehearsal and independent public installer verification passed.
 [Build 2040 verification](docs/TESTING.md#inotes-200--12-december-2026)
 
+The v2.0.0 public installer targets Apple silicon Macs. The portable Rust
+crate in `rust/inotes-retention` plans which revisions to keep and accounts
+for shared object bytes. The Mac build links it through a C ABI, and Native
+run 93 passed the Rust tests on Windows and Linux. Swift owns the archive
+format, version-store file operations, scheduling, and native editor. The
+iPad simulator build uses the Swift retention implementation. Windows and
+Linux desktop clients and installers are deferred until requested.
+
 ## Priorities
 
 - Restore an active page by its stable ID and open its current workbook,
@@ -832,14 +840,28 @@ passed. See `docs/TESTING.md` for actual checks and remaining limits. The
 isolated QA app uses a separate bundle identity, QA build 1, temporary notes,
 and a disconnected updater. Do not use computer control or interactive UI automation.
 
-Google Drive and iCloud Drive integration writes versioned `.inotes` folder backups.
-Providers upload those files; iNotes does not provide CloudKit or bidirectional
-conflict merging. A successful folder write does not prove cloud delivery.
-Keep destinations, failures, retries, and connection state independent. Imported
-backups add separate copies. Local note/attachment data is not app-level encrypted.
+In v2, device history lives beside the local library, and each connected
+Google Drive or iCloud Drive folder has an independent history under
+`iNotes Workbook History/<library owner UUID>`. While iNotes is open, a
+two-minute timer coalesces saved changes for each pending destination.
+Checkpoints use the latest durable local save. Identical workbook contents
+reuse the existing version. Quit finishes the local save, and iNotes can
+resume pending history work at the next launch. Keep destination status,
+failures, permissions and retries independent. The folder providers handle
+upload. Verify cloud delivery separately from successful local writes.
+Folder history uses one writer per library owner. CloudKit sync and
+bidirectional conflict merging are outside the current backup design. Local
+notes and attachments use storage without app-level encryption.
 
-The following retention rules describe published v1.6.1 build 2039. For the
-unpublished QA baseline and proposed v2 policy, consult [the v2 brief](docs/V2.md).
+V2 keeps up to 20 recent revisions per workbook and one available revision
+per completed UTC period for the last 10 days and 12 months. The 500 MiB
+target is shared across the library's workbooks at each destination. Protect
+the two newest verified revisions per workbook and warn if protected or
+unavailable files keep history above target. Older `.inotes` archives remain
+importable as copies. See [the v2 brief](docs/V2.md) for recovery and storage
+details.
+
+The following retention rules describe published v1.6.1 build 2039.
 Managed backups live in `iNotes Backups/Automatic-<local-library owner UUID>`.
 Automatic writes and Back up now share retention (latest 5, up to 7 UTC daily and
 4 UTC weekly copies, 500 MiB); independent exports are permanent. Never prune
