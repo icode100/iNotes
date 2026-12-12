@@ -159,11 +159,17 @@ public enum PageTheme: String, CaseIterable, Sendable {
     }
 
     /// Brush strokes use their selected color on every paper. Other strokes
-    /// adapt for contrast, including explicitly selected black on dark paper.
+    /// adapt for contrast, including black on dark paper and white on light paper.
     public func resolvedStrokeHex(_ canonical: String, style: InkStyle) -> String {
+        if isDark && style != .marker { return resolvedInkHex(canonical) }
+        guard let rgb = RGB(hex: canonical) else { return textHex }
+        let normalized = rgb.hex
         // The stored marker style is the Brush tool.
-        if style == .marker { return RGB(hex: canonical)?.hex ?? textHex }
-        return resolvedInkHex(canonical)
+        guard style != .marker else { return normalized }
+        let nearWhiteNeutral = rgb.lightness >= 0.85 && rgb.maximum - rgb.minimum < 0.06
+        // Some older strokes store the dark paper foreground as their ink color.
+        if nearWhiteNeutral || normalized == Self.vintageBlack.textHex { return "#000000" }
+        return normalized
     }
 
     private func resolveInkHex(_ canonical: String, preserveBlack: Bool) -> String {

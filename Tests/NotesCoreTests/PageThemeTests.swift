@@ -130,14 +130,22 @@ final class PageThemeTests: XCTestCase {
         let black = "#000000"
         let graphite = "#30343B"
         let navy = "#102040"
+        let paleInk = ["#FFFFFF", "#EDF1F5", "#F0E7D5"]
+        let paleBlue = "#9CC5FF"
         for theme in PageTheme.allCases {
             XCTAssertEqual(theme.resolvedDrawingHex(black), black)
+            XCTAssertEqual(theme.resolvedDrawingHex("#FFFFFF"), "#FFFFFF")
             for style in InkStyle.allCases {
                 let isAdaptive = style != .marker && theme.isDark
                 XCTAssertEqual(theme.resolvedStrokeHex(black, style: style), isAdaptive ? theme.textHex : black)
                 XCTAssertEqual(theme.resolvedStrokeHex("#000", style: style), isAdaptive ? theme.textHex : black)
                 XCTAssertEqual(theme.resolvedStrokeHex(graphite, style: style), isAdaptive ? theme.textHex : graphite)
                 XCTAssertEqual(theme.resolvedStrokeHex(navy, style: style), isAdaptive ? theme.resolvedInkHex(navy) : navy)
+                for color in paleInk {
+                    let displayed = style != .marker && !theme.isDark ? black : color
+                    XCTAssertEqual(theme.resolvedStrokeHex(color, style: style), displayed)
+                }
+                XCTAssertEqual(theme.resolvedStrokeHex(paleBlue, style: style), paleBlue)
             }
         }
         let points = [InkPoint(x: 12, y: 20), InkPoint(x: 32, y: 20)]
@@ -173,10 +181,10 @@ final class PageThemeTests: XCTestCase {
     func testThemeResolutionNeverRewritesArchivedStrokes() throws {
         var library = NoteLibrary.sample()
         var note = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
-        note.strokes = (palette + ["#000000"]).enumerated().map { index, hex in
+        note.strokes = (palette + ["#000000", "#FFFFFF", "#EDF1F5", "#F0E7D5"]).enumerated().map { index, hex in
             InkStroke(points: [InkPoint(x: Double(index * 10), y: 20, pressure: 0.7)], colorHex: hex, style: .pen)
         }
-        note.strokes.append(InkStroke(points: [InkPoint(x: 5, y: 40)], colorHex: "#000000", style: .marker))
+        note.strokes.append(InkStroke(points: [InkPoint(x: 5, y: 40)], colorHex: "#FFFFFF", style: .marker))
         try library.update(note)
         let before = try LibraryArchive.encode(library)
         for _ in 0..<20 {

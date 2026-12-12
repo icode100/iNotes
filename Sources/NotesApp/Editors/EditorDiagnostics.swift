@@ -1147,7 +1147,9 @@ enum EditorDiagnostics {
         let selectedBlack = InkColors.canonicalHex(Color(hex: "#000000"))
         let blackPen = InkStroke(points: [InkPoint(x: 100, y: 220), InkPoint(x: 300, y: 220)], colorHex: selectedBlack, width: 6)
         let blackBrush = InkStroke(points: [InkPoint(x: 100, y: 260), InkPoint(x: 300, y: 260)], colorHex: selectedBlack, width: 6, style: .marker)
-        let canonicalThemeStrokes = [graphiteStroke, blackPen, blackBrush]
+        let whitePen = InkStroke(points: [InkPoint(x: 100, y: 300), InkPoint(x: 300, y: 300)], colorHex: "#FFFFFF", width: 6)
+        let whiteBrush = InkStroke(points: [InkPoint(x: 100, y: 340), InkPoint(x: 300, y: 340)], colorHex: "#FFFFFF", width: 6, style: .marker)
+        let canonicalThemeStrokes = [graphiteStroke, blackPen, blackBrush, whitePen, whiteBrush]
         guard let darkPNG = InkExport.png(strokes: canonicalThemeStrokes, paper: .blank, theme: .dark),
               let darkBitmap = NSBitmapImageRep(data: darkPNG),
               let lightPNG = InkExport.png(strokes: canonicalThemeStrokes, paper: .blank, theme: .light),
@@ -1178,6 +1180,12 @@ enum EditorDiagnostics {
         try check(lowestRed(darkBitmap, x: 200, y: 260) < darkPaperRed * 0.2
                   && lowestRed(lightBitmap, x: 200, y: 260) < 0.1,
                   "explicit black Brush renders black on dark and light paper")
+        try check(strongestRed(darkBitmap, x: 200, y: 300) > 0.9
+                  && lowestRed(lightBitmap, x: 200, y: 300) < 0.1,
+                  "saved white Pen renders white on dark paper and black on light paper")
+        try check(strongestRed(darkBitmap, x: 200, y: 340) > 0.9
+                  && lowestRed(lightBitmap, x: 200, y: 340) > 0.9,
+                  "saved white Brush renders white on dark and light paper")
         let lightPaperRed = red(lightGridBitmap, x: 45, y: 45)
         let lightRuleRed = brightness(lightGridBitmap, x: 28, y: 45)
         let darkRuleRed = strongestRed(darkGridBitmap, x: 28, y: 45)
