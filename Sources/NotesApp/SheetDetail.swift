@@ -1436,7 +1436,14 @@ struct SheetDetail: View {
         let isCurrent = !hasSelection && inkColor.uppercased() == choice.hex
         let usesTextColor = !hasSelection && inkTool == .text
         let label = hasSelection ? "Recolor selection " + choice.name : choice.name + (usesTextColor ? " text" : " ink")
-        let displayed = usesTextColor ? pageTheme.resolvedInkHex(choice.hex) : pageTheme.resolvedDrawingHex(choice.hex)
+        let displayed: String
+        if usesTextColor {
+            displayed = pageTheme.resolvedInkHex(choice.hex)
+        } else if !hasSelection, let style = inkTool.strokeStyle {
+            displayed = pageTheme.resolvedStrokeHex(choice.hex, style: style)
+        } else {
+            displayed = pageTheme.resolvedDrawingHex(choice.hex)
+        }
         return Button {
             chooseColor(choice.hex, inkOnly: inPalette && handwritingOnly)
             if inPalette { showInkColors = false }

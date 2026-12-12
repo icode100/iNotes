@@ -1143,9 +1143,15 @@ enum EditorDiagnostics {
                   "vintage paper renders off-white independently of the system appearance")
         // Theme rendering is a view transformation: all original pen colors,
         // geometry, and undo snapshots stay canonical when the paper changes.
-        let canonicalThemeStrokes = [InkStroke(points: [InkPoint(x: 100, y: 180), InkPoint(x: 300, y: 180)], colorHex: "#30343B", width: 6)]
+        let graphiteStroke = InkStroke(points: [InkPoint(x: 100, y: 180), InkPoint(x: 300, y: 180)], colorHex: "#30343B", width: 6)
+        let selectedBlack = InkColors.canonicalHex(Color(hex: "#000000"))
+        let blackPen = InkStroke(points: [InkPoint(x: 100, y: 220), InkPoint(x: 300, y: 220)], colorHex: selectedBlack, width: 6)
+        let blackBrush = InkStroke(points: [InkPoint(x: 100, y: 260), InkPoint(x: 300, y: 260)], colorHex: selectedBlack, width: 6, style: .marker)
+        let canonicalThemeStrokes = [graphiteStroke, blackPen, blackBrush]
         guard let darkPNG = InkExport.png(strokes: canonicalThemeStrokes, paper: .blank, theme: .dark),
               let darkBitmap = NSBitmapImageRep(data: darkPNG),
+              let lightPNG = InkExport.png(strokes: canonicalThemeStrokes, paper: .blank, theme: .light),
+              let lightBitmap = NSBitmapImageRep(data: lightPNG),
               let darkGridPNG = InkExport.png(strokes: [], paper: .grid, theme: .dark),
               let darkGridBitmap = NSBitmapImageRep(data: darkGridPNG),
               let lightGridPNG = InkExport.png(strokes: [], paper: .grid, theme: .light),
@@ -1160,19 +1166,18 @@ enum EditorDiagnostics {
         func strongestRed(_ bitmap: NSBitmapImageRep, x: Int, y: Int) -> Double {
             max(red(bitmap, x: x, y: y), red(bitmap, x: x, y: bitmap.pixelsHigh - y - 1))
         }
+        func lowestRed(_ bitmap: NSBitmapImageRep, x: Int, y: Int) -> Double {
+            min(red(bitmap, x: x, y: y), red(bitmap, x: x, y: bitmap.pixelsHigh - y - 1))
+        }
         let darkPaperRed = red(darkBitmap, x: 900, y: 900)
         try check(darkPaperRed < 0.2, "dark page exports a dark paper background")
         try check(strongestRed(darkBitmap, x: 200, y: 180) > 0.75, "canonical dark pen renders light and readable on dark paper")
-        let selectedBlack = InkColors.canonicalHex(Color(hex: "#000000"))
-        let blackStroke = InkStroke(points: canonicalThemeStrokes[0].points, colorHex: selectedBlack, width: 6)
-        guard let darkBlackPNG = InkExport.png(strokes: [blackStroke], paper: .blank, theme: .dark),
-              let darkBlackBitmap = NSBitmapImageRep(data: darkBlackPNG) else {
-            throw Failure(description: "Cannot export literal black ink on dark paper")
-        }
-        let blackPixel = min(red(darkBlackBitmap, x: 200, y: 180),
-                             red(darkBlackBitmap, x: 200, y: darkBlackBitmap.pixelsHigh - 181))
-        try check(selectedBlack == "#000000" && blackPixel < darkPaperRed * 0.2,
-                  "explicit black selected through the picker renders black on dark paper")
+        try check(selectedBlack == "#000000" && strongestRed(darkBitmap, x: 200, y: 220) > 0.75
+                  && lowestRed(lightBitmap, x: 200, y: 220) < 0.1,
+                  "explicit black Pen adapts to dark paper and renders black on light paper")
+        try check(lowestRed(darkBitmap, x: 200, y: 260) < darkPaperRed * 0.2
+                  && lowestRed(lightBitmap, x: 200, y: 260) < 0.1,
+                  "explicit black Brush renders black on dark and light paper")
         let lightPaperRed = red(lightGridBitmap, x: 45, y: 45)
         let lightRuleRed = brightness(lightGridBitmap, x: 28, y: 45)
         let darkRuleRed = strongestRed(darkGridBitmap, x: 28, y: 45)
@@ -1183,7 +1188,7 @@ enum EditorDiagnostics {
         page.theme = .dark
         try check(page.inkView.theme == .dark && page.paperView.theme == .dark, "shared page applies the same theme to ink and paper")
         page.theme = .light
-        try check(page.inkView.strokes == canonicalThemeStrokes && canonicalThemeStrokes[0].colorHex == "#30343B", "switching paper themes preserves canonical ink data")
+        try check(page.inkView.strokes == canonicalThemeStrokes, "switching paper themes preserves canonical ink data")
         guard let themedPagePNG = UnifiedPageExport.png(text: "Shared dark page", rtfData: nil, strokes: canonicalThemeStrokes, paper: .grid, theme: .dark),
               let themedPageBitmap = NSBitmapImageRep(data: themedPagePNG) else { throw Failure(description: "Cannot export themed shared page") }
         try check(red(themedPageBitmap, x: 900, y: 900) < 0.2, "combined page PNG preserves the selected dark theme")

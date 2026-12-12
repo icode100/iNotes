@@ -1,7 +1,11 @@
 import SwiftUI
 import NotesCore
 
-enum InkTool: String, CaseIterable { case text, textBox, select, lasso, diagram, pen, line, pencil, marker, highlighter, eraser }
+enum InkTool: String, CaseIterable {
+    case text, textBox, select, lasso, diagram, pen, line, pencil, marker, highlighter, eraser
+
+    var strokeStyle: InkStyle? { self == .line ? .pen : InkStyle(rawValue: rawValue) }
+}
 enum InkPaper: String, CaseIterable { case blank, ruled, dotted, grid }
 
 enum InkSmoothing {
@@ -333,7 +337,7 @@ enum InkRenderer {
 
     private static func draw(_ stroke: InkStroke, theme: PageTheme, segments: Range<Int>? = nil) {
         guard let first = stroke.points.first, first.x.isFinite, first.y.isFinite else { return }
-        let inkColor = color(theme.resolvedDrawingHex(stroke.colorHex))
+        let inkColor = color(theme.resolvedStrokeHex(stroke.colorHex, style: stroke.style))
         let highlighterAlpha: CGFloat = theme.isDark ? 0.36 : 0.25
         let baseWidth = (stroke.width.isFinite ? max(0.5, min(100, stroke.width)) : 2.5) * stroke.style.widthMultiplier
         if stroke.points.count == 1 {
@@ -586,7 +590,7 @@ final class InkDocumentView: NSView {
             isLineGesture = tool == .line
             let start = isLineGesture ? InkLineGeometry.fixedWidthPoint(point) : point
             activeStroke = InkStroke(points: [start], colorHex: colorHex, width: lineWidth,
-                                     style: InkStyle(rawValue: tool.rawValue) ?? .pen,
+                                     style: tool.strokeStyle ?? .pen,
                                      linePattern: tool == .line ? linePattern : .solid)
             if let activeStroke, let dot = InkRenderer.bounds(of: activeStroke) {
                 setNeedsDisplay(dot.insetBy(dx: -8, dy: -8))
@@ -772,11 +776,11 @@ enum InkTipCursor {
         case .textBox, .lasso, .diagram, .eraser: return .crosshair
         default: break
         }
-        let style = InkStyle(rawValue: tool.rawValue) ?? .pen
+        let style = tool.strokeStyle ?? .pen
         let zoom = magnification.isFinite ? max(0.25, min(4, magnification)) : 1
         let nib = width.isFinite ? max(0.5, min(30, width)) : 2.5
         let diameter = max(2, nib * style.widthMultiplier * Double(zoom))
-        let resolved = theme.resolvedDrawingHex(colorHex)
+        let resolved = theme.resolvedStrokeHex(colorHex, style: style)
         let key = "\(tool.rawValue)|\(resolved)|\(theme.rawValue)|\(diameter)"
         if let index = entries.firstIndex(where: { $0.key == key }) {
             let entry = entries.remove(at: index); entries.append(entry); return entry.cursor

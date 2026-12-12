@@ -126,20 +126,26 @@ final class PageThemeTests: XCTestCase {
         XCTAssertEqual(PageTheme.dark.resolvedInkHex("#202020"), PageTheme.dark.textHex)
     }
 
-    func testBlackDrawingInkIsLiteralOnEveryPaper() throws {
+    func testStrokeInkAdaptsExceptBrush() throws {
         let black = "#000000"
         let graphite = "#30343B"
+        let navy = "#102040"
         for theme in PageTheme.allCases {
             XCTAssertEqual(theme.resolvedDrawingHex(black), black)
-            XCTAssertEqual(theme.resolvedDrawingHex("#000"), black)
-            XCTAssertEqual(theme.canonicalInkHex(theme.resolvedDrawingHex(black)), black)
-            XCTAssertEqual(theme.resolvedDrawingHex(graphite), theme.isDark ? theme.textHex : graphite)
-            XCTAssertEqual(theme.resolvedDrawingHex("#102040"), theme.resolvedInkHex("#102040"))
+            for style in InkStyle.allCases {
+                let isAdaptive = style != .marker && theme.isDark
+                XCTAssertEqual(theme.resolvedStrokeHex(black, style: style), isAdaptive ? theme.textHex : black)
+                XCTAssertEqual(theme.resolvedStrokeHex("#000", style: style), isAdaptive ? theme.textHex : black)
+                XCTAssertEqual(theme.resolvedStrokeHex(graphite, style: style), isAdaptive ? theme.textHex : graphite)
+                XCTAssertEqual(theme.resolvedStrokeHex(navy, style: style), isAdaptive ? theme.resolvedInkHex(navy) : navy)
+            }
         }
-        let stroke = InkStroke(points: [InkPoint(x: 12, y: 20), InkPoint(x: 32, y: 20)], colorHex: black)
-        let clipboard = PageClipboardPayload(strokes: [stroke])
+        let points = [InkPoint(x: 12, y: 20), InkPoint(x: 32, y: 20)]
+        let strokes = [InkStroke(points: points, colorHex: black),
+                       InkStroke(points: points, colorHex: black, style: .marker)]
+        let clipboard = PageClipboardPayload(strokes: strokes)
         let pasted = try PageClipboardPayload.decodeValidated(JSONEncoder().encode(clipboard))
-        XCTAssertEqual(pasted.strokes, [stroke])
+        XCTAssertEqual(pasted.strokes, strokes)
     }
 
     func testCustomDarkHuesLightenButBrightColorsStayUnchanged() {
@@ -170,12 +176,13 @@ final class PageThemeTests: XCTestCase {
         note.strokes = (palette + ["#000000"]).enumerated().map { index, hex in
             InkStroke(points: [InkPoint(x: Double(index * 10), y: 20, pressure: 0.7)], colorHex: hex, style: .pen)
         }
+        note.strokes.append(InkStroke(points: [InkPoint(x: 5, y: 40)], colorHex: "#000000", style: .marker))
         try library.update(note)
         let before = try LibraryArchive.encode(library)
         for _ in 0..<20 {
             for stroke in note.strokes {
                 for theme in PageTheme.allCases {
-                    _ = theme.resolvedDrawingHex(stroke.colorHex)
+                    _ = theme.resolvedStrokeHex(stroke.colorHex, style: stroke.style)
                 }
             }
         }

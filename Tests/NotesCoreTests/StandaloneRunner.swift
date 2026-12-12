@@ -205,7 +205,7 @@ struct StandaloneTestRunner {
             ("legacy protected-copy replacement stops cleanup", legacyCleanup, legacyCleanup.testProtectedLegacyReplacementStopsCleanupAndReportsActualPartialCount),
             ("theme text and ink contrast", themes, themes.testDefaultTextAndDarkInkContrast),
             ("theme palette storage roundtrip", themes, themes.testKnownPaletteRoundTripsBetweenDisplayAndStorage),
-            ("theme preserves literal black drawing ink", themes, themes.testBlackDrawingInkIsLiteralOnEveryPaper),
+            ("theme adapts writing ink and preserves literal Brush colors", themes, themes.testStrokeInkAdaptsExceptBrush),
             ("theme custom hue resolution", themes, themes.testCustomDarkHuesLightenButBrightColorsStayUnchanged),
             ("theme input normalization", themes, themes.testHexNormalizationAndInvalidInputHaveReadableFallbacks),
             ("theme archive color preservation", themes, themes.testThemeResolutionNeverRewritesArchivedStrokes),

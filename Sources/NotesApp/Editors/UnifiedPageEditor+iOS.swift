@@ -107,7 +107,13 @@ struct UnifiedPageEditor: UIViewRepresentable {
         private var lastData: Data?
         private var lastStrokes: [InkStroke] = []
         private var expectedDrawingData: Data?
-        private var toolConfiguration: String?
+        private struct ToolbarInkConfiguration: Equatable {
+            let tool: InkTool
+            let colorHex: String
+            let lineWidth: Double
+        }
+        private var toolConfiguration: (toolbar: ToolbarInkConfiguration, theme: PageTheme)?
+        private var pickerInk: PKInkingTool?
         private var previousTool: InkTool?
         private enum NativeHistorySource: Equatable { case body, ink, textBox(UUID) }
         private var lastNativeHistorySource: NativeHistorySource?
@@ -168,6 +174,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             lastNativeHistorySource = nil
             lastNativeHistoryManager = nil
             lastNativeHistoryOwnerID = nil
+            toolConfiguration = nil
             self.view = view
             selection.page = view.page
             view.page.selectionView.controller = selection
@@ -391,6 +398,7 @@ struct UnifiedPageEditor: UIViewRepresentable {
             guard view.window != nil else { pendingFocus = tool; return }
             pendingFocus = nil
             let page = view.page
+            configureTool(on: page.canvas, theme: appliedTheme ?? parent.theme, tool: tool)
             selection.dismissTemporarySelection()
             page.textToolSelected = tool == .text
             page.selectionEnabled = tool == .select || tool == .lasso
@@ -419,7 +427,6 @@ struct UnifiedPageEditor: UIViewRepresentable {
                 page.selectionView.becomeFirstResponder()
             } else {
                 page.endEditing(true)
-                configureTool(on: page.canvas, theme: appliedTheme ?? parent.theme, tool: tool)
                 picker.setVisible(true, forFirstResponder: page.canvas)
                 page.canvas.becomeFirstResponder()
                 page.canvas.undoManager?.levelsOfUndo = 50
@@ -428,11 +435,17 @@ struct UnifiedPageEditor: UIViewRepresentable {
 
         private func configureTool(on canvas: PKCanvasView, theme: PageTheme, tool requestedTool: InkTool? = nil) {
             let tool = requestedTool ?? parent.tool
-            let configuration = "\(tool.rawValue)|\(parent.colorHex)|\(parent.lineWidth)|\(theme.rawValue)"
-            guard configuration != toolConfiguration else { return }
-            toolConfiguration = configuration
+            let toolbar = ToolbarInkConfiguration(tool: tool, colorHex: parent.colorHex, lineWidth: parent.lineWidth)
+            let toolbarChanged = toolbar != toolConfiguration?.toolbar
+            guard toolbarChanged || theme != toolConfiguration?.theme else { return }
+            toolConfiguration = (toolbar, theme)
+            if toolbarChanged { pickerInk = nil }
+            if let pickerInk {
+                applyPickerInk(pickerInk, on: canvas, theme: theme)
+                return
+            }
             let canonical = UIColor(noteHex: parent.colorHex)
-            let color = UIColor(noteHex: theme.resolvedDrawingHex(parent.colorHex))
+            let color = UIColor(noteHex: theme.resolvedStrokeHex(parent.colorHex, style: tool.strokeStyle ?? .pen))
             configuredCanonicalInk = canonical
             configuredDisplayInk = color
             let width = max(0.5, min(30, parent.lineWidth))
@@ -447,16 +460,32 @@ struct UnifiedPageEditor: UIViewRepresentable {
         }
 
         func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {
-            guard !adjustingPicker, let view, let selected = toolPicker.selectedTool as? PKInkingTool else { return }
-            let theme = appliedTheme ?? parent.theme
-            let canonical = UIColor(noteHex: theme.canonicalInkHex(ThemeTextAttributes.hex(selected.color)))
-                .withAlphaComponent(selected.color.cgColor.alpha)
-            let displayed = UIColor(noteHex: theme.resolvedDrawingHex(canonical.noteHex))
-                .withAlphaComponent(selected.color.cgColor.alpha)
-            configuredCanonicalInk = canonical
+            guard !adjustingPicker, let view else { return }
+            guard let selected = toolPicker.selectedTool as? PKInkingTool else {
+                pickerInk = nil
+                return
+            }
+            selectPickerInk(selected, on: view.page.canvas)
+        }
+
+        private func selectPickerInk(_ selected: PKInkingTool, on canvas: PKCanvasView) {
+            // The picker supplies light-trait colors. Preserve that selection
+            // before projecting it, since Black and Graphite can display alike.
+            let alpha = selected.color.cgColor.alpha
+            let canonical = UIColor(noteHex: ThemeTextAttributes.hex(selected.color)).withAlphaComponent(alpha)
+            let ink = PKInkingTool(selected.inkType, color: canonical, width: selected.width)
+            pickerInk = ink
+            applyPickerInk(ink, on: canvas, theme: appliedTheme ?? parent.theme)
+        }
+
+        private func applyPickerInk(_ ink: PKInkingTool, on canvas: PKCanvasView, theme: PageTheme) {
+            let style = PortableInkConverter.style(for: PKInk(ink.inkType, color: ink.color))
+            let displayed = UIColor(noteHex: theme.resolvedStrokeHex(ink.color.noteHex, style: style))
+                .withAlphaComponent(ink.color.cgColor.alpha)
+            configuredCanonicalInk = ink.color
             configuredDisplayInk = displayed
             adjustingPicker = true
-            view.page.canvas.tool = PKInkingTool(selected.inkType, color: displayed, width: selected.width)
+            canvas.tool = PKInkingTool(ink.inkType, color: displayed, width: ink.width)
             adjustingPicker = false
         }
 
@@ -587,7 +616,9 @@ struct UnifiedPageEditor: UIViewRepresentable {
             path.move(to: CGPoint(x: start.x, y: start.y))
             path.addLine(to: CGPoint(x: snapped.x, y: snapped.y))
             let ink = canvas.tool as? PKInkingTool
-            linePreview.strokeColor = (ink?.color ?? UIColor(noteHex: parent.colorHex)).cgColor
+            let theme = appliedTheme ?? parent.theme
+            let canonicalHex = configuredCanonicalInk?.noteHex ?? parent.colorHex
+            linePreview.strokeColor = UIColor(noteHex: theme.resolvedStrokeHex(canonicalHex, style: .pen)).cgColor
             let width = straightLineWidth(for: ink)
             linePreview.lineWidth = CGFloat(width)
             linePreview.lineDashPattern = parent.linePattern == .solid ? nil : parent.linePattern.dashLengths(width: width).map { NSNumber(value: $0) }
@@ -603,12 +634,16 @@ struct UnifiedPageEditor: UIViewRepresentable {
             guard hypot(end.x - start.x, end.y - start.y) >= 0.5 else { return }
             let selectedInk = canvas.tool as? PKInkingTool
             let points = [InkLineGeometry.fixedWidthPoint(start), InkLineGeometry.fixedWidthPoint(end)]
-            let portable = InkStroke(points: points, colorHex: (selectedInk?.color ?? UIColor(noteHex: parent.colorHex)).noteHex,
+            let canonicalHex = configuredCanonicalInk?.noteHex ?? parent.colorHex
+            let portable = InkStroke(points: points, colorHex: canonicalHex,
                                      width: straightLineWidth(for: selectedInk), style: .pen, linePattern: parent.linePattern)
             do {
                 let addition = try PortableInkConverter.validatedDrawing(nil, fallback: [portable])
-                let combined = PKDrawing(strokes: canvas.drawing.strokes + addition.strokes)
+                let theme = appliedTheme ?? parent.theme
+                let displayed = addition.strokes.map { displayStroke($0, theme: theme) }
+                let combined = PKDrawing(strokes: canvas.drawing.strokes + displayed)
                 try PortableInkConverter.validateNativeDrawing(combined)
+                for stroke in addition.strokes { canonicalColorsByPath[StrokeColorKey(stroke)] = stroke.ink.color }
                 replaceDrawing(combined, in: canvas, registerUndo: true)
             } catch {
                 view?.setInkError("This line exceeds the supported drawing limits. Try a shorter line or wider spacing.")
@@ -787,26 +822,32 @@ struct UnifiedPageEditor: UIViewRepresentable {
             for stroke in drawing.strokes { canonicalColorsByPath[StrokeColorKey(stroke)] = stroke.ink.color }
         }
 
-        private func show(canonicalDrawing: PKDrawing, on canvas: PKCanvasView, theme: PageTheme) {
-            let displayed = canonicalDrawing.strokes.map { stroke -> PKStroke in
-                let color = UIColor(noteHex: theme.resolvedDrawingHex(stroke.ink.color.noteHex))
-                    .withAlphaComponent(stroke.ink.color.cgColor.alpha)
-                let ink = PKInk(stroke.ink.inkType, color: color)
-                // PencilKit caches rendered color by stroke ID. A new display
-                // projection needs a new ID even when the geometric path is
-                // unchanged, otherwise switching back can keep the old tint.
-                // Xcode 27 pairs the iOS 27 SDK with Swift 6.4. Older SDKs
-                // must not type-check the new stroke identity API.
-                #if compiler(>=6.4)
-                if #available(iOS 27, *) {
-                    return PKStroke(ink: ink, path: stroke.path, transform: stroke.transform, mask: stroke.mask,
-                                    randomSeed: stroke.randomSeed, id: UUID(),
-                                    renderGroupID: stroke.renderGroupID, renderState: stroke.renderState)
-                }
-                #endif
-                return PKStroke(ink: ink, path: stroke.path, transform: stroke.transform,
-                                mask: stroke.mask, randomSeed: stroke.randomSeed)
+        private func displayStroke(_ stroke: PKStroke, theme: PageTheme) -> PKStroke {
+            let style = PortableInkConverter.style(for: stroke.ink)
+            // The canvas uses light traits, so Brush can retain its exact
+            // native color and cached rendering through an appearance change.
+            guard style != .marker else { return stroke }
+            let color = UIColor(noteHex: theme.resolvedStrokeHex(stroke.ink.color.noteHex, style: style))
+                .withAlphaComponent(stroke.ink.color.cgColor.alpha)
+            let ink = PKInk(stroke.ink.inkType, color: color)
+            // PencilKit caches rendered color by stroke ID. A new display
+            // projection needs a new ID even when the geometric path is
+            // unchanged, otherwise switching back can keep the old tint.
+            // Xcode 27 pairs the iOS 27 SDK with Swift 6.4. Older SDKs
+            // must not type-check the new stroke identity API.
+            #if compiler(>=6.4)
+            if #available(iOS 27, *) {
+                return PKStroke(ink: ink, path: stroke.path, transform: stroke.transform, mask: stroke.mask,
+                                randomSeed: stroke.randomSeed, id: UUID(),
+                                renderGroupID: stroke.renderGroupID, renderState: stroke.renderState)
             }
+            #endif
+            return PKStroke(ink: ink, path: stroke.path, transform: stroke.transform,
+                            mask: stroke.mask, randomSeed: stroke.randomSeed)
+        }
+
+        private func show(canonicalDrawing: PKDrawing, on canvas: PKCanvasView, theme: PageTheme) {
+            let displayed = canonicalDrawing.strokes.map { displayStroke($0, theme: theme) }
             isLoading = true
             canvas.drawing = PKDrawing(strokes: displayed)
             expectedDrawingData = canvas.drawing.dataRepresentation()
@@ -819,6 +860,8 @@ struct UnifiedPageEditor: UIViewRepresentable {
                 let canonical: UIColor
                 if let remembered = canonicalColorsByPath[key] {
                     canonical = remembered
+                } else if PortableInkConverter.style(for: stroke.ink) == .marker {
+                    canonical = stroke.ink.color
                 } else if let configuredDisplayInk, let configuredCanonicalInk,
                           stroke.ink.color.hasSameRGB(as: configuredDisplayInk) {
                     canonical = configuredCanonicalInk.withAlphaComponent(stroke.ink.color.cgColor.alpha)
@@ -1281,23 +1324,71 @@ struct UnifiedPageEditor: UIViewRepresentable {
             let saved = try PKDrawing(data: data)
             try require(writes == 1 && saved.strokes.count == 2, "A dark ink gesture must persist one atomic edit")
             try require(saved.strokes[0].ink.color.noteHex == "#102040" && saved.strokes[1].ink.color.noteHex == "#30343B", "Saving on dark paper must preserve old custom ink and canonical new pen color")
+            coordinator.parent.tool = .line
             coordinator.parent.colorHex = "#000000"
             coordinator.update(testView, enabled: true)
-            try require((testView.page.canvas.tool as? PKInkingTool)?.color.noteHex == "#000000",
-                        "Choosing black configures literal black in the native tool on dark paper")
-            coordinator.commitLine(start: InkPoint(x: 200, y: 250), end: InkPoint(x: 400, y: 250), in: testView.page.canvas)
+            let canvas = testView.page.canvas
+            let lineStart = InkPoint(x: 200, y: 250)
+            let lineEnd = InkPoint(x: 400, y: 250)
+            try require((canvas.tool as? PKInkingTool)?.color.noteHex == PageTheme.dark.textHex,
+                        "Choosing black configures the dark paper's foreground in the straight line tool")
+            coordinator.showLinePreview(start: lineStart, end: lineEnd, in: canvas)
+            try require(coordinator.linePreview.strokeColor.map { UIColor(cgColor: $0).noteHex } == PageTheme.dark.textHex,
+                        "A black straight-line preview uses the dark foreground")
+            coordinator.commitLine(start: lineStart, end: lineEnd, in: canvas)
             guard let blackData = savedData else { throw CocoaError(.fileReadCorruptFile) }
             let blackDrawing = try PKDrawing(data: blackData)
             try require(writes == 2 && blackDrawing.strokes.last?.ink.color.noteHex == "#000000"
                         && savedStrokes.last?.colorHex == "#000000",
                         "A black line persists the same color in native and portable stroke storage")
-            for theme in [PageTheme.light, .dark] {
+            let tools: [(InkTool, InkStyle, String)] = [(.pen, .pen, "#000000"),
+                (.marker, .marker, "#102040"), (.highlighter, .highlighter, "#000000")]
+            for (index, (tool, style, hex)) in tools.enumerated() {
+                coordinator.parent.tool = tool
+                coordinator.parent.colorHex = hex
+                coordinator.update(testView, enabled: true)
+                guard let inkingTool = canvas.tool as? PKInkingTool else { throw CocoaError(.featureUnsupported) }
+                let expected = style == .marker ? hex : PageTheme.dark.textHex
+                try require(inkingTool.color.noteHex == expected, "Native \(tool.rawValue) uses its dark-paper display color")
+                let y = 300 + Double(index * 50)
+                let stroke = InkStroke(points: [InkPoint(x: 200, y: y), InkPoint(x: 400, y: y)], colorHex: hex, style: style)
+                guard var native = PortableInkConverter.drawing(from: [stroke]).strokes.first else { throw CocoaError(.fileReadCorruptFile) }
+                native.ink = PKInk(inkingTool.inkType, color: inkingTool.color)
+                canvas.drawing = PKDrawing(strokes: canvas.drawing.strokes + [native])
+                coordinator.canvasViewDrawingDidChange(canvas)
+                guard let savedData else { throw CocoaError(.fileReadCorruptFile) }
+                let savedColor = try PKDrawing(data: savedData).strokes.last?.ink.color.noteHex
+                try require(writes == 3 + index && savedColor == hex
+                            && savedStrokes.last?.colorHex == hex && savedStrokes.last?.style == style,
+                            "Native \(tool.rawValue) saves its chosen color and portable style")
+            }
+            let mixedData = savedData
+            let mixedStrokes = savedStrokes
+            for theme in [PageTheme.light, .vintageBlack, .dark, .light] {
                 coordinator.parent.theme = theme
                 coordinator.update(testView, enabled: true)
-                try require(testView.page.canvas.drawing.strokes.last?.ink.color.noteHex == "#000000",
-                            "Switching paper themes displays the saved black line literally")
+                let black = theme.isDark ? theme.textHex : "#000000"
+                try require(canvas.drawing.strokes.suffix(4).map { $0.ink.color.noteHex } == [black, black, "#102040", black],
+                            "Straight Line, Pen and Highlighter adapt to paper while Brush preserves its chosen color")
             }
-            try require(savedData == blackData && writes == 2, "Theme changes leave the saved black drawing untouched")
+
+            let pickerPencil = PKInkingTool(.pencil, color: .black, width: 5)
+            coordinator.selectPickerInk(pickerPencil, on: canvas)
+            for theme in [PageTheme.dark, .light] {
+                coordinator.parent.theme = theme
+                coordinator.update(testView, enabled: true)
+                guard let tool = canvas.tool as? PKInkingTool else { throw CocoaError(.featureUnsupported) }
+                let black = theme.isDark ? theme.textHex : "#000000"
+                try require(tool.inkType == .pencil && tool.color.noteHex == black && abs(tool.width - pickerPencil.width) < 0.001
+                            && coordinator.configuredCanonicalInk?.noteHex == "#000000",
+                            "Changing paper preserves the PencilKit picker's tool, width and canonical color")
+            }
+            coordinator.parent.lineWidth += 2
+            coordinator.update(testView, enabled: true)
+            try require(coordinator.pickerInk == nil && (canvas.tool as? PKInkingTool)?.inkType == .marker,
+                        "Changing the app toolbar's nib width takes precedence over the PencilKit picker")
+            try require(savedData == mixedData && savedStrokes == mixedStrokes && writes == 5,
+                        "Theme changes leave the saved native bytes and portable strokes untouched")
             return checks
         }
 

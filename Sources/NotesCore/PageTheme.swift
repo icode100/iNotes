@@ -153,10 +153,17 @@ public enum PageTheme: String, CaseIterable, Sendable {
         resolveInkHex(canonical, preserveBlack: false)
     }
 
-    /// Black drawing ink is a literal color, distinct from adaptive Graphite.
-    /// Legacy text can use black for its automatic foreground.
+    /// Resolves diagram and equation colors while keeping explicit black literal.
     public func resolvedDrawingHex(_ canonical: String) -> String {
         resolveInkHex(canonical, preserveBlack: true)
+    }
+
+    /// Brush strokes use their selected color on every paper. Other strokes
+    /// adapt for contrast, including explicitly selected black on dark paper.
+    public func resolvedStrokeHex(_ canonical: String, style: InkStyle) -> String {
+        // The stored marker style is the Brush tool.
+        if style == .marker { return RGB(hex: canonical)?.hex ?? textHex }
+        return resolvedInkHex(canonical)
     }
 
     private func resolveInkHex(_ canonical: String, preserveBlack: Bool) -> String {

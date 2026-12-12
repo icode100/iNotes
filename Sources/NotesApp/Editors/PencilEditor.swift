@@ -388,6 +388,14 @@ enum PortableInkConverter {
         (try? validatedStrokes(from: drawing)) ?? []
     }
 
+    static func style(for ink: PKInk) -> InkStyle {
+        switch ink.inkType {
+        case .pencil: return .pencil
+        case .marker: return ink.color.cgColor.alpha < 0.7 ? .highlighter : .marker
+        default: return .pen
+        }
+    }
+
     /// Conversion either returns every visible segment or fails. Truncating a
     /// long stroke would quietly lose ink when the notebook reaches another device.
     static func validatedStrokes(from drawing: PKDrawing) throws -> [InkStroke] {
@@ -395,7 +403,7 @@ enum PortableInkConverter {
         var result: [InkStroke] = []
         var sampleCount = 0
         for stroke in drawing.strokes {
-            let style: InkStyle = stroke.ink.inkType == .pencil ? .pencil : stroke.ink.inkType == .marker ? (stroke.ink.color.cgColor.alpha < 0.7 ? .highlighter : .marker) : .pen
+            let style = Self.style(for: stroke.ink)
             let ranges = stroke.mask == nil ? [CGFloat(0)...CGFloat(stroke.path.count - 1)] : stroke.maskedPathRanges
             let scale = sqrt(abs(stroke.transform.a * stroke.transform.d - stroke.transform.b * stroke.transform.c))
             for range in ranges {
