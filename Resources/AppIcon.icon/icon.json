@@ -4,11 +4,11 @@
   },
   "groups": [
     {
-      "name": "Yellow pencil",
+      "name": "Light blue pencil",
       "layers": [
         {
           "image-name": "Pencil.png",
-          "name": "Yellow pencil",
+          "name": "Light blue pencil",
           "fill-specializations": [
             {
               "value": "automatic"
@@ -79,8 +79,8 @@
               "appearance": "dark",
               "value": {
                 "linear-gradient": [
-                  "srgb:0.21000,0.23000,0.27000,1.00000",
-                  "srgb:0.07000,0.08400,0.10900,1.00000"
+                  "srgb:0.12500,0.15100,0.19200,1.00000",
+                  "srgb:0.03000,0.04200,0.06000,1.00000"
                 ]
               }
             }

@@ -37,8 +37,8 @@ func fill(_ path: CGPath, in context: CGContext, with color: CGColor) {
 func drawPlate(_ rect: CGRect, in context: CGContext, dark: Bool) -> CGPath {
     let radius = rect.width * 0.255
     let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-    let pearl = dark ? color(0.21, 0.23, 0.27) : color(0.99, 0.99, 1)
-    let shadeColor = dark ? color(0.07, 0.084, 0.109) : color(0.81, 0.84, 0.92)
+    let pearl = dark ? color(0.125, 0.151, 0.192) : color(0.99, 0.99, 1)
+    let shadeColor = dark ? color(0.030, 0.042, 0.060) : color(0.81, 0.84, 0.92)
     let upperLeft = CGPoint(x: rect.minX, y: rect.maxY)
     let lowerRight = CGPoint(x: rect.maxX, y: rect.minY)
 
@@ -52,7 +52,7 @@ func drawPlate(_ rect: CGRect, in context: CGContext, dark: Bool) -> CGPath {
     context.saveGState()
     context.addPath(path)
     context.clip()
-    let softLight = gradient([color(0.93, 0.96, 1, dark ? 0.12 : 0.47), color(0.93, 0.96, 1, 0)])
+    let softLight = gradient([color(0.93, 0.96, 1, dark ? 0.06 : 0.47), color(0.93, 0.96, 1, 0)])
     context.drawRadialGradient(softLight, startCenter: upperLeft, startRadius: 0,
                                endCenter: upperLeft, endRadius: rect.width * 0.72, options: [])
     context.restoreGState()
@@ -61,21 +61,49 @@ func drawPlate(_ rect: CGRect, in context: CGContext, dark: Bool) -> CGPath {
                      cornerWidth: radius - 2, cornerHeight: radius - 2, transform: nil)
     let rimBand = rim.copy(strokingWithWidth: 3.5, lineCap: .round, lineJoin: .round, miterLimit: 4)
     shade(rimBand, in: context,
-          with: [color(1, 1, 1, dark ? 0.30 : 0.82), color(0.76, 0.81, 0.92, dark ? 0.05 : 0.15)],
+          with: [color(1, 1, 1, dark ? 0.24 : 0.82), color(0.76, 0.81, 0.92, dark ? 0.05 : 0.15)],
           from: upperLeft, to: lowerRight)
     return path
+}
+
+func makePencilReflection(shoulder: CGFloat) -> CGImage {
+    let width = 320
+    let height = 768
+    let reflection = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                               bytesPerRow: 0, space: colorSpace,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let lacquer = gradient([color(0.26, 0.56, 0.91), color(0.34, 0.65, 0.97), color(0.59, 0.83, 0.99),
+                            color(0.28, 0.63, 0.97), color(0.19, 0.54, 0.94), color(0.12, 0.43, 0.83),
+                            color(0.08, 0.29, 0.62)], locations: [0, 0.09, 0.21, 0.35, 0.57, 0.82, 1])
+    reflection.setShouldAntialias(false)
+    for row in 0..<height {
+        let y = CGFloat(row) + 0.5
+        // Move the highlight inward gradually as the pencil narrows.
+        let taper = max(0, 1 - y / (CGFloat(height) * shoulder))
+        let shift = CGFloat(width) * 0.29 * taper * taper
+        reflection.saveGState()
+        reflection.clip(to: CGRect(x: 0, y: row, width: width, height: 1))
+        reflection.drawLinearGradient(lacquer, start: CGPoint(x: shift, y: y),
+                                      end: CGPoint(x: CGFloat(width) + shift, y: y),
+                                      options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        reflection.restoreGState()
+    }
+    return reflection.makeImage()!
 }
 
 struct PencilLayout {
     let plate: CGRect
 
+    private static let shoulderHeight: CGFloat = 0.534
+    private static let tipHeight: CGFloat = 0.244
+    private static let reflection = makePencilReflection(shoulder: (shoulderHeight - tipHeight) / (1 - tipHeight))
     private var center: CGFloat { plate.midX }
-    private var halfWidth: CGFloat { plate.width * 0.150 }
-    private var shoulder: CGFloat { plate.minY + plate.height * 0.470 }
-    private var tip: CGFloat { plate.minY + plate.height * 0.241 }
+    private var halfWidth: CGFloat { plate.width * 0.158 }
+    private var shoulder: CGFloat { plate.minY + plate.height * Self.shoulderHeight }
+    private var tip: CGFloat { plate.minY + plate.height * Self.tipHeight }
 
     func drawInk(in context: CGContext, with ink: CGColor, pixels: Int) {
-        let thickness = max(plate.height * 0.017, 560 / CGFloat(pixels))
+        let thickness = max(plate.height * 0.012, 560 / CGFloat(pixels))
         context.setFillColor(ink)
         context.fill(CGRect(x: plate.minX, y: tip - thickness * 0.42,
                             width: center - plate.minX, height: thickness))
@@ -84,56 +112,48 @@ struct PencilLayout {
     func drawPencil(in context: CGContext, shadow: Bool, dark: Bool) {
         let left = center - halfWidth
         let right = center + halfWidth
-        let turn = plate.width * 0.010
-        let nose = plate.width * 0.015
+        let bend = plate.width * 0.029
+        let nose = plate.width * 0.021
+        let taper = plate.minY + plate.height * 0.426
+        let noseShoulder = tip + plate.height * 0.022
+        let shoulderControl = shoulder - plate.height * 0.041
+        let taperControl = taper + plate.height * 0.024
         let path = CGMutablePath()
         path.move(to: CGPoint(x: left, y: plate.maxY))
-        path.addLine(to: CGPoint(x: left, y: shoulder + turn))
-        path.addQuadCurve(to: CGPoint(x: left + turn, y: shoulder - turn),
-                          control: CGPoint(x: left, y: shoulder))
-        path.addLine(to: CGPoint(x: center - nose, y: tip + nose * 0.78))
-        path.addQuadCurve(to: CGPoint(x: center, y: tip),
-                          control: CGPoint(x: center - nose * 0.54, y: tip))
-        path.addQuadCurve(to: CGPoint(x: center + nose, y: tip + nose * 0.78),
-                          control: CGPoint(x: center + nose * 0.54, y: tip))
-        path.addLine(to: CGPoint(x: right - turn, y: shoulder - turn))
-        path.addQuadCurve(to: CGPoint(x: right, y: shoulder + turn),
-                          control: CGPoint(x: right, y: shoulder))
+        path.addLine(to: CGPoint(x: left, y: shoulder))
+        path.addCurve(to: CGPoint(x: left + bend, y: taper),
+                      control1: CGPoint(x: left, y: shoulderControl),
+                      control2: CGPoint(x: left + bend * 0.44, y: taperControl))
+        path.addLine(to: CGPoint(x: center - nose, y: noseShoulder))
+        path.addCurve(to: CGPoint(x: center, y: tip),
+                      control1: CGPoint(x: center - nose * 0.62, y: tip + plate.height * 0.010),
+                      control2: CGPoint(x: center - nose * 0.32, y: tip))
+        path.addCurve(to: CGPoint(x: center + nose, y: noseShoulder),
+                      control1: CGPoint(x: center + nose * 0.32, y: tip),
+                      control2: CGPoint(x: center + nose * 0.62, y: tip + plate.height * 0.010))
+        path.addLine(to: CGPoint(x: right - bend, y: taper))
+        path.addCurve(to: CGPoint(x: right, y: shoulder),
+                      control1: CGPoint(x: right - bend * 0.44, y: taperControl),
+                      control2: CGPoint(x: right, y: shoulderControl))
         path.addLine(to: CGPoint(x: right, y: plate.maxY))
         path.closeSubpath()
 
-        let gold = color(1, 0.765, 0.015)
         if shadow {
             context.saveGState()
             context.setShadow(offset: CGSize(width: 9, height: -8), blur: 19,
-                              color: color(0.10, 0.07, 0.03, dark ? 0.37 : 0.22))
-            fill(path, in: context, with: gold)
+                              color: color(0.03, 0.10, 0.23, dark ? 0.37 : 0.24))
+            fill(path, in: context, with: color(0.19, 0.54, 0.94))
             context.restoreGState()
         }
-
-        // Wide transitions across the lacquer create reflections without adding
-        // ruled lines or outlines to the barrel.
-        shade(path, in: context,
-              with: [color(1, 0.74, 0.01), color(1, 0.855, 0.28), color(1, 0.918, 0.51),
-                     color(1, 0.812, 0.095), gold, color(0.92, 0.640, 0.008), color(0.87, 0.565, 0)],
-              locations: [0, 0.10, 0.23, 0.43, 0.64, 0.91, 1],
-              from: CGPoint(x: left, y: shoulder), to: CGPoint(x: right, y: shoulder))
-
-        context.saveGState()
-        context.clip(to: CGRect(x: left, y: tip, width: right - left, height: shoulder - tip))
-        shade(path, in: context,
-              with: [color(0.92, 0.61, 0.01, 0.27), color(1, 0.77, 0.01, 0.08), color(0.91, 0.57, 0.01, 0.31)],
-              locations: [0, 0.53, 1],
-              from: CGPoint(x: left, y: shoulder), to: CGPoint(x: right, y: tip))
-        context.restoreGState()
 
         context.saveGState()
         context.addPath(path)
         context.clip()
-        let crown = gradient([color(1, 0.98, 0.70, 0.54), color(1, 0.98, 0.70, 0)])
-        context.drawLinearGradient(crown, start: CGPoint(x: center, y: plate.maxY),
-                                   end: CGPoint(x: center, y: plate.maxY - 5), options: [])
+        context.interpolationQuality = .high
+        context.draw(Self.reflection, in: CGRect(x: left, y: tip, width: right - left, height: plate.maxY - tip))
         context.restoreGState()
+        shade(path, in: context, with: [color(0.02, 0.12, 0.37, 0), color(0.02, 0.12, 0.37, 0.36)],
+              from: CGPoint(x: center, y: tip + plate.height * 0.13), to: CGPoint(x: center, y: tip))
     }
 }
 

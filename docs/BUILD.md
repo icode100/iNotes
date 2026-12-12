@@ -25,11 +25,11 @@ open dist/iNotes.app
 
 Command line tools can compile the Swift sources. Installer packaging requires
 Xcode's `actool` to compile `Resources/AppIcon.icon`, which contains genuine light
-and dark appearances. The v2 icon uses a rounded yellow pencil with a black
-stroke on the pearly Aqua tile and a light silver stroke on the deep graphite
-Dark Aqua tile. The native generator supplies the icon artwork and the light
-ICNS fallback. Installer verification requires both compiled Appearance
-stacks. Full Xcode also provides the iPad SDK and simulator.
+and dark appearances. The icon has a light-blue pencil with one reflection
+that follows its taper. The ink is black on the pearly Aqua tile and silver
+on the near-black Dark Aqua tile. The native generator supplies the icon
+artwork and the light ICNS fallback. Installer verification requires both
+compiled Appearance stacks. Full Xcode also provides the iPad SDK and simulator.
 
 ## Build an app and drag-to-install DMG
 
