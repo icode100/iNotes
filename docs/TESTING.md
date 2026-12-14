@@ -1,5 +1,35 @@
 # Validation
 
+## iNotes 2.0.0 build 2044, 14 December 2026
+
+Editable tables, shapes, arrows, and equations now use adaptive colors on
+light and dark paper. The Mac fixture switches a synthetic page between Pitch
+White and Pitch Black and checks table borders, both dividers, cell text,
+shape fill, and arrowheads without changing the saved objects. The initial
+hosted run stopped at the arrowhead sample. The corrected diagnostic samples
+inside the arrowhead and passed 505 diagram checks in a local one-pixel-per-point
+render on macOS 27.2.1.
+
+Source `80aa266135805d82b55bfa775ebe727843eb65ac` passed 179 core tests and
+1,517 Mac editor checks, including 505 diagram checks. A separate suite passed
+32 equation checks. The hosted runner used macOS 26.7.3, Xcode 26.6, and macOS and iPhone
+Simulator SDK 26.5. The iPad simulator target compiled. This establishes
+simulator compilation; rendering was verified on Mac. [Native checks](https://github.com/icode100/iNotes/actions/runs/49219642867)
+
+Signed release run 42 uploaded build 2044 and the signed feed. GitHub marked
+the job failed when the versioned feed did not return the expected bytes
+within 120 seconds. Independent downloads returned matching latest and
+versioned feeds and passed the installer checksum and both Ed25519 signatures.
+A read-only mount on macOS 27.2.1 confirmed version 2.0.0, build 2044, strict
+code-signature verification, and an ARM64 executable. The original tag still
+resolves to `d5f41d113c8eaf5baf98930d81c5c8abc0cd59a1`. [Signed release run](https://github.com/icode100/iNotes/actions/runs/49222154531)
+
+| Public artifact | SHA-256 |
+| --- | --- |
+| DMG | `1c61d2af88cd790f711e2112ecfb7c84eda2e448f710fbeef0a011222775de7e` |
+| App executable | `a552a9698c052c8f58c4d11035d1bbd7be4cde9c8a8df8b30b15426cb0a468bd` |
+| Signed appcast | `68408c75ec7b240e5cb66cb928723a9a66c315bd6fda215af5bf02a157c0e077` |
+
 ## iNotes 2.0.0 — 12 December 2026
 
 ### Light-blue icon rebuild — build 2041
