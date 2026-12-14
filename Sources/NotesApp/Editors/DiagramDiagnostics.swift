@@ -445,6 +445,7 @@ enum DiagramDiagnostics {
         try check(reopened.node(id: sheetID)?.pageContent == themedContent && reopened.formatVersion == 4,
             "A saved format-4 library reloads exact canonical diagram and mixed page content")
         checks += try exportChecks(themedContent)
+        checks += try themedObjectChecks()
         // The unchanged-text observer guard must still publish genuine native
         // font/paragraph undo. Exercise the real toolbar and AppKit actions on
         // both page text roles, sharing the same page undo manager as diagrams.
@@ -790,6 +791,52 @@ enum DiagramDiagnostics {
         let reopened = try LibraryArchive.decode(LibraryArchive.read(from: store.libraryURL))
         try check(reopened.node(id: sheetID)?.pageContent == cleared && reopened.formatVersion == 4,
                   "Save/reopen retains existing-shape fill without a schema change or unrelated payload loss")
+        return checks
+    }
+
+    private static func themedObjectChecks() throws -> Int {
+        let page = UnifiedMacPageView(frame: CGRect(x: 0, y: 0, width: 392, height: 220))
+        page.paperView.paper = .blank
+        let table = PageDiagram(kind: .table, x: 24, y: 20, width: 144, height: 104, colorHex: "#FFFFFF",
+                                lineWidth: 4, rows: 2, columns: 2, cells: ["Cell", "", "", ""],
+                                labelColorHex: "#000000", roundedTableCorners: true)
+        let shape = PageDiagram(kind: .rectangle, x: 206, y: 20, width: 120, height: 76,
+                                colorHex: "#000000", lineWidth: 4, fill: true)
+        let arrow = PageDiagram(kind: .connector, x: 30, y: 150, width: 112, height: 24,
+                                colorHex: "#000000", lineWidth: 6,
+                                start: InkPoint(x: 30, y: 162), end: InkPoint(x: 142, y: 162))
+        let diagrams = [table, shape, arrow]
+        page.diagramView.diagrams = diagrams
+        var checks = 0
+        for theme in [PageTheme.pitchWhite, .pitchBlack, .pitchWhite] {
+            page.theme = theme
+            guard let bitmap = page.bitmapImageRepForCachingDisplay(in: page.bounds) else {
+                throw Failure(description: "Cannot render the themed object fixture")
+            }
+            page.cacheDisplay(in: page.bounds, to: bitmap)
+            func red(_ x: Int, _ y: Int) -> CGFloat {
+                let pixelX = x * bitmap.pixelsWide / Int(page.bounds.width)
+                let pixelY = y * bitmap.pixelsHigh / Int(page.bounds.height)
+                return bitmap.colorAt(x: pixelX, y: pixelY)?.usingColorSpace(.sRGB)?.redComponent ?? .nan
+            }
+            func hasForeground(_ x: Int, _ y: Int) -> Bool {
+                theme.isDark ? red(x, y) > 0.7 : red(x, y) < 0.3
+            }
+            guard hasForeground(24, 45), hasForeground(96, 45), hasForeground(60, 72) else {
+                throw Failure(description: "Table border and both dividers need contrast on \(theme.rawValue)")
+            }
+            guard (29..<66).contains(where: { x in (24..<46).contains(where: { hasForeground(x, $0) }) }) else {
+                throw Failure(description: "Table cell text needs contrast on \(theme.rawValue)")
+            }
+            guard hasForeground(206, 46), abs(red(270, 55) - red(370, 55)) > 0.03,
+                  hasForeground(80, 162), hasForeground(132, 166) else {
+                throw Failure(description: "Shape outlines, fills and arrowheads need contrast on \(theme.rawValue)")
+            }
+            guard page.diagramView.diagrams == diagrams else {
+                throw Failure(description: "Changing the paper must preserve saved object colors")
+            }
+            checks += 4
+        }
         return checks
     }
 

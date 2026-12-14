@@ -150,33 +150,9 @@ public enum PageTheme: String, CaseIterable, Sendable {
     /// Resolves canonical ink for the displayed paper. All dark papers use
     /// lighter palette colors and lift dark custom colors while retaining hue.
     public func resolvedInkHex(_ canonical: String) -> String {
-        resolveInkHex(canonical, preserveBlack: false)
-    }
-
-    /// Resolves diagram and equation colors while keeping explicit black literal.
-    public func resolvedDrawingHex(_ canonical: String) -> String {
-        resolveInkHex(canonical, preserveBlack: true)
-    }
-
-    /// Brush strokes use their selected color on every paper. Other strokes
-    /// adapt for contrast, including black on dark paper and white on light paper.
-    public func resolvedStrokeHex(_ canonical: String, style: InkStyle) -> String {
-        if isDark && style != .marker { return resolvedInkHex(canonical) }
-        guard let rgb = RGB(hex: canonical) else { return textHex }
-        let normalized = rgb.hex
-        // The stored marker style is the Brush tool.
-        guard style != .marker else { return normalized }
-        let nearWhiteNeutral = rgb.lightness >= 0.85 && rgb.maximum - rgb.minimum < 0.06
-        // Some older strokes store the dark paper foreground as their ink color.
-        if nearWhiteNeutral || normalized == Self.vintageBlack.textHex { return "#000000" }
-        return normalized
-    }
-
-    private func resolveInkHex(_ canonical: String, preserveBlack: Bool) -> String {
         guard let rgb = RGB(hex: canonical) else { return textHex }
         let normalized = rgb.hex
         guard isDark else { return normalized }
-        if preserveBlack && normalized == "#000000" { return normalized }
         if normalized == "#30343B" { return textHex }
         if let semantic = Self.darkPalette[normalized] { return semantic }
         // Legacy pens commonly used these near-black values before the palette
@@ -192,6 +168,23 @@ public enum PageTheme: String, CaseIterable, Sendable {
             lifted = RGB(hue: hsl.hue, saturation: hsl.saturation, lightness: max(0.82, hsl.lightness))
         }
         return lifted.hex
+    }
+
+    /// Adapts artwork to the paper, including black on dark paper and white on light paper.
+    public func resolvedDrawingHex(_ canonical: String) -> String {
+        if isDark { return resolvedInkHex(canonical) }
+        guard let rgb = RGB(hex: canonical) else { return textHex }
+        let normalized = rgb.hex
+        let nearWhiteNeutral = rgb.lightness >= 0.85 && rgb.maximum - rgb.minimum < 0.06
+        // Older artwork may store the dark paper foreground as its color.
+        if nearWhiteNeutral || normalized == Self.vintageBlack.textHex { return "#000000" }
+        return normalized
+    }
+
+    public func resolvedStrokeHex(_ canonical: String, style: InkStyle) -> String {
+        // The stored marker style is the Brush tool, which keeps its selected color.
+        if style == .marker { return RGB(hex: canonical)?.hex ?? textHex }
+        return resolvedDrawingHex(canonical)
     }
 
     /// Reverses only the known display palette. Custom color lightening is not

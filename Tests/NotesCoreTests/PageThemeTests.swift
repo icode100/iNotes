@@ -133,8 +133,12 @@ final class PageThemeTests: XCTestCase {
         let paleInk = ["#FFFFFF", "#EDF1F5", "#F0E7D5"]
         let paleBlue = "#9CC5FF"
         for theme in PageTheme.allCases {
-            XCTAssertEqual(theme.resolvedDrawingHex(black), black)
-            XCTAssertEqual(theme.resolvedDrawingHex("#FFFFFF"), "#FFFFFF")
+            XCTAssertEqual(theme.resolvedDrawingHex(black), theme.isDark ? theme.textHex : black)
+            XCTAssertEqual(theme.resolvedDrawingHex(navy), theme.resolvedInkHex(navy))
+            XCTAssertEqual(theme.resolvedDrawingHex(paleBlue), paleBlue)
+            for color in paleInk {
+                XCTAssertEqual(theme.resolvedDrawingHex(color), theme.isDark ? color : black)
+            }
             for style in InkStyle.allCases {
                 let isAdaptive = style != .marker && theme.isDark
                 XCTAssertEqual(theme.resolvedStrokeHex(black, style: style), isAdaptive ? theme.textHex : black)
