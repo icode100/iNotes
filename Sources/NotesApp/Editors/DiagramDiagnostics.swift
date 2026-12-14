@@ -828,14 +828,18 @@ enum DiagramDiagnostics {
             guard (29..<66).contains(where: { x in (24..<46).contains(where: { hasForeground(x, $0) }) }) else {
                 throw Failure(description: "Table cell text needs contrast on \(theme.rawValue)")
             }
-            guard hasForeground(206, 46), abs(red(270, 55) - red(370, 55)) > 0.03,
-                  hasForeground(80, 162), hasForeground(132, 166) else {
-                throw Failure(description: "Shape outlines, fills and arrowheads need contrast on \(theme.rawValue)")
+            let fillContrast = abs(red(270, 55) - red(370, 55))
+            guard hasForeground(206, 46), fillContrast > 0.03 else {
+                throw Failure(description: "Shape outline and fill need contrast on \(theme.rawValue); fill difference \(fillContrast)")
+            }
+            // Sample the arrowhead inside its base, beyond the shaft's stroke width.
+            guard hasForeground(80, 162), hasForeground(128, 166) else {
+                throw Failure(description: "Arrow shaft and head need contrast on \(theme.rawValue)")
             }
             guard page.diagramView.diagrams == diagrams else {
                 throw Failure(description: "Changing the paper must preserve saved object colors")
             }
-            checks += 4
+            checks += 5
         }
         return checks
     }
