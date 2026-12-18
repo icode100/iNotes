@@ -340,8 +340,8 @@ Linux desktop clients and installers are deferred until requested.
   contents of each moved chapter. Hover, cancelled drags and drops that leave
   the order unchanged must not schedule a save. Change the insertion marker
   only when its position changes. A same-parent drop on a validated library
-  must enforce the archive byte limit without re-encoding the page payloads
-  on the main thread. Compare incremental size with a full archive in tests.
+  must preserve ordering and validation without encoding page payloads on the
+  main thread. Compare incremental size with a full portable archive in tests.
 
 - The Mac toolbar clipboard commands use the selection in their owning
   window. Copy preserves the selection. Paste text at the focused editor's
@@ -555,7 +555,8 @@ Use availability guards for APIs newer than the deployment target.
   Mac-only notice; shared-source edits must never silently clear image payloads.
   Enforce PageImageLimits before native decoding: 10 MiB/image, 8192 pixels/side,
   16 million pixels/image, 64 million pixels/page and 100 images/page. Clipboard
-  transfers are bounded at 16 MiB, separately from the 64 MiB archive/page budget.
+  transfers are bounded at 16 MiB. Keep the aggregate page pixel and image counts
+  independent of the number and size of workbooks.
   Preserve image-free legacy clipboard types and native text paste at the caret.
 - Diagram snapshots must preserve native shapes, label/table text, connector
   anchors and styles through every edit, undo, duplicate, import and export.
@@ -579,9 +580,11 @@ Use availability guards for APIs newer than the deployment target.
   iPad's explicit rejection of diagram editing and diagram clipboard pastes.
 - Preserve candidate-copy/validate/commit atomicity: rejected edits, imports, moves,
   or oversized duplicates must leave the previous library intact.
-- Enforce the existing 64 MiB archive limit, 50,000-node limit, 128-level hierarchy
-  limit, and 256-character title limit. The attachment picker caps files at 10 MiB;
-  archive imports instead enforce the aggregate archive limit.
+- The 18 December 2026 storage request supersedes the shared 64 MiB limit.
+  Enforce the 50,000-item limit, 128-level hierarchy limit and 256-character
+  title limit. The attachment picker caps files at 10 MiB. A portable JSON
+  archive and an individual stored object each have a 512 MiB safety bound.
+  Live saves and version checkpoints have no aggregate archive byte check.
 - Keep finite geometry checks and `InkGeometryLimits` shared across archives,
   clipboard input, model updates, and rendering. Patterned ink has an aggregate
   100,000-segment rendering budget; per-stroke checks alone are insufficient.
@@ -598,7 +601,7 @@ Use availability guards for APIs newer than the deployment target.
   files so a substituted FIFO cannot hang; keep regular symlink targets supported.
   Never restore `Data(contentsOf:)` for selected attachments or reopen the path
   after descriptor validation. Preserve security-scoped access and candidate
-  validation before committing. The picker's 10 MiB and archive's 64 MiB limits
+  validation before committing. The picker's 10 MiB and portable archive's 512 MiB limits
   are different: existing archived attachments above 10 MiB remain supported.
 
 ## Critical editor and cursor invariants
@@ -805,17 +808,35 @@ Measure app/DMG file bytes separately from RAM; an artifact size is not a memory
 
 ## Storage, backups, and safe QA
 
-Production data is `~/Library/Application Support/iNotes/Library.json`, with
-`Library.previous.json` for the previous save. Preserve damaged originals and
+**iNotes 2.0.0 Storage QA 1 and build 2045, 18 December 2026.** The user
+requested a same-version build with independent workbook storage. Preserve
+the existing installation, its notes, history and portable backups. The
+isolated QA bundle uses a separate directory, preferences, owner and caches.
+The user authorized direct publication of build 2045 once rigorous tests pass.
+Verify the exact source with Native checks before the same-version dispatch.
+
+Published build 2044 stores `Library.json` and `Library.previous.json` under
+`~/Library/Application Support/iNotes`. The new `WorkbookRepository` reads
+the old primary once for migration, verifies the reconstructed library before
+switching, and keeps both files. The legacy URL remains the stable owner key.
+Use `Library.index.json`, `Library.index.previous.json` and the complete
+`Library.workbooks` tree together. Each workbook owns a manifest and immutable
+objects for its notes, images, attachments and ink. Keep all templates in the
+shared catalog, including unreferenced ones. Preserve original array order and
+IDs. Verify the previous generation and publish new data before replacing
+the index. A missing or corrupt index must not silently reopen old JSON.
+Keep old version records protected from automatic history cleanup.
+
+Preserve damaged originals and
 external-change detection; failed saves must not permit an updater restart.
 Debounced autosaves use a serial writer off the main thread. A completion can
 acknowledge only its own request and revision. Manual Save must persist the
 latest requested edits in order. Quit must drain older writes before returning.
 Scheduled provider backups run separately
-so a slow folder leaves the local writer available. Keep the full archive
-size check near the byte limit and after structural edits.
-Version 1.6 spaces recurring automatic saves by the larger of four seconds
-and one second per MiB of estimated serialized library size.
+so a slow folder leaves the local writer available. Pass an immutable committed
+snapshot to history workers. Keep portable encoding off the live save path.
+Build 2045 spaces eligible recurring saves by four to ten seconds according
+to an estimate of the notebook payload.
 Retain the 650 ms quiet period after the latest edit, including continuous
 typing. An isolated edit after idle can still save after that quiet period.
 The Save toolbar button and Command-S bypass the timer and submit the latest
@@ -831,10 +852,9 @@ update must wait for unsaved manual changes. With Auto Save on, flush on
 actual backgrounding, quit or update. Losing focus alone keeps the timer.
 Measure the number of
 completed saves, bytes written per second and handwriting latency separately.
-Verify a filesystem clone of the old primary before installing it as the
-previous version. For sparse changes to a larger archive, patch a separate
-clone and compare its complete bytes with the new archive before publishing
-it as the primary. Keep the checked atomic-copy path for other filesystems.
+For the legacy single-file repository, preserve verified clone, patch and
+atomic-copy behavior. The workbook writer uses independent object files and
+a checked atomic index replacement.
 When a managed destination exceeds its inspection limit, report the folder
 error before writing another archive or pruning.
 Use temporary libraries (`INOTES_DATA_DIR` or explicit test directories) and an
@@ -1001,7 +1021,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run (40) should produce build 2042. Recheck the feed and counter
+signed-release run after run 42 should produce build 2045. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.

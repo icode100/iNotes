@@ -410,7 +410,7 @@ struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
         #endif
     }
 
-    private func handle(hint: Bool, diameter: CGFloat) -> some View {
+    private func handleLabel(hint: Bool, diameter: CGFloat) -> some View {
         #if os(macOS)
         let target = hint ? min(21, diameter) : diameter
         #else
@@ -418,16 +418,20 @@ struct FloatingPageToolbar<Item: Hashable, ItemContent: View>: View {
         let target = diameter
         #endif
         let visible = hint ? min(21, diameter) : diameter
+        return Image(systemName: hint ? "ellipsis" : expanded ? "xmark" : "pencil.and.outline")
+            .font(.system(size: hint ? 11 : 16, weight: .semibold))
+            .foregroundStyle(hint ? Color.secondary : Color.primary)
+            .frame(width: visible, height: visible)
+            .background { bubbleSurface }
+            .overlay { Circle().strokeBorder(.primary.opacity(0.2), lineWidth: 1).allowsHitTesting(false) }
+            .opacity(hint ? 0.72 : 1)
+            .frame(width: target, height: target)
+            .contentShape(Circle())
+    }
+
+    private func handle(hint: Bool, diameter: CGFloat) -> some View {
         return Button(action: toggle) {
-            Image(systemName: hint ? "ellipsis" : expanded ? "xmark" : "pencil.and.outline")
-                .font(.system(size: hint ? 11 : 16, weight: .semibold))
-                .foregroundStyle(hint ? Color.secondary : Color.primary)
-                .frame(width: visible, height: visible)
-                .background { bubbleSurface }
-                .overlay { Circle().strokeBorder(.primary.opacity(0.2), lineWidth: 1).allowsHitTesting(false) }
-                .opacity(hint ? 0.72 : 1)
-                .frame(width: target, height: target)
-                .contentShape(Circle())
+            handleLabel(hint: hint, diameter: diameter)
         }
         .buttonStyle(.plain)
         .focused($hubFocused)

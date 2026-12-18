@@ -49,6 +49,19 @@ public struct WorkbookHistory: Sendable {
         catch let error as POSIXError where error.code == .ENOENT { return VersionStoreUsage(bytes: 0, fileCount: 0) }
     }
 
+    /// Includes histories of removed workbooks. Inspect file sizes only.
+    public func managedBytes() throws -> Int64 {
+        let root: VersionStoreDirectory
+        do { root = try VersionStoreDirectory(destination: directory) }
+        catch let error as POSIXError where error.code == .ENOENT { return 0 }
+        var total: Int64 = 0
+        for name in try root.names(limit: 2_048) where name.hasPrefix("VersionStore-") {
+            guard let id = UUID(uuidString: String(name.dropFirst("VersionStore-".count))) else { continue }
+            total = BackupRetentionPolicy.addingBytes(total, try usage(for: id).bytes)
+        }
+        return total
+    }
+
     public func restore(_ revision: String, of workbook: UUID) throws -> NoteLibrary {
         let library = try store(for: workbook, capacity: policy.maximumBytes).restore(revision)
         guard library.nodes.filter({ $0.kind == .workbook }).map(\.id) == [workbook] else {
@@ -61,7 +74,19 @@ public struct WorkbookHistory: Sendable {
     /// export remains a separate portable .inotes file.
     public func record(_ archive: Data, workbooks requested: Set<UUID>? = nil,
                        at date: Date = Date(), cancelled: () -> Bool = { false }) throws -> Batch {
-        let library = try LibraryArchive.decode(archive)
+        try recordValidated(LibraryArchive.decode(archive), workbooks: requested, at: date, cancelled: cancelled)
+    }
+
+    /// Use an immutable snapshot of the latest completed local save. Splitting
+    /// the library into workbooks must not require a portable archive first.
+    public func record(library: NoteLibrary, workbooks requested: Set<UUID>? = nil,
+                       at date: Date = Date(), cancelled: () -> Bool = { false }) throws -> Batch {
+        try library.validate()
+        return try recordValidated(library, workbooks: requested, at: date, cancelled: cancelled)
+    }
+
+    private func recordValidated(_ library: NoteLibrary, workbooks requested: Set<UUID>?,
+                                 at date: Date, cancelled: () -> Bool) throws -> Batch {
         let snapshots = library.workbookSnapshots(among: requested)
         // A library-level lock serializes budget accounting with every other
         // writer for this owner's history at this destination.
@@ -107,10 +132,12 @@ public struct WorkbookHistory: Sendable {
             }
             let bytes = total()
             if bytes > policy.maximumBytes {
-                warnings.append("Managed history is above its destination target. Protected revisions or unavailable files are keeping it above budget.")
+                warnings.append("Managed history exceeds its destination target. Pre-upgrade versions, the two newest verified versions per workbook and unavailable files are protected.")
             }
             return Batch(publishedCount: publishedCount, savedCount: snapshots.count, managedBytes: bytes,
-                         cleanupWarning: warnings.first)
+                         cleanupWarning: warnings.isEmpty ? nil : warnings.reduce(into: [String]()) {
+                            if !$0.contains($1) { $0.append($1) }
+                         }.joined(separator: " "))
         }
     }
 

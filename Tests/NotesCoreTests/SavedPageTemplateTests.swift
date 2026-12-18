@@ -140,16 +140,19 @@ final class SavedPageTemplateTests: XCTestCase {
         XCTAssertThrowsError(try LibraryArchive.decode(JSONSerialization.data(withJSONObject: badReference)))
     }
 
-    func testTemplateCaptureAndInstantiationRespectArchiveBudget() throws {
+    func testTemplateCaptureAndInstantiationBeyondLegacyLimit() throws {
         var library = NoteLibrary.sample()
         var page = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
         let parent = try XCTUnwrap(page.parentID)
         page.attachments = [NoteAttachment(filename: "large.dat", data: Data(repeating: 48, count: 17 * 1024 * 1024))]
         try library.update(page)
         let id = try library.savePageTemplate(from: page.id, name: "Large")
+        let second = try library.savePageTemplate(from: page.id, name: "Second copy")
+        XCTAssertNotEqual(id, second)
+        let copy = try library.create(kind: .sheet, parentID: parent, usingTemplate: .saved(id))
+        XCTAssertEqual(library.node(id: copy)?.attachments, page.attachments)
         let original = library
-        XCTAssertThrowsError(try library.savePageTemplate(from: page.id, name: "Second copy"))
-        XCTAssertThrowsError(try library.create(kind: .sheet, parentID: parent, usingTemplate: .saved(id)))
+        XCTAssertThrowsError(try library.create(kind: .sheet, parentID: parent, usingTemplate: .saved(UUID())))
         XCTAssertEqual(library, original)
     }
 }

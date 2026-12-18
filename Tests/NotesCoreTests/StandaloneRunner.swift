@@ -88,12 +88,23 @@ struct StandaloneTestRunner {
         let exports = GroupedExportTests()
         let templates = SavedPageTemplateTests()
         let versions = VersionStoreTests()
+        let storage = WorkbookRepositoryTests()
         let search = NotebookSearchIndexTests()
         let tests: [(String, XCTestCase, () throws -> Void)] = [
             ("search folder names and explicit page tags", search, search.testHierarchySearchUsesNamesAndExplicitPageTags),
             ("Bloom hits require verified search terms", search, search.testBloomCandidatesStillRequireEachCompleteSubstring),
             ("search short Unicode and large tags", search, search.testShortUnicodeAndLargeTagsKeepExactMatches),
             ("search updates and index removal", search, search.testUpdatesReplaceSearchKeysAndDropUntaggedPages),
+            ("testMigrationAndIndependentWrites", storage, storage.testMigrationAndIndependentWrites),
+            ("testInterruptedSaveAndRecovery", storage, storage.testInterruptedSaveAndRecovery),
+            ("testExternalChanges", storage, storage.testExternalChanges),
+            ("testObjectRetention", storage, storage.testObjectRetention),
+            ("storage reuse and rollover", storage, storage.testRepeatedSavesReuseAssetsAcrossLiveAndHistoryGenerations),
+            ("testLargeMultiWorkbook", storage, storage.testLargeMultiWorkbook),
+            ("testLargeWorkbookHistoryRestoresBeyondLegacyArchiveLimit", versions, versions.testLargeWorkbookHistoryRestoresBeyondLegacyArchiveLimit),
+            ("testHistoryRejectsOversizedObjectBeforePublication", versions, versions.testHistoryRejectsOversizedObjectBeforePublication),
+            ("testPreUpgradeRevisionsSurviveAutomaticHistoryPruning", versions, versions.testPreUpgradeRevisionsSurviveAutomaticHistoryPruning),
+            ("testHistoryMetadataPressureReservesSpaceForLaterCheckpoints", versions, versions.testHistoryMetadataPressureReservesSpaceForLaterCheckpoints),
             ("version snapshots round-trip and reuse assets", versions, versions.testSnapshotRoundTripAndObjectReuse),
             ("reverted edits reuse the same history revision", versions, versions.testRevertedEditDoesNotPublishTimestampOnlyRevision),
             ("version interruption, loss and corruption recovery", versions, versions.testInterruptedPublishAndMissingOrCorruptNewObject),
@@ -106,7 +117,7 @@ struct StandaloneTestRunner {
             ("mixed page template snapshots and independent copies", templates, templates.testMixedPageSnapshotSurvivesSourceDeletionAndCreatesIndependentCopies),
             ("workbook template defaults and independent imports", templates, templates.testWorkbookDefaultsAreScopedAndImportsRemapCatalogReferences),
             ("archive version and atomic template validation", templates, templates.testVersionValidationAndRejectedTemplateOperationsAreAtomic),
-            ("template capture and creation archive budget", templates, templates.testTemplateCaptureAndInstantiationRespectArchiveBudget),
+            ("template capture and creation archive budget", templates, templates.testTemplateCaptureAndInstantiationBeyondLegacyLimit),
             ("workbook PDF cover, chapters and first-page topic headings", exports, exports.testWorkbookPDFOrdersSectionsAndPlacesEachTopicHeadingOnce),
             ("empty workbook cover and chapter PDF", exports, exports.testEmptyWorkbookPDFHasCoverWhileEmptyTopicAndBundleRemainUnavailable),
             ("ordered topic PDF and nested bookmarks", exports, exports.testTopicPDFIncludesOrderedPagesAndNestedBookmarks),
@@ -137,7 +148,7 @@ struct StandaloneTestRunner {
             ("image geometry atomic rejection", images, images.testImageGeometryAndIDsRejectAtomicallyAcrossArchiveAndClipboard),
             ("image byte pixel and container bounds", images, images.testImageBytePixelAndContainerLimitsRejectBeforeRendering),
             ("image archive version and mixed clipboard", images, images.testImagesRequireVersionThreeAndMixedClipboardRetainsBytes),
-            ("image archive size atomicity", images, images.testImageAggregateArchiveLimitRejectsDuplicateAndImportAtomically),
+            ("image archive size atomicity", images, images.testLargeImagePageDuplicateAndImportBeyondLegacyLimit),
             ("legacy line and template defaults", presentation, presentation.testLegacyArchivesDefaultToSolidLinesWithoutTemplates),
             ("line and template archive import duplicate", presentation, presentation.testLineAndTemplateChoicesSurviveSaveImportAndDuplicate),
             ("line pattern clipboard and selection", presentation, presentation.testPatternSurvivesClipboardAndSelectionTranslation),
@@ -230,7 +241,7 @@ struct StandaloneTestRunner {
             ("sheet numbering tampering atomicity", library, library.testNumberTamperingCannotPartiallyMutateLibrary),
             ("historical maximum sheet counters", library, library.testHistoricalMaximumCounterDoesNotBlockAvailableSheetNumbers),
             ("incremental sibling reorder bytes", library, library.testSiblingReorderSizeAndChangedIndicesMatchFullArchive),
-            ("full archive reorder atomicity", library, library.testFullArchiveRejectsGrowingReorderAtomically),
+            ("reorder beyond old library limit", library, library.testReorderGrowsBeyondLegacyLimit),
             ("move cycles and reorder", library, library.testMoveRejectsCycleAndAllowsReordering),
             ("search and favorites", library, library.testSearchUsesAllTokensTitlesBodiesTagsAndAccentFolding),
             ("trash and restore", library, library.testTrashSubtreeAndRestoreAncestors),
@@ -245,7 +256,7 @@ struct StandaloneTestRunner {
             ("sample library", library, library.testSampleLibraryValidAndHasSheet),
             ("depth limit", library, library.testDepthLimitCannotBeBypassedByParentFirstOrder),
             ("1000 sheet scale", library, library.testThousandSheetLibraryRemainsCompactAndSearchable),
-            ("oversized import and duplicate atomicity", library, library.testOversizedMergeAndDuplicateDoNotCommitPartialChanges),
+            ("large import and duplicate atomicity", library, library.testMergeAndDuplicateBeyondLegacyLimit),
             ("untrusted order overflow", library, library.testUntrustedOrderingCannotOverflow),
             ("trash search and byte budget", library, library.testTrashSearchIsExplicitAndNodeByteBudgetMatchesArchive),
             ("exact archive size for handwriting and undo", library, library.testIncrementalInkSizeMatchesArchiveAcrossEditsAndUndo),
@@ -267,6 +278,8 @@ struct StandaloneTestRunner {
             ("external deletion conflict", repository, repository.testExternalDeletionAndUnexpectedExistingFileRefuseOverwrite),
             ("corrupt library explicit recovery", repository, repository.testCorruptLibraryIsPreservedAndSavesAreBlockedUntilExplicitRecovery),
             ("missing recovery backup", repository, repository.testRecoveryWithoutBackupDoesNotModifyPrimary),
+            ("bounded portable export preflight", repository, repository.testPortableExportRejectsOversizedSharedAssetsBeforeEncoding),
+            ("portable JSON exact size and compatibility", repository, repository.testPortableExportMatchesSortedJSONAndChecksExactBoundary),
             ("oversized file bounded reader", repository, repository.testBoundedReaderRejectsOversizedSparseFileBeforeLoading),
             ("export import persistence integration", repository, repository.testArchiveImportAndExportIntegration)
         ]

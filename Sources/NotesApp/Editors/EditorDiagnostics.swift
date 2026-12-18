@@ -1919,13 +1919,13 @@ enum EditorDiagnostics {
                   "native Return commits parsed tags through the actual component")
         store.setAutoSaveEnabled(false)
         try check(store.flush(), "record the pre-draft archive in manual-only mode")
-        let beforeTagSave = try LibraryArchive.read(from: store.libraryURL)
+        let beforeTagSave = try store.savedArchiveForDiagnostics()
         tagsEditor = try focus(controls.tags)
         try replace(tagsEditor, "review,  café")
         try check(store.hasUnsavedChanges && !store.dirty && !store.prepareForQuit(),
                   "a focused tag-only draft requires a manual quit decision without changing stored tags")
         store.handleSceneDeactivation(background: true)
-        let afterBackground = try LibraryArchive.read(from: store.libraryURL)
+        let afterBackground = try store.savedArchiveForDiagnostics()
         try check(afterBackground == beforeTagSave, "backgrounding preserves the last saved archive with a tag-only draft")
         tagsEditor.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: tagsEditor.selectedRange())
         let marked = tagsEditor.markedRange(), selection = tagsEditor.selectedRange(), history = tagsEditor.undoManager
@@ -1933,7 +1933,7 @@ enum EditorDiagnostics {
         try check(tagsEditor.hasMarkedText() && saveControls.control("library-save-workspace")?.perform() == true,
                   "a tag-only draft enables the mounted Save button during native composition")
         waitUntil { !store.hasUnsavedChanges }
-        let tagRepository = LibraryRepository(url: store.libraryURL)
+        let tagRepository = WorkbookRepository(url: store.libraryURL)
         let manuallySavedTags = try tagRepository.load()?.node(id: sheetID)?.tags
         try check(manuallySavedTags == ["review", "café"] && window.firstResponder === tagsEditor &&
                   tagsEditor.hasMarkedText() && tagsEditor.markedRange() == marked &&

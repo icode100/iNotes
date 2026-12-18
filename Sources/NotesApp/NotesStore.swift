@@ -6,42 +6,72 @@ import AppKit
 #endif
 
 enum NotesCacheDirectory {
-    static func root(libraryOverride: URL? = nil) -> URL {
-        let override = libraryOverride ?? ProcessInfo.processInfo.environment["INOTES_DATA_DIR"].map {
-            URL(fileURLWithPath: $0, isDirectory: true)
+    static var libraryOverride: URL? {
+        #if INOTES_STORAGE_QA
+        // A QA executable must never fall back to the installed library or caches.
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let expected = support.appendingPathComponent("iNotes Storage QA 1", isDirectory: true)
+        guard Bundle.main.bundleIdentifier == "io.inotes.qa.workbook-storage1",
+              let path = Bundle.main.object(forInfoDictionaryKey: "INotesQADataDirectory") as? String,
+              URL(fileURLWithPath: path).standardizedFileURL.path == expected.standardizedFileURL.path,
+              expected.resolvingSymlinksInPath().path == expected.standardizedFileURL.path else {
+            fatalError("The Storage QA data folder is missing or unsafe.")
         }
+        return expected
+        #else
+        return ProcessInfo.processInfo.environment["INOTES_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        #endif
+    }
+
+    static func root(libraryOverride: URL? = nil) -> URL {
+        let override = libraryOverride ?? Self.libraryOverride
         let caches = override?.appendingPathComponent("Caches", isDirectory: true)
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         return caches.appendingPathComponent("iNotes", isDirectory: true)
     }
 }
 
+struct WorkbookStorageUsage: Sendable {
+    struct Item: Identifiable, Sendable {
+        let id: UUID
+        let name: String
+        let bytes: Int64
+        let inTrash: Bool
+    }
+    var workbooks: [Item] = []
+    var liveBytes: Int64 = 0
+    var available: Int64?
+    var lowSpace: Bool { available.map { $0 < 512 * 1024 * 1024 } ?? false }
+}
+
 enum LibraryFilter: String, CaseIterable { case all = "All pages", favorites = "Favorites", trash = "Trash" }
 
-/// Each repository operation runs on one queue, including the compare-and-replace
-/// against the bytes read on the previous operation. Only snapshots and results
-/// cross the queue boundary.
+/// All index commits run on one serial queue. Backup workers receive only
+/// immutable, successfully committed snapshots, sharing unchanged storage.
 private final class LocalLibraryWriter: @unchecked Sendable {
     let queue = DispatchQueue(label: "io.inotes.local-save", qos: .utility)
-    private let repository: LibraryRepository
+    private let repository: WorkbookRepository
     private var lastResult: (id: UUID, value: Result<Void, Error>)?
     private let archiveLock = NSLock()
-    private var archive: Data?
+    private var durable: NoteLibrary?
+    private var usage = WorkbookStorageUsage()
+    var storageUsage: WorkbookStorageUsage { archiveLock.withLock { usage } }
 
-    init(url: URL) { repository = LibraryRepository(url: url) }
+    init(url: URL) { repository = WorkbookRepository(url: url) }
+    var indexURL: URL { repository.indexURL }
 
     func load() throws -> NoteLibrary? {
         try queue.sync {
             let library = try repository.load()
-            updateArchive()
+            updateSnapshot(library)
             return library
         }
     }
 
-    func durableArchive() throws -> Data {
+    func durableSnapshot() throws -> NoteLibrary {
         try archiveLock.withLock {
-            guard let archive else { throw RepositoryError.recoveryRequired }
-            return archive
+            guard let durable else { throw RepositoryError.recoveryRequired }
+            return durable
         }
     }
 
@@ -49,7 +79,7 @@ private final class LocalLibraryWriter: @unchecked Sendable {
     func restore() throws -> NoteLibrary {
         try queue.sync {
             let library = try repository.restoreFromBackup()
-            updateArchive()
+            updateSnapshot(library)
             return library
         }
     }
@@ -57,20 +87,30 @@ private final class LocalLibraryWriter: @unchecked Sendable {
     func save(_ snapshot: NoteLibrary) throws {
         try queue.sync {
             try repository.save(snapshot)
-            updateArchive()
+            updateSnapshot(snapshot)
         }
     }
 
-    private func updateArchive() {
-        let durable = try? repository.durableArchive()
-        archiveLock.withLock { archive = durable }
+    private func updateSnapshot(_ snapshot: NoteLibrary?) {
+        let sizes = repository.liveBytesByWorkbook
+        let workbooks = snapshot?.nodes.compactMap { node -> WorkbookStorageUsage.Item? in
+            guard node.kind == .workbook, let bytes = sizes[node.id] else { return nil }
+            return .init(id: node.id, name: node.displayTitle, bytes: bytes, inTrash: node.isTrashed)
+        }.sorted { $0.bytes > $1.bytes } ?? []
+        let space = try? indexURL.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        let measured = WorkbookStorageUsage(workbooks: workbooks, liveBytes: repository.liveBytes,
+                                            available: space?.volumeAvailableCapacity.map(Int64.init))
+        archiveLock.withLock {
+            durable = snapshot
+            usage = measured
+        }
     }
 
     func autosave(_ snapshot: NoteLibrary, id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         queue.async { [self] in
             let result = Result {
                 try repository.save(snapshot)
-                updateArchive()
+                updateSnapshot(snapshot)
             }
             lastResult = (id, result)
             DispatchQueue.main.async { completion(result) }
@@ -118,6 +158,9 @@ final class NotesStore: ObservableObject {
     var hasUnsavedChanges: Bool { dirty || hasPendingTagEdits }
     var displayedSaveStatus: String { hasPendingTagEdits && !dirty ? "Unsaved tag edits" : saveStatus }
     @Published var recoveryAvailable = false
+    @Published private(set) var deviceHistoryWarning: String?
+    @Published private(set) var deviceHistoryBytes: Int64?
+    var storageUsage: WorkbookStorageUsage { writer.storageUsage }
     private let writer: LocalLibraryWriter
     private enum HistoryTarget: Hashable {
         case device, folder(BackupDestination)
@@ -131,7 +174,9 @@ final class NotesStore: ObservableObject {
     private let legacyWorkspaceCacheURL: URL
     private let preferences: UserDefaults
     private let backupOwnerID: UUID
+    // The legacy URL remains the stable preference and backup owner identity.
     let libraryURL: URL
+    var indexURL: URL { writer.indexURL }
     let workspaceCacheURL: URL
     private static let workspaceCacheQueue = DispatchQueue(label: "io.inotes.workspace-cache", qos: .utility)
     private var rememberedPageID: UUID?
@@ -246,7 +291,7 @@ final class NotesStore: ObservableObject {
     private var backupSessionOnly: Set<BackupDestination> = []
     private var backupPermissionErrors: [BackupDestination: String] = [:]
     private var canSave = true
-    private var serializedBytes = 0
+    private var estimatedSaveBytes = 0
 
     init(directory: URL? = nil, preferences: UserDefaults = .standard, backupInterval: Duration = .seconds(120)) {
         self.backupInterval = backupInterval
@@ -254,9 +299,7 @@ final class NotesStore: ObservableObject {
         self.autoSaveEnabled = (preferences.object(forKey: "autoSaveEnabled") as? Bool) ?? true
         self.notebookDefaults = NotebookDefaults.load(from: preferences)
         let base: URL
-        if let override = directory ?? ProcessInfo.processInfo.environment["INOTES_DATA_DIR"].map({
-            URL(fileURLWithPath: $0, isDirectory: true)
-        }) {
+        if let override = directory ?? NotesCacheDirectory.libraryOverride {
             base = override
         } else {
             base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -273,7 +316,15 @@ final class NotesStore: ObservableObject {
         if let value = preferences.string(forKey: ownerKey), let existing = UUID(uuidString: value) {
             backupOwnerID = existing
         } else {
+            #if INOTES_STORAGE_QA
+            // A private history copy can be seeded under a new owner. Never
+            // import provider preferences or share a production writer.
+            let seed = base.appendingPathComponent("QAHistoryOwner")
+            let created = (try? BoundedFileReader.read(from: seed, maximumBytes: 36))
+                .flatMap { UUID(uuidString: String(decoding: $0, as: UTF8.self)) } ?? UUID()
+            #else
             let created = UUID()
+            #endif
             backupOwnerID = created
             preferences.set(created.uuidString, forKey: ownerKey)
         }
@@ -283,12 +334,12 @@ final class NotesStore: ObservableObject {
                 library = saved
                 nodePositions = Self.positions(in: saved)
                 lastSaved = DurableReceipt(revision: editRevision, date: saved.modifiedAt)
-                serializedBytes = try LibraryArchive.encode(saved).count
+                estimatedSaveBytes = Self.saveWeight(saved)
                 saveStatus = "Saved on this device"
             } else {
                 try makeWelcome()
                 recordNodeEdits(nil, in: library)
-                serializedBytes = try LibraryArchive.encode(library).count
+                estimatedSaveBytes = Self.saveWeight(library)
                 dirty = true
                 if autoSaveEnabled { _ = flush() } else { saveStatus = "Unsaved changes" }
             }
@@ -605,7 +656,6 @@ final class NotesStore: ObservableObject {
         do {
             var candidate = library
             try candidate.update(node)
-            _ = try LibraryArchive.encode(candidate)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -622,8 +672,7 @@ final class NotesStore: ObservableObject {
             guard node.id == id else { throw LibraryError.invalidData("A content edit cannot change the page ID.") }
             var updatedLibrary = library
             try updatedLibrary.update(node)
-            let size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: library, to: updatedLibrary,
-                                                               previousSize: serializedBytes)
+            let size = estimatedSaveBytes - Self.saveWeight(library.nodes[index]) + Self.saveWeight(updatedLibrary.nodes[index])
             let samePosition = NodePosition(library.nodes[index]) == NodePosition(node)
             return mutate({ $0 = updatedLibrary }, knownSize: size, editedIndices: samePosition ? [index] : nil)
         } catch { errorMessage = error.localizedDescription; return false }
@@ -670,7 +719,7 @@ final class NotesStore: ObservableObject {
     private func commitPendingTags(for ids: [UUID]) -> Bool {
         guard !ids.isEmpty else { return true }
         var candidate = library
-        var size = serializedBytes
+        var size = estimatedSaveBytes
         var changed: [Int] = []
         do {
             for id in ids {
@@ -679,9 +728,8 @@ final class NotesStore: ObservableObject {
                 var page = candidate.nodes[index]
                 guard !page.isTrashed, page.tags != tags else { continue }
                 page.tags = tags
-                let previous = candidate
+                size += Self.saveWeight(page) - Self.saveWeight(candidate.nodes[index])
                 try candidate.update(page)
-                size = try LibraryArchive.sizeAfterUpdatingNode(at: index, from: previous, to: candidate, previousSize: size)
                 changed.append(index)
             }
             if !changed.isEmpty && !mutate({ $0 = candidate }, knownSize: size, editedIndices: changed) { return false }
@@ -740,7 +788,7 @@ final class NotesStore: ObservableObject {
         do {
             var candidate = library
             guard let change = try candidate.reorderSibling(id, in: parent, relativeTo: targetID, after: after,
-                                                             previousSize: serializedBytes) else { return false }
+                                                             previousSize: estimatedSaveBytes) else { return false }
             if change.editedIndices.isEmpty { return true }
             return mutate({ $0 = candidate }, knownSize: change.size, editedIndices: change.editedIndices)
         } catch { errorMessage = error.localizedDescription; return false }
@@ -768,7 +816,8 @@ final class NotesStore: ObservableObject {
         do {
             var candidate = library
             try work(&candidate)
-            serializedBytes = try knownSize ?? LibraryArchive.encode(candidate).count
+            if knownSize == nil { try candidate.validate() }
+            estimatedSaveBytes = knownSize ?? Self.saveWeight(candidate)
             editRevision &+= 1
             recordNodeEdits(editedIndices, in: candidate)
             navigationSearchEdits = editedIndices
@@ -797,12 +846,27 @@ final class NotesStore: ObservableObject {
         if enabled { scheduleAutosave() }
     }
 
+    // Used only to pace automatic saves. Avoid base64 conversion, encoding a
+    // page on every pen lift, or traversing unrelated workbooks for an edit.
+    private static func saveWeight(_ node: NoteNode) -> Int {
+        var bytes = 512 + node.body.utf8.count + (node.richTextRTF?.count ?? 0) + (node.pencilKitData?.count ?? 0)
+        for image in node.images { bytes += image.imageData.count * 4 / 3 }
+        for file in node.attachments { bytes += file.data.count * 4 / 3 }
+        for stroke in node.strokes { bytes += 128 + stroke.points.count * 64 }
+        for box in node.textBoxes { bytes += box.text.utf8.count + (box.rtfData?.count ?? 0) }
+        return bytes
+    }
+
+    private static func saveWeight(_ library: NoteLibrary) -> Int {
+        library.nodes.reduce(0) { $0 + saveWeight($1) }
+    }
+
     private func scheduleAutosave() {
         guard autoSaveEnabled, pendingManualRequest == nil else { return }
         let quiet = (lastEditTime ?? .now).advanced(by: .milliseconds(650))
-        // A short pause shouldn't rewrite a 64 MiB archive every four seconds.
-        // Space recurring saves by the serialized primary's size at 1 MiB/s.
-        let spacing = Duration.seconds(max(4.0, Double(serializedBytes) / (1024 * 1024)))
+        // Unchanged workbook data is reused. Bound the time between eligible
+        // saves so a large library cannot defer saving for minutes.
+        let spacing = Duration.seconds(min(10, max(4, Double(estimatedSaveBytes) / (1024 * 1024))))
         let deadline = max(quiet, lastBackgroundSave?.advanced(by: spacing) ?? quiet)
         guard deadline != scheduledSave else { return }
         saveTask?.cancel()
@@ -921,7 +985,7 @@ final class NotesStore: ObservableObject {
             refreshTagDraftStatus()
             cancelPendingAutosave()
             editRevision &+= 1
-            serializedBytes = try LibraryArchive.encode(library).count
+            estimatedSaveBytes = Self.saveWeight(library)
             recordDurable(SaveRequest(revision: editRevision, snapshot: library))
             canSave = true
             recoveryAvailable = false
@@ -997,7 +1061,7 @@ final class NotesStore: ObservableObject {
             } else {
                 access = nil
             }
-            let archive = Result { try self.writer.durableArchive() }
+            let archive = Result { try self.writer.durableSnapshot() }
             let result: Result<WorkbookHistory.Batch, Error> = await withCheckedContinuation { continuation in
                 queue.async {
                     continuation.resume(returning: Result {
@@ -1006,10 +1070,10 @@ final class NotesStore: ObservableObject {
                         return try withExtendedLifetime(access) {
                             if case .folder = target {
                                 return try coordinateWorkbookFolder(location.directory.deletingLastPathComponent().deletingLastPathComponent()) {
-                                    try location.record(archive, workbooks: workbooks, cancelled: { request.isCancelled })
+                                    try location.record(library: archive, workbooks: workbooks, cancelled: { request.isCancelled })
                                 }
                             }
-                            return try location.record(archive, workbooks: workbooks, cancelled: { request.isCancelled })
+                            return try location.record(library: archive, workbooks: workbooks, cancelled: { request.isCancelled })
                         }
                     })
                 }
@@ -1029,6 +1093,10 @@ final class NotesStore: ObservableObject {
                 verifiedBackupRevision[target] = receipt.revision
                 if latest { backupNeedsWrite.remove(target) }
             }
+            if case .device = target {
+                deviceHistoryBytes = saved.managedBytes
+                deviceHistoryWarning = saved.cleanupWarning
+            }
             if case .folder(let destination) = target {
                 let now = Date()
                 if destination == .googleDrive { lastBackup = now } else { lastICloudBackup = now }
@@ -1041,6 +1109,9 @@ final class NotesStore: ObservableObject {
             }
         case .failure(let error):
             backupNeedsWrite.insert(target)
+            if case .device = target {
+                deviceHistoryWarning = "Device history will retry in two minutes. \(error.localizedDescription)"
+            }
             if case .folder(let destination) = target {
                 backupStatuses[destination] = "Workbook history needs attention. Retrying in 2 minutes. \(error.localizedDescription)"
             }
@@ -1051,6 +1122,15 @@ final class NotesStore: ObservableObject {
 
     func managedBackupDirectory(for destination: BackupDestination) -> URL? {
         history(for: .folder(destination))?.directory
+    }
+
+    func measureDeviceHistory() async {
+        do {
+            let total = try await readHistory(destination: nil) { try $0.managedBytes() }
+            deviceHistoryBytes = total
+        } catch {
+            deviceHistoryWarning = "Could not measure local history. \(error.localizedDescription)"
+        }
     }
 
     func recoverableWorkbooks(in destination: BackupDestination?) async throws -> [WorkbookHistory.SavedWorkbook] {
@@ -1135,7 +1215,7 @@ final class NotesStore: ObservableObject {
         return try await Task.detached(priority: .utility) {
             try withExtendedLifetime(access) {
                 let current = try coordinateWorkbookFolder(folder) {
-                    try LegacyBackupCleanup.writeVerificationCopy(writer.durableArchive(), in: folder)
+                    try LegacyBackupCleanup.writeVerificationCopy(LibraryArchive.encode(writer.durableSnapshot()), in: folder)
                 }
                 return try LegacyBackupCleanup.remove(ids, from: preview, verifiedBackupURL: current)
             }
@@ -1281,6 +1361,13 @@ final class NotesStore: ObservableObject {
 
 #if os(macOS)
 extension NotesStore {
+    /// Reopen the committed index from scratch so persistence checks exercise
+    /// the new repository, including every referenced data object.
+    func savedArchiveForDiagnostics() throws -> Data {
+        guard let saved = try WorkbookRepository(url: libraryURL).load() else { throw LibraryError.nodeNotFound }
+        return try LibraryArchive.encode(saved)
+    }
+
     func selectWelcomePageForDiagnostics() throws {
         guard let page = library.nodes.first(where: { $0.kind == .sheet && !$0.isTrashed }),
               let parent = page.parentID else { throw LibraryError.nodeNotFound }
@@ -1315,7 +1402,7 @@ extension NotesStore {
         let store = NotesStore(directory: root.appendingPathComponent("local"), preferences: preferences, backupInterval: .milliseconds(180))
         try store.selectWelcomePageForDiagnostics()
         guard let id = store.selectedSheet?.id else { throw LibraryError.nodeNotFound }
-        let reader = LibraryRepository(url: store.libraryURL)
+        let reader = WorkbookRepository(url: store.libraryURL)
         let gate = hold(store.writer.queue)
         defer { gate.signal() }
         store.rename(id, to: "First snapshot")
@@ -1420,7 +1507,7 @@ extension NotesStore {
         retryStore.setAutoSaveEnabled(false)
         try check(!retryStore.flush() && retryStore.dirty, "A later external edit blocks explicit flush")
         try check(retryStore.showsUnsavedIndicator(for: id), "A failed current flush keeps its page marked despite an older callback for the same revision")
-        try check(try LibraryArchive.decode(retryStore.writer.durableArchive()).node(id: id)?.title == "Manual revision"
+        try check(try retryStore.writer.durableSnapshot().node(id: id)?.title == "Manual revision"
                   && retryStore.backupNeedsWrite.contains(.folder(.googleDrive)),
                   "A failed flush retains its preceding successful snapshot for folder backup")
         let retryGate = hold(retryStore.writer.queue)
@@ -1447,7 +1534,7 @@ extension NotesStore {
         let store = NotesStore(directory: directory, preferences: preferences, backupInterval: .milliseconds(480))
         try store.selectWelcomePageForDiagnostics()
         guard let id = store.sheetID else { throw LibraryError.nodeNotFound }
-        let reader = LibraryRepository(url: store.libraryURL)
+        let reader = WorkbookRepository(url: store.libraryURL)
         try check(store.autoSaveEnabled, "Auto Save is enabled for a new preference domain")
 
         let provider = root.appendingPathComponent("manual-provider", isDirectory: true)
@@ -1456,7 +1543,7 @@ extension NotesStore {
         store.rename(id, to: "Saved before switching off")
         try check(store.flush() && store.backupTasks[.folder(.googleDrive)] != nil,
                   "A durable snapshot schedules a backup before the next edit")
-        let savedBytes = try LibraryArchive.read(from: store.libraryURL)
+        let savedBytes = try store.savedArchiveForDiagnostics()
         store.rename(id, to: "Pending at switch-off")
         guard let originalDeadline = store.scheduledSave else {
             throw LibraryError.invalidData("Expected a pending debounce before switching off Auto Save.")
@@ -1469,19 +1556,19 @@ extension NotesStore {
         while ContinuousClock.now <= originalDeadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
         try check(store.dirty && store.saveTask == nil && store.savingRequest == nil,
                   "Editing, idle, inactivity and backgrounding leave manual-only edits pending")
-        try check(try LibraryArchive.read(from: store.libraryURL) == savedBytes,
+        try check(try store.savedArchiveForDiagnostics() == savedBytes,
                   "The canceled debounce and scene callbacks leave the primary archive byte-for-byte intact")
         try wait("The queued provider backs up the previously saved snapshot") { store.lastBackup != nil }
         guard let history = store.history(for: .folder(.googleDrive)),
               let workbook = store.library.roots.first?.id,
-              let saved = try LibraryArchive.decode(savedBytes).workbookSnapshots(among: [workbook]).first else {
+              let saved = try reader.load()?.workbookSnapshots(among: [workbook]).first else {
             throw LibraryError.nodeNotFound
         }
         let revisions = try history.revisions(for: workbook)
         try check(revisions.count == 1 && (try history.restore(revisions[0].id, of: workbook)) == saved.library,
                   "A provider scheduled before the edit copies only the durable workbook")
         store.disconnectDrive()
-        try check(!store.prepareForQuit() && store.dirty && (try LibraryArchive.read(from: store.libraryURL)) == savedBytes,
+        try check(!store.prepareForQuit() && store.dirty && (try store.savedArchiveForDiagnostics()) == savedBytes,
                   "A quit without the user's Save leaves the unsaved edit in memory")
 
         let gate = hold(store.writer.queue)

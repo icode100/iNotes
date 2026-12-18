@@ -203,6 +203,7 @@ public enum LibraryError: Error, LocalizedError, Equatable {
     case unsupportedVersion(Int)
     case invalidData(String)
     case tooLarge
+    case portableArchiveTooLarge
 
     public var errorDescription: String? {
         switch self {
@@ -213,7 +214,8 @@ public enum LibraryError: Error, LocalizedError, Equatable {
         case .duplicateID: "The library contains duplicate identifiers."
         case .unsupportedVersion(let version): "This library uses format version \(version), which this app cannot open."
         case .invalidData(let detail): "Invalid library: \(detail)"
-        case .tooLarge: "The library exceeds the 64 MiB archive limit."
+        case .tooLarge: "This item exceeds the supported size or object count. Try a smaller file or selection."
+        case .portableArchiveTooLarge: "A single portable JSON archive can contain up to 512 MiB. Export individual workbooks from Automatic backups. Your local workbooks have no shared size limit."
         }
     }
 }

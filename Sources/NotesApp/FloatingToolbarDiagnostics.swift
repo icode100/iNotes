@@ -216,14 +216,14 @@ enum FloatingToolbarDiagnostics {
             store.dirty && store.selectedSheet?.body == seed + suffix && button(dockedSave)?.isEnabled == true
         }
         let accepted = try store.archiveData()
-        let beforeSave = try LibraryArchive.read(from: store.libraryURL)
+        let beforeSave = try store.savedArchiveForDiagnostics()
         try check(beforeSave != accepted && window.firstResponder === editor, "the active editor has unsaved bytes before pressing Save")
         // Invoke the same mounted button action without yielding to another autosave turn.
         try check(button(dockedSave)?.perform() == true, "the enabled docked Save button accepts the press")
         try wait("docked Save disables after the edited revision reaches disk") {
             !store.dirty && button(dockedSave)?.isEnabled == false
         }
-        let saved = try LibraryArchive.read(from: store.libraryURL)
+        let saved = try store.savedArchiveForDiagnostics()
         try check(saved == accepted, "docked Save persists the complete accepted library")
         try checkPage("Docked Save")
         try check(window.firstResponder === editor && editor.selectedRange() == caret && manager.canUndo && !manager.canRedo,

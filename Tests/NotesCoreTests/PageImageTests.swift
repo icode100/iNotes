@@ -249,7 +249,7 @@ final class PageImageTests: XCTestCase {
         XCTAssertEqual(note.pageContent, content)
     }
 
-    func testImageAggregateArchiveLimitRejectsDuplicateAndImportAtomically() throws {
+    func testLargeImagePageDuplicateAndImportBeyondLegacyLimit() throws {
         // Bounded ancillary bytes keep this fixture's decoded image at one pixel,
         // while exercising the real JSON/base64 archive budget rather than an estimate.
         var padded = png
@@ -268,12 +268,15 @@ final class PageImageTests: XCTestCase {
         try page.validatePageContent()
         XCTAssertThrowsError(try PageClipboardPayload.decodeValidated(JSONEncoder().encode(page)))
         let oversizedPage = PageClipboardPayload(images: (0..<8).map { _ in PageImage(imageData: padded) })
-        XCTAssertThrowsError(try oversizedPage.validatePageContent())
+        try oversizedPage.validatePageContent()
+        let source = library
+        let copy = try library.duplicate(id: sheet.id)
+        XCTAssertEqual(library.node(id: copy)?.images, sheet.images)
+        let exported = try LibraryArchive.encode(library)
+        XCTAssertTrue(exported.count > 64 * 1024 * 1024)
+        XCTAssertEqual(try LibraryArchive.decode(exported).node(id: copy)?.images, sheet.images)
+        XCTAssertEqual(try library.merge(source).count, 1)
         let previous = library
-        XCTAssertThrowsError(try library.duplicate(id: sheet.id))
-        XCTAssertEqual(library, previous)
-        XCTAssertThrowsError(try library.merge(previous))
-        XCTAssertEqual(library, previous)
         var invalid = sheet
         invalid.images[0].imageData = Data("bad PNG".utf8)
         let invalidNodes = previous.nodes.map { $0.id == sheet.id ? invalid : $0 }

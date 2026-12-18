@@ -35,8 +35,8 @@ public struct VersionStoreSave: Sendable {
     public let cleanupWarning: String?
 }
 
-/// A prototype for a caller-owned local destination. Call on a background queue
-/// with bytes from a durable save. The store never writes the live library.
+/// Call on a background queue with a durable save. The store never writes
+/// the live library.
 public final class VersionStore {
     public let directoryURL: URL
     private let destination: URL
@@ -56,7 +56,6 @@ public final class VersionStore {
     private static let objectLimit = 200_000
     private static let recordBytes = 32 * 1024 * 1024
     private static let recordScanBytes = 128 * 1024 * 1024
-    private static let restoreBytes = 128 * 1024 * 1024
     private static let collectionLimit = 512
 
     public init(destination: URL, ownerID: UUID, policy: BackupRetentionPolicy = .init()) {
@@ -75,28 +74,48 @@ public final class VersionStore {
         try save(validated: LibraryArchive.decode(archive), at: date, beforePublication: beforePublication)
     }
 
-    // Workbook scopes are projected from an already size-checked, decoded archive.
+    // Workbook scopes are projected from a validated durable snapshot. A
+    // smaller test ceiling exercises rejection without allocating a huge blob.
     func save(validated library: NoteLibrary, at date: Date,
+              maximumObjectBytes: Int = LibraryArchive.maximumBytes,
+              metadataBudget: Int64 = Int64(VersionStore.recordScanBytes - VersionStore.recordBytes),
               beforePublication: () throws -> Void = {}) throws -> VersionStoreSave {
         guard BackupRetentionPolicy.supportedDate(date) else { throw VersionStoreError.invalidRevision }
+        guard (0...LibraryArchive.maximumBytes).contains(maximumObjectBytes) else {
+            throw VersionStoreError.inspectionLimit
+        }
         return try withDirectories(create: true) { directories in
             let (existing, invalid) = try records(in: directories.revisions)
             // A malformed record could protect objects we cannot identify.
             guard invalid.isEmpty else { throw VersionStoreError.invalidRevision }
             let installed = try files(in: directories.objects, limit: Self.objectLimit)
             var inventory: [String: Int] = [:]
+            // Keep references to missing payloads until the complete record
+            // passes its bounds. A rejected checkpoint must not leave a new
+            // set of unreachable files on every retry.
+            var pending: [String: Data] = [:]
             var objectsWritten = 0
+            func publishObjects() throws {
+                for (hash, bytes) in pending {
+                    try directories.objects.publish(bytes, as: hash)
+                    try verify(hash, size: bytes.count, in: directories.objects)
+                    objectsWritten += 1
+                }
+                try directories.objects.sync()
+                pending.removeAll()
+            }
             func writeObject(_ bytes: Data, hash: String) throws -> String {
+                guard bytes.count <= maximumObjectBytes else { throw VersionStoreError.inspectionLimit }
                 if inventory[hash] != nil { return hash }
                 guard inventory.count < Self.objectLimit else { throw VersionStoreError.inspectionLimit }
                 if try directories.objects.info(hash) == nil {
-                    guard installed.count + objectsWritten < Self.objectLimit else {
+                    guard installed.count + pending.count < Self.objectLimit else {
                         throw VersionStoreError.inspectionLimit
                     }
-                    try directories.objects.publish(bytes, as: hash)
-                    objectsWritten += 1
+                    pending[hash] = bytes
+                } else {
+                    try verify(hash, size: bytes.count, in: directories.objects)
                 }
-                try verify(hash, size: bytes.count, in: directories.objects)
                 inventory[hash] = bytes.count
                 return hash
             }
@@ -139,23 +158,29 @@ public final class VersionStore {
             }
             if matchesLatest { pendingNodes.removeAll() }
             else { try writePendingNodes() }
-            try directories.objects.sync()
             var records = existing
             let revisionID: String
             let didPublish: Bool
             if let latest, matchesLatest {
+                try publishObjects() // Repair missing objects even for an unchanged checkpoint.
                 revisionID = latest.id
                 didPublish = false
             } else {
                 guard existing.count < Self.revisionLimit else { throw VersionStoreError.inspectionLimit }
                 let sequence = (existing.first?.record.sequence ?? 0).addingReportingOverflow(1)
                 guard !sequence.overflow else { throw VersionStoreError.invalidRevision }
-                let record = Record(schema: 1, owner: ownerID, sequence: sequence.partialValue,
+                // Old readers must stop before applying their pruning policy
+                // to a history that includes protected pre-upgrade versions.
+                let record = Record(schema: 2, owner: ownerID, sequence: sequence.partialValue,
                                     savedAt: date, workbookTitle: library.nodes.first { $0.kind == .workbook }?.title,
                                     snapshot: snapshot, objects: inventory)
                 let bytes = try VersionSnapshot.encoder().encode(record)
-                guard bytes.count <= Self.recordBytes else { throw VersionStoreError.inspectionLimit }
+                let scannedBytes = existing.reduce(Int64(0)) { $0 + $1.state.size }
+                guard bytes.count <= Self.recordBytes, scannedBytes + Int64(bytes.count) <= Self.recordScanBytes else {
+                    throw VersionStoreError.inspectionLimit
+                }
                 revisionID = VersionStoreHash.digest(bytes)
+                try publishObjects()
                 try beforePublication()
                 try directories.objects.verifyLocation()
                 try directories.revisions.publish(bytes, as: revisionID)
@@ -170,11 +195,11 @@ public final class VersionStore {
             var warning: String?
             do {
                 beforeCleanup = try measure(directories)
-                let incomplete = try collect(records, in: directories, now: date)
+                let incomplete = try collect(records, in: directories, now: date, metadataBudget: metadataBudget)
                 usage = try measure(directories)
                 if incomplete { warning = "Some revisions are still waiting for valid objects." }
                 if let usage, usage.bytes > policy.maximumBytes {
-                    warning = "Managed history is over its target. Protected revisions, unavailable files or pending cleanup can keep it over budget."
+                    warning = "Managed history is over its target. Pre-upgrade versions, the two newest verified versions, unavailable files or pending cleanup can keep it over budget."
                 }
             } catch {
                 warning = "The revision was saved. Cleanup could not finish. \(error.localizedDescription)"
@@ -203,22 +228,20 @@ public final class VersionStore {
         }
     }
 
-    /// Reconstructs and validates a portable snapshot. This does not replace a live library.
+    /// Reconstruct a workbook directly from bounded, digest-verified objects.
+    /// Repeated assets share storage. A portable export is a separate operation.
     public func restore(_ revisionID: String) throws -> NoteLibrary {
         guard VersionStoreHash.isDigest(revisionID) else { throw VersionStoreError.invalidRevision }
         return try withDirectories(create: false) { directories in
             let record = try loadRecord(revisionID, in: directories.revisions).record
-            var readBytes = 0
             var visited = Set<String>()
             let library = try record.snapshot.restore { hash in
                 guard let size = record.objects[hash] else { throw VersionStoreError.invalidRevision }
-                guard size <= Self.restoreBytes - readBytes else { throw LibraryError.tooLarge }
-                readBytes += size
                 visited.insert(hash)
                 return try readVerified(hash, size: size, in: directories.objects)
             }
             guard visited.count == record.objects.count else { throw VersionStoreError.invalidRevision }
-            _ = try LibraryArchive.encode(library)
+            try library.validate()
             return library
         }
     }
@@ -273,7 +296,7 @@ public final class VersionStore {
         let bytes = try directory.read(id, state: info.state, maximumBytes: Self.recordBytes)
         guard VersionStoreHash.digest(bytes) == id else { throw VersionStoreError.invalidRevision }
         let record = try JSONDecoder().decode(Record.self, from: bytes)
-        guard record.schema == 1, record.owner == ownerID, record.sequence > 0,
+        guard (1...2).contains(record.schema), record.owner == ownerID, record.sequence > 0,
               BackupRetentionPolicy.supportedDate(record.savedAt), record.objects.count <= Self.objectLimit,
               record.snapshot.nodes.count + record.snapshot.templates.count <= 50_000,
               record.objects.allSatisfy({ VersionStoreHash.isDigest($0.key) && (0...LibraryArchive.maximumBytes).contains($0.value) }),
@@ -354,7 +377,8 @@ public final class VersionStore {
 
     /// Only complete revisions are eligible for pruning. Removing records and
     /// syncing their directory first makes interruption leave reclaimable objects.
-    private func collect(_ records: [StoredRecord], in directories: Directories, now: Date) throws -> Bool {
+    private func collect(_ records: [StoredRecord], in directories: Directories, now: Date,
+                         metadataBudget: Int64 = Int64(VersionStore.recordScanBytes - VersionStore.recordBytes)) throws -> Bool {
         let objects = try files(in: directories.objects, limit: Self.objectLimit)
         let (complete, incomplete) = records.reduce(into: ([StoredRecord](), [StoredRecord]())) { groups, record in
             if isComplete(record.record, in: directories.objects) { groups.0.append(record) }
@@ -363,11 +387,22 @@ public final class VersionStore {
         // Protect the revision returned by save even when newer incomplete
         // records coexist with a clock rollback.
         var candidates: [VersionRetention.Candidate] = []
+        // Reserve room for the next manifest within the bounded reader.
+        // Apply the same priority as byte retention, counting each record
+        // just once even when it represents multiple calendar periods.
+        var remaining = metadataBudget
+        var included = Set<String>()
         func prioritize(_ revision: StoredRecord, protected: Bool = false) {
+            guard !included.contains(revision.id), protected || revision.state.size <= remaining else { return }
+            included.insert(revision.id)
+            remaining = max(0, remaining - revision.state.size)
             candidates.append(.init(id: revision.id, metadataBytes: revision.state.size,
                                     objects: revision.record.objects.keys, isProtected: protected))
         }
         for revision in incomplete { prioritize(revision, protected: true) }
+        for revision in complete where revision.record.schema == 1 {
+            prioritize(revision, protected: true)
+        }
         let recent = Array(complete.prefix(policy.recentCount))
         for revision in recent.prefix(2) { prioritize(revision, protected: true) }
         let descending = complete.sorted {

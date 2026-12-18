@@ -65,8 +65,7 @@ public struct PageClipboardPayload: Codable, Equatable, Sendable {
         return value
     }
 
-    /// A resulting page may exceed the single clipboard transfer budget, but it
-    /// must fit the archive budget and obey all aggregate geometry/pixel limits.
+    /// A page can exceed the single transfer budget. Validate its object and pixel limits.
     public func validatePageContent() throws {
         guard textBoxes.count <= 10_000, equations.count <= 10_000 else { throw LibraryError.tooLarge }
         try InkGeometryLimits.validate(strokes)
@@ -79,6 +78,5 @@ public struct PageClipboardPayload: Codable, Equatable, Sendable {
                                        pencilKitData: pencilKitData, textBoxes: textBoxes,
                                        equations: equations, images: images, diagrams: diagrams)
         try library.update(node)
-        _ = try LibraryArchive.encode(library)
     }
 }

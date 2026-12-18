@@ -326,4 +326,106 @@ final class VersionStoreTests: XCTestCase {
             XCTAssertEqual(try writer.restore(first.revisionID), try LibraryArchive.decode(original))
         }
     }
+
+    func testLargeWorkbookHistoryRestoresBeyondLegacyArchiveLimit() throws {
+        try withDestination { destination, owner in
+            var (library, pageID) = try fixture()
+            let book = try XCTUnwrap(library.roots.first?.id)
+            let history = WorkbookHistory(destination: destination, ownerID: owner)
+            let original = try LibraryArchive.encode(library)
+            XCTAssertEqual(try history.record(original).publishedCount, 1)
+            let baseline = try XCTUnwrap(history.revisions(for: book).first)
+            var page = try XCTUnwrap(library.node(id: pageID))
+            // The same large attachment can occur repeatedly in a workbook.
+            // Its 136 MiB expanded payload also crosses the old restore guard.
+            let data = Data(repeating: 37, count: 8 * 1024 * 1024)
+            page.attachments = (0..<17).map { NoteAttachment(filename: "copy-\($0).bin", data: data) }
+            try library.update(page)
+            let batch = try history.record(library: library)
+            XCTAssertEqual(batch.publishedCount, 1)
+            XCTAssertTrue(batch.managedBytes < 9 * 1024 * 1024)
+            XCTAssertEqual(try history.record(library: library, workbooks: [book]).publishedCount, 0)
+            let reader = WorkbookHistory(destination: destination, ownerID: owner)
+            let versions = try reader.revisions(for: book)
+            XCTAssertEqual(versions.count, 2)
+            let latest = try XCTUnwrap(versions.first)
+            XCTAssertTrue(latest.isAvailable)
+            let restored = try reader.restore(latest.id, of: book)
+            XCTAssertEqual(restored, library.workbookSnapshots().first?.library)
+            XCTAssertEqual(try reader.restore(baseline.id, of: book).node(id: pageID)?.attachments.count, 1)
+        }
+    }
+
+    func testHistoryRejectsOversizedObjectBeforePublication() throws {
+        try withDestination { destination, owner in
+            let writer = VersionStore(destination: destination, ownerID: owner)
+            var (library, pageID) = try fixture()
+            let original = try LibraryArchive.encode(library)
+            let saved = try writer.save(archive: original)
+            let baseline = try writer.usage()
+            var page = try XCTUnwrap(library.node(id: pageID))
+            let large = Data(repeating: 8, count: 65_537)
+            page.attachments.append(NoteAttachment(filename: "first.bin", data: Data(repeating: 3, count: 65_000)))
+            page.attachments.append(NoteAttachment(filename: "oversized.bin", data: large))
+            try library.update(page)
+            XCTAssertThrowsError(try writer.save(validated: library, at: Date(), maximumObjectBytes: 65_536))
+            let path = writer.directoryURL.appendingPathComponent("Objects/\(VersionStoreHash.digest(large))")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+            XCTAssertEqual(try writer.usage().bytes, baseline.bytes)
+            XCTAssertEqual(try writer.usage().fileCount, baseline.fileCount)
+            XCTAssertEqual(try writer.revisions().map(\.id), [saved.revisionID])
+            XCTAssertEqual(try writer.restore(saved.revisionID), try LibraryArchive.decode(original))
+        }
+    }
+
+    func testPreUpgradeRevisionsSurviveAutomaticHistoryPruning() throws {
+        try withDestination { destination, owner in
+            let policy = BackupRetentionPolicy(recentCount: 2, dailyDays: 0, monthlyMonths: 0, maximumBytes: 1)
+            let history = WorkbookHistory(destination: destination, ownerID: owner, policy: policy)
+            var (library, pageID) = try fixture()
+            let book = try XCTUnwrap(library.roots.first?.id)
+            let saved = try LibraryArchive.encode(library)
+            _ = try history.record(saved)
+            // Migration reads the same durable JSON bytes as the old writer,
+            // including dates expressed in milliseconds since 1970.
+            library = try LibraryArchive.decode(saved)
+            // Simulate an original v2 revision with its original schema.
+            let directory = history.directory.appendingPathComponent("VersionStore-\(book)/Revisions")
+            let initial = try XCTUnwrap(history.revisions(for: book).first)
+            let file = directory.appendingPathComponent(initial.id)
+            var record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            XCTAssertEqual(record["schema"] as? Int, 2)
+            record["schema"] = 1
+            let oldBytes = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+            let legacyID = VersionStoreHash.digest(oldBytes)
+            let legacyURL = directory.appendingPathComponent(legacyID)
+            try oldBytes.write(to: legacyURL)
+            try FileManager.default.removeItem(at: file)
+            XCTAssertEqual(try history.record(library: library).publishedCount, 0)
+            for step in 1...4 {
+                try library.rename(id: pageID, title: "Edit \(step)")
+                let batch = try history.record(library: library)
+                XCTAssertNotNil(batch.cleanupWarning)
+            }
+            let reader = WorkbookHistory(destination: destination, ownerID: owner, policy: policy)
+            let revisions = try reader.revisions(for: book)
+            XCTAssertEqual(revisions.count, 3)
+            XCTAssertEqual(try revisions.map { try reader.restore($0.id, of: book).node(id: pageID)?.title },
+                           ["Edit 4", "Edit 3", "Draft"])
+            XCTAssertEqual(try Data(contentsOf: legacyURL), oldBytes)
+        }
+    }
+
+    func testHistoryMetadataPressureReservesSpaceForLaterCheckpoints() throws {
+        try withDestination { destination, owner in
+            let store = VersionStore(destination: destination, ownerID: owner)
+            var (library, pageID) = try fixture()
+            for step in 1...6 {
+                try library.rename(id: pageID, title: "Edit \(step)")
+                _ = try store.save(validated: library, at: Date(), metadataBudget: 1)
+            }
+            let revisions = try store.revisions()
+            XCTAssertEqual(try revisions.map { try store.restore($0.id).node(id: pageID)?.title }, ["Edit 6", "Edit 5"])
+        }
+    }
 }

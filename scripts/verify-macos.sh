@@ -116,4 +116,5 @@ if not required.issubset(appearances):
 print("Verified native light/dark icon stacks and the older-macOS ICNS fallback.")
 PY
 "$APP/Contents/MacOS/iNotes" --smoke-test
+"$APP/Contents/MacOS/iNotes" --smoke-test --storage-test
 echo "Verified mounted DMG, app signature, ARM64 executable, deployment target, Applications link, and persistence smoke test."

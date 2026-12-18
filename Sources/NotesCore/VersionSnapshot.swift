@@ -39,21 +39,42 @@ struct VersionSnapshot: Codable {
     }
 
     func restore(read: (String) throws -> Data) throws -> NoteLibrary {
-        guard nodes.count + templates.count <= 50_000, modifiedAt.timeIntervalSinceReferenceDate.isFinite else {
+        guard nodes.count + templates.count <= 50_000, modifiedAt.timeIntervalSinceReferenceDate.isFinite,
+              Set(nodes).count == nodes.count, Set(templates).count == templates.count else {
             throw VersionStoreError.invalidRevision
         }
         let decoder = JSONDecoder()
+        // Binary payloads and ink groups can be referenced by many pages or
+        // templates. Decode each once, keeping copy-on-write storage shared.
+        // Node metadata is unique and can be released as each page is built.
+        var assets: [String: Data] = [:]
+        var ink: [String: [InkStroke]] = [:]
+        func readAsset(_ hash: String) throws -> Data {
+            if let cached = assets[hash] { return cached }
+            let data = try read(hash)
+            assets[hash] = data
+            return data
+        }
+        func readInk(_ hash: String) throws -> [InkStroke] {
+            if let cached = ink[hash] { return cached }
+            let group = try decoder.decode([InkStroke].self, from: read(hash))
+            guard !group.isEmpty, group.count <= VersionPage.strokesPerGroup else {
+                throw VersionStoreError.invalidRevision
+            }
+            ink[hash] = group
+            return group
+        }
         let restoredNodes = try nodes.map { reference in
             let version = try decoder.decode(VersionNode.self, from: read(reference))
             var node = version.metadata
-            (node.pageContent, node.attachments) = try version.page.restore(decoder: decoder, read: read)
+            (node.pageContent, node.attachments) = try version.page.restore(read: readAsset, readInk: readInk)
             return node
         }
         let restoredTemplates = try templates.map { reference in
             let version = try decoder.decode(VersionTemplate.self, from: read(reference))
             var page = NoteNode(kind: .sheet, title: "", paperStyle: version.paper,
                                 pageTemplate: version.guide, templateLinePattern: version.pattern)
-            (page.pageContent, page.attachments) = try version.page.restore(decoder: decoder, read: read)
+            (page.pageContent, page.attachments) = try version.page.restore(read: readAsset, readInk: readInk)
             var template = SavedPageTemplate(page: page, name: version.name)
             template.id = version.id
             return template
@@ -86,6 +107,8 @@ private struct VersionTemplate: Codable {
 }
 
 private struct VersionPage: Codable {
+    static let strokesPerGroup = 64
+
     struct Image: Codable {
         var metadata: PageImage
         let pixels: String
@@ -124,12 +147,12 @@ private struct VersionPage: Codable {
         nativeInk = try original.pencilKitData.map(write)
 
         // Tail appends replace at most one small group. A single unusually long
-        // stroke occupies its own object and is still bounded by the archive limit.
+        // stroke occupies its own object, subject to the page's point limit.
         var groups: [String] = []
         var first = 0
         var points = 0
         for (index, stroke) in original.strokes.enumerated() {
-            if index > first, (index - first == 64 || points + stroke.points.count > 8_192) {
+            if index > first, (index - first == Self.strokesPerGroup || points + stroke.points.count > 8_192) {
                 groups.append(try write(encoder.encode(Array(original.strokes[first..<index]))))
                 first = index
                 points = 0
@@ -142,7 +165,9 @@ private struct VersionPage: Codable {
         inkGroups = groups
     }
 
-    func restore(decoder: JSONDecoder, read: (String) throws -> Data) throws -> (PageContent, [NoteAttachment]) {
+    func restore(read: (String) throws -> Data, readInk: (String) throws -> [InkStroke]) throws -> (PageContent, [NoteAttachment]) {
+        guard images.count <= PageImageLimits.maximumImagesPerPage,
+              inkGroups.count <= InkGeometryLimits.maximumStrokeCount else { throw VersionStoreError.invalidRevision }
         var restored = content
         restored.images = try images.map { image in
             var value = image.metadata
@@ -152,10 +177,15 @@ private struct VersionPage: Codable {
         restored.rtfData = try richText.map(read)
         restored.pencilKitData = try nativeInk.map(read)
         restored.strokes = []
+        var remainingPoints = InkGeometryLimits.maximumPointCount
         for reference in inkGroups {
-            let group = try decoder.decode([InkStroke].self, from: read(reference))
+            let group = try readInk(reference)
             guard restored.strokes.count + group.count <= InkGeometryLimits.maximumStrokeCount else {
                 throw LibraryError.tooLarge
+            }
+            for stroke in group {
+                guard stroke.points.count <= remainingPoints else { throw LibraryError.tooLarge }
+                remainingPoints -= stroke.points.count
             }
             restored.strokes.append(contentsOf: group)
         }

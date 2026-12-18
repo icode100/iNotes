@@ -1,5 +1,93 @@
 # Validation
 
+## Build 2045 local release checks, 18 December 2026
+
+The user requested direct publication of 2.0.0 build 2045 after rigorous
+testing. On macOS 27.3 (26C62), the revised Swift history writer passed
+191 standalone tests including original schema 1 recovery under pressure,
+schema 2 retention, and rejection without leaving partial object sets.
+The 40-stroke storage fixture retained 20 versions and added 24,820 bytes
+live and 323,566 bytes in history. Six unchanged saves added zero bytes.
+
+The rebuilt isolated Mac QA app was 49,834,307 bytes. The executable
+SHA-256 was `057c2242b640e1756551b627275dfcaac2d3cd608cb1ff4bcc36d790a36649e0`.
+Its optimized reader reopened the isolated data, recovered the earlier
+generation, round-tripped the portable archive and restored the copied
+pre-upgrade versions in memory.
+
+The private pasteboard test passed with both six references to a shared
+8 MiB attachment and nine distinct 8 MiB attachments. Each run pasted a
+PNG, undid and redid the paste, added ink, saved, reopened, exported and
+restored a checkpoint. The second case used 75,504,124 live bytes and
+100,667,340 portable bytes. One local run measured 1.770 and 0.450 ms
+for the two synthetic paste calls and 17.184 and 25.027 ms for each ink
+edit with a synchronous save. These samples exclude display latency.
+
+In `--pen-history-benchmark` the 95th percentile pen lift handler took
+0.060 ms idle and 0.051 ms with four background revisions (80 samples per
+condition, 800 drag events each). The ink-heavy reorder test measured
+0.014 ms and 0.013 ms at p95 for page and chapter moves. These are synthetic
+AppKit measurements. They establish no physical stylus result.
+
+`scripts/benchmark-workbook-history.swift` passed four fresh-process
+restores, process termination before publication, retry without an object
+rewrite and recovery of three older versions with the newest object missing.
+In 20 sparse edits, the full-archive comparison wrote 446,504,960 process
+bytes and retained 446,461,063 bytes. Workbook history wrote 35,590,144
+and retained 48,449,933 bytes. The 46-edit attachment-heavy timeline
+wrote 1,314,349,056 and 646,299,648 process bytes respectively, retaining
+520,108,134 and 508,053,395 bytes. These figures depend on the workload
+and exclude cloud uploads and physical SSD write amplification.
+
+## iNotes 2.0.0 Storage QA 1, 18 December 2026
+
+This unpublished Mac build uses the isolated `io.inotes.qa.workbook-storage1`
+identity, a private Application Support directory, independent history and
+the Swift retention planner. It uses the same marketing version as build 2044.
+The ad hoc signed ARM64 bundle contained 49,832,915 logical file bytes,
+including twelve theme assets and Latin Modern. The executable SHA-256 was
+`43a2b873e1bcd4122c26d21a964b792c968b503488e93f90648fc44b1283b0e0`.
+Bundle signature verification passed. No updater or document handler was installed.
+
+On macOS 27.3 (26C62), Swift 6.4.4 in Swift 5 mode, `bash scripts/test.sh`
+passed 190 standalone tests. Sandboxed runs had 30 file coordination
+failures in temporary folders. The successful run used normal macOS file
+coordination. Migration fixtures cover template coverage, Trash, independent
+workbook writes, interruption, recovery, missing objects and external edits.
+An early debug build refused a retry after a displaced index returned with
+a changed ctime. The repository now rechecks identity and every byte before
+accepting that repaired index. Other changes still block the save.
+
+The optimized app passed `--smoke-test --storage-test` using a private
+pasteboard and a disposable workbook. It pasted a PNG, undid and redid the
+paste, added handwriting, saved, reopened, exported 67,112,538 JSON bytes
+and restored from history. Six identical 8 MiB attachments contributed
+one shared payload to the 8,394,029-byte live workbook. This synthetic
+fixture deliberately uses repeated data. Distinct images occupy distinct files.
+
+The storage growth test uses fifty references to an 8 MiB attachment, enough
+to exceed the portable JSON safety bound. Live save, previous recovery,
+history and reopen all worked. Six unchanged saves grew neither store.
+After 40 separate one-point strokes and checkpoints, the two live generations
+and indexes grew by 24,822 bytes, and local history grew by 324,182 bytes
+with 20 same-day recovery points. The file identities of both original
+attachment objects were preserved. These are changes in logical retained
+bytes, excluding filesystem allocation, device writes and provider traffic.
+
+The optimized QA app passed `--smoke-test --editor-test`, including 1,519
+editor checks (505 diagram), 32 equation, 2,455 workspace and 33 PDF/ZIP
+checks. Scheduled saves, stale-writer protection, history restore, offline
+destination isolation and retry also passed.
+
+A separate seeded QA copy passed migration, reopen, canonical portable
+comparison and reconstruction of its copied local versions. Refreshing it
+from a more recent saved snapshot used the workbook writer and retained
+the earlier QA generation for recovery. No test edits targeted the installed
+library. No provider upload, physical stylus, iPad simulator, Rust-linked Mac
+build, public release or manual user approval is established by these checks.
+The machine has Command Line Tools without the simulator SDK or Rust compiler.
+
+
 ## iNotes 2.0.0 build 2044, 14 December 2026
 
 Editable tables, shapes, arrows, and equations now use adaptive colors on

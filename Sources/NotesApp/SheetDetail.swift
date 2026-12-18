@@ -1489,14 +1489,7 @@ struct SheetDetail: View {
         }
         let data = try BoundedFileReader.read(from: url, maximumBytes: 10 * 1024 * 1024)
         let attachment = NoteAttachment(filename: url.lastPathComponent, mediaType: values.contentType?.preferredMIMEType ?? "application/octet-stream", data: data)
-        // Check the portable-library size before accepting bytes into the working copy.
-        var candidate = store.library
-        if var node = candidate.node(id: id) {
-            node.attachments.append(attachment)
-            try candidate.update(node)
-            _ = try LibraryArchive.encode(candidate)
-            store.update(id) { $0.attachments.append(attachment) }
-        }
+        store.update(id) { $0.attachments.append(attachment) }
     }
 
     private func exportText(_ sheet: NoteNode) {

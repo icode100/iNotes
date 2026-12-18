@@ -207,7 +207,7 @@ macOS full screen when the window is in a full-screen Space.
 - Automatic local saves, a previous-version backup, explicit damaged-library recovery, and external-change checks that prevent overwriting another app instance's changes.
 - Portable `.inotes` import/export. Import creates a separate copy; it never replaces existing notebooks.
 - Mac text/RTF export includes canonical typed text, positioned text, LaTeX source, diagram labels and table cells. Combined-page PDF/PNG export preserves rendered text, ink, text boxes, equations, images and diagrams together. Files export on iPad.
-- Independent automatic iCloud Drive and Google Drive folder backups, including delayed backups after edits, retries after failed writes, and a final backup on normal Mac quit. Connect both folders to keep Google Drive backups running when the iCloud folder is unavailable. No CloudKit database, cloud SDK, or OAuth secret is needed.
+- Independent automatic iCloud Drive and Google Drive folder backups, including delayed checkpoints after saved edits and retries after failed writes. Quit waits for local saves. Pending history work can resume on the next launch. Connect both folders to keep Google Drive backups running when the iCloud folder is unavailable. No CloudKit database, cloud SDK, or OAuth secret is needed.
 - ARM64 `.app` and drag-to-Applications `.dmg` packaging, with verification scripts.
 - Native Mac update checks, verified Ed25519 downloads, and installation on quit. Release tags publish a signed feed through GitHub Releases after the signing secret is configured; see [release setup](docs/UPDATES.md).
 
@@ -337,6 +337,39 @@ A successful folder write confirms a local/provider write; it does not confirm a
 
 ## Data and recovery
 
+### Independent workbook storage from 2.0.0 build 2045
+
+Build 2045 removes the shared 64 MiB limit. Open **Automatic backups →
+About storage & backups** for saved sizes by workbook, available disk space
+and device history usage. The dashboard counts current objects once per
+workbook. Prior generations, preserved originals and version history can
+use additional disk space. Auto Save still waits for a 650 ms pause. Recurring
+saves are spaced four to ten seconds apart. **⌘S** bypasses this wait.
+
+Each workbook has a directory inside `Library.workbooks`. A small
+`Library.index.json` selects a complete save across workbooks and templates.
+The previous index and its referenced objects are retained for recovery.
+Keep the entire data directory together. Copying the index alone does not
+back up your pages. **File → Export Library Backup…** produces a portable
+archive. **Automatic backups → Export workbook archive…** saves one workbook.
+Each portable JSON file has a 512 MiB limit. Older readers still enforce
+their own smaller limits.
+
+Save and quit older copies before updating. Migration needs extra free space,
+verifies the new copy and preserves the original JSON files.
+Only newer builds read changes from the index. Avoid using an older app
+to edit the same data folder. The new reader stops if the preserved
+primary changes. Earlier workbook versions are protected from automatic
+cleanup. New checkpoints use the existing 500 MiB target per destination.
+Protected versions may exceed that target. The new history records require
+build 2045 or later. The app still loads the library into memory and checks
+individual stored objects against a 512 MiB safety limit.
+
+The optional QA app has separate notes, settings and history. Edits in QA stay
+in that copy.
+
+### Published build 2044 and earlier
+
 The local library is `~/Library/Application Support/iNotes/Library.json`; the previous saved version is `Library.previous.json`. Use **File → Show Library in Finder**. A malformed primary library is kept intact and saves pause. If a valid previous version exists, **Backups → Recover previous local version…** preserves the damaged file before restoring it. Always keep independent exported backups.
 
 **Auto Save** is on by default. In 1.6 it waits for a 650 ms pause in editing.
@@ -368,7 +401,7 @@ and 2034 read formats 1 through 7. A saved template requires at least format
 
 iNotes 1.5.1 reads library formats 1 through 6. New libraries start in format 2, which supports positioned text and equations. Images require format 3 and basic diagrams require format 4. Custom table dimensions, arrowheads and attachment options require format 5. Coloring equations, tinting images, styling diagram labels, or storing deliberately near-white text uses format 6. Opening these libraries requires iNotes 1.5.1 or later, even after you remove those styles. The iPad app opens pages containing images or diagrams read-only.
 
-The attachment picker accepts files up to 10 MiB. A library archive can contain up to 64 MiB in total, including its attachments. Text and attachments are stored locally in readable form and rely on macOS or iPadOS for device storage protection.
+The attachment picker accepts files up to 10 MiB. Through build 2044 the entire archive was limited to 64 MiB, including its attachments. Text and attachments are stored locally in readable form and rely on macOS or iPadOS for device storage protection.
 
 ## Scope and compatibility
 

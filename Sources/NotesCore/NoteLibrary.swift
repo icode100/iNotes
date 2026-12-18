@@ -125,7 +125,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         candidate.nodes.append(node)
         if kind == .sheet, let parentID { try candidate.resequenceSheets(in: [parentID]) }
         candidate.touch()
-        if savedID != nil { _ = try LibraryArchive.encode(candidate) }
+        if savedID != nil { try candidate.validate() }
         self = candidate; return node.id
     }
 
@@ -145,7 +145,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         candidate.savedPageTemplates.append(template)
         candidate.formatVersion = max(candidate.formatVersion, 7)
         candidate.touch()
-        _ = try LibraryArchive.encode(candidate)
+        try candidate.validate()
         self = candidate
         return template.id
     }
@@ -160,7 +160,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         guard workbook.defaultPageTemplateID != templateID else { return }
         var candidate = self
         try candidate.mutate(workbookID) { $0.defaultPageTemplateID = templateID }
-        _ = try LibraryArchive.encode(candidate)
+        try candidate.validate()
         self = candidate
     }
 
@@ -236,7 +236,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
     }
 
     /// A same-parent drop on a validated archive changes only sibling order, active
-    /// page numbers and the two edit timestamps. Keep the archive's exact byte budget
+    /// page numbers and the two edit timestamps. Track the change in portable archive size
     /// without visiting unchanged handwriting, attachments or chapter descendants.
     public mutating func reorderSibling(_ id: UUID, in parent: UUID, relativeTo targetID: UUID?, after: Bool,
                                         previousSize: Int) throws -> (size: Int, editedIndices: [Int])? {
@@ -312,7 +312,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         let parents = Set(candidate.nodes.filter { copiedIDs.contains($0.id) && $0.kind == .sheet }.compactMap(\.parentID))
         try candidate.resequenceSheets(in: parents)
         candidate.touch()
-        _ = try LibraryArchive.encode(candidate)
+        try candidate.validate()
         self = candidate
         return mapping[id]!
     }
@@ -405,7 +405,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         copy.tags = page.tags
         candidate.formatVersion = max(candidate.formatVersion, minimumFormat)
         try candidate.update(copy)
-        _ = try LibraryArchive.encode(candidate)
+        try candidate.validate()
         self = candidate
         return id
     }
@@ -438,7 +438,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
             candidate.savedPageTemplates.append(template)
         }
         candidate.nodes.append(contentsOf: imported); candidate.touch()
-        _ = try LibraryArchive.encode(candidate)
+        try candidate.validate()
         self = candidate
         return roots
     }
@@ -546,6 +546,13 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
 
     private static func validatePayload(_ node: NoteNode, previous: NoteNode? = nil) throws {
         _ = try cleanTitle(node.title, kind: node.kind)
+        // Keep individual payloads bounded even when edits no longer go through a
+        // whole-library JSON encoder. Imported attachments can exceed the picker limit.
+        guard node.body.utf8.count <= LibraryArchive.maximumBytes,
+              (node.richTextRTF?.count ?? 0) <= LibraryArchive.maximumBytes,
+              (node.pencilKitData?.count ?? 0) <= LibraryArchive.maximumBytes else {
+            throw LibraryError.tooLarge
+        }
         if previous?.images != node.images { try PageImageLimits.validate(node.images) }
         if previous?.diagrams != node.diagrams { try PageDiagramLimits.validate(node.diagrams) }
         if node.diagrams.contains(where: \.hasExternalAttachment),
@@ -590,7 +597,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
         }
         if previous?.attachments != node.attachments {
             guard Set(node.attachments.map(\.id)).count == node.attachments.count else { throw LibraryError.duplicateID }
-            guard node.attachments.allSatisfy({ !$0.filename.isEmpty && $0.filename.count <= 1024 && !$0.filename.contains("/") && !$0.filename.contains("\\") && $0.filename != "." && $0.filename != ".." }) else {
+            guard node.attachments.allSatisfy({ $0.data.count <= LibraryArchive.maximumBytes && !$0.filename.isEmpty && $0.filename.count <= 1024 && !$0.filename.contains("/") && !$0.filename.contains("\\") && $0.filename != "." && $0.filename != ".." }) else {
                 throw LibraryError.invalidData("An attachment filename is invalid.")
             }
         }

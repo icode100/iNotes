@@ -171,8 +171,45 @@ final class LibraryRepositoryTests: XCTestCase {
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: UInt64(LibraryArchive.maximumBytes + 1))
         try handle.close()
-        XCTAssertThrowsError(try LibraryArchive.read(from: url)) { XCTAssertEqual($0 as? LibraryError, .tooLarge) }
+        XCTAssertThrowsError(try BoundedFileReader.read(from: url, maximumBytes: LibraryArchive.maximumBytes)) {
+            XCTAssertEqual($0 as? LibraryError, .tooLarge)
+        }
+        XCTAssertThrowsError(try LibraryArchive.read(from: url)) { XCTAssertEqual($0 as? LibraryError, .portableArchiveTooLarge) }
         XCTAssertThrowsError(try LibraryRepository(url: url).load())
+    }
+
+    func testPortableExportRejectsOversizedSharedAssetsBeforeEncoding() throws {
+        var library = NoteLibrary.sample()
+        var page = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
+        let shared = Data(repeating: 9, count: 8 * 1024 * 1024)
+        page.attachments = (0..<25).map { NoteAttachment(filename: "part-\($0).bin", data: shared) }
+        try library.update(page)
+        // Page and template share only 8 MiB in memory. Their 400 MiB of
+        // repeated binary fields alone need over 512 MiB of base64 in JSON.
+        _ = try library.savePageTemplate(from: page.id, name: "Shared assets")
+        XCTAssertThrowsError(try LibraryArchive.encode(library)) {
+            XCTAssertEqual($0 as? LibraryError, .portableArchiveTooLarge)
+        }
+        XCTAssertEqual(library.savedPageTemplates.first?.attachments.count, 25)
+    }
+
+    func testPortableExportMatchesSortedJSONAndChecksExactBoundary() throws {
+        var library = NoteLibrary.sample()
+        var page = try XCTUnwrap(library.nodes.first { $0.kind == .sheet })
+        page.body = "Quotes \" / \n café and नमस्ते"
+        page.strokes = [InkStroke(points: [.init(x: 0, y: 0, pressure: 0)])]
+        page.attachments = [NoteAttachment(filename: "asset.bin", data: Data([255, 255, 255, 1]))]
+        page.textBoxes = [PageTextBox(text: "Box", rtfData: Data([4, 5]))]
+        try library.update(page)
+        _ = try library.savePageTemplate(from: page.id, name: "Paper")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        let expected = try encoder.encode(library)
+        XCTAssertEqual(try LibraryArchive.encode(library, maximumBytes: expected.count), expected)
+        XCTAssertThrowsError(try LibraryArchive.encode(library, maximumBytes: expected.count - 1)) {
+            XCTAssertEqual($0 as? LibraryError, .portableArchiveTooLarge)
+        }
     }
 
     func testAttachmentBoundedReaderAcceptsEmptyAndExactLimitFiles() throws {

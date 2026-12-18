@@ -217,7 +217,7 @@ struct NotesCommands: Commands {
             Button("Export Library Backup…") { MacFileActions.exportLibrary(store) }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Import Library Backup…") { MacFileActions.importLibrary(store) }
             Divider()
-            Button("Show Library in Finder") { NSWorkspace.shared.activateFileViewerSelecting([store.libraryURL]) }
+            Button("Show Library in Finder") { NSWorkspace.shared.activateFileViewerSelecting([store.indexURL.deletingLastPathComponent()]) }
         }
         CommandGroup(after: .textEditing) {
             Divider()

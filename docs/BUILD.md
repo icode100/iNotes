@@ -51,7 +51,7 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
-The public Mac installer is **v2.0.0 / build 2041**, with the light-blue icon.
+Build **2.0.0 / 2041** introduced the light-blue icon.
 [Apple silicon installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2041-arm64.dmg) ·
 [Release notes](releases/2.0.0.md) · [Public verification](TESTING.md#light-blue-icon-rebuild--build-2041)
 
@@ -372,6 +372,26 @@ bundle retains its GUST/font license files.
 The iPad target uses Xcode's normal package-resource integration and includes the
 official approximately 7.1 MiB font bundle. Xcode script-sandbox defaults remain
 enabled. No runtime download is needed for mathematical fonts on either platform.
+
+## Local workbook storage QA
+
+Use `bash scripts/build-storage-qa.sh` on an Apple silicon Mac with Command
+Line Tools and a local Git cache of the pinned SwiftMath revision. Set
+`SWIFTMATH_REPOSITORY` to that checkout if needed. The script builds
+`dist/iNotes Storage QA 1.app` as version 2.0.0, QA build 1, with a separate
+bundle identifier, the Swift history planner, the ICNS fallback and no
+Sparkle updater or document ownership. It checks signing and resources.
+The app uses `~/Library/Application Support/iNotes Storage QA 1` and has
+no production fallback. A clean build does not automatically copy notes.
+For a migration rehearsal, seed only a new isolated folder with independent
+copies. Never point QA at the installed app’s data directory.
+
+Run the app executable with `--smoke-test --storage-test` for the disposable
+large-workbook paste and recovery fixture. The QA-only option
+`--smoke-test --verify-storage-qa-copy` checks an independently seeded
+copy before manual testing. It requires the legacy primary and a 36-byte
+`QAHistoryOwner` UUID naming the QA copy’s own history. It compares the
+migrated contents with the original. Run this comparison before QA edits.
 
 ## Backup folders and archive compatibility
 

@@ -228,7 +228,7 @@ enum WorkspaceDiagnostics {
         store.chooseFolder(chapter)
         store.sheetID = third
         guard store.flush() else { throw Failure(description: "Cannot save initial pointer fixture.") }
-        let initial = try LibraryArchive.read(from: store.libraryURL)
+        let initial = try store.savedArchiveForDiagnostics()
 
         _ = NSApplication.shared
         let controls = WorkspaceDiagnosticControls()
@@ -359,7 +359,7 @@ enum WorkspaceDiagnostics {
         let point = try travel("chapter", other, after: true)
         guard try control("chapter", other).drop?([chapterProvider], point) == true else { throw Failure(description: "Native drag item was rejected.") }
         try wait("Mounted chapter failed to reorder.") { store.children(book).map(\.id) == [other, chapter] }
-        guard store.sheetID == first.id, try LibraryArchive.read(from: store.libraryURL) == initial else {
+        guard store.sheetID == first.id, try store.savedArchiveForDiagnostics() == initial else {
             throw Failure(description: "Manual-save drag wrote to disk or lost the selected page.")
         }
         guard controls.control("page-browser-button")?.perform() == true else { throw Failure(description: "Cannot open Browse pages.") }
@@ -1036,7 +1036,7 @@ enum WorkspaceDiagnostics {
         }
         try require(restored.library.node(id: last)?.body == "Pending manual edit" && restored.hasUnsavedChanges,
                     "clearing navigation lost or saved a pending note edit")
-        try require(try LibraryArchive.read(from: libraryURL) == initial, "navigation or clear rewrote note contents")
+        try require(try restored.savedArchiveForDiagnostics() == initial, "navigation or clear rewrote note contents")
         let cacheURL = restored.workspaceCacheURL
         try require(!FileManager.default.fileExists(atPath: cacheURL.path), "clear left the cache on disk")
         let cleared = open()
@@ -1050,7 +1050,7 @@ enum WorkspaceDiagnostics {
             let stale = open()
             try require(stale.sheetID == nil && stale.folderID == nil, "\(kind) cache opened a page or folder")
             try require(stale.library == savedLibrary, "\(kind) cache changed the loaded notebook")
-            try require(try LibraryArchive.read(from: libraryURL) == initial, "\(kind) cache changed the saved archive")
+            try require(try stale.savedArchiveForDiagnostics() == initial, "\(kind) cache changed the saved archive")
         }
         return "Workspace cache checks passed: empty launch, nested last-page restore, collapsed siblings, toolbar clear, unsaved edit preservation, relaunch and stale IDs."
     }

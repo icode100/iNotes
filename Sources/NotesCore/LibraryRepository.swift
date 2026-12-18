@@ -53,13 +53,77 @@ public enum BoundedFileReader {
 }
 
 public enum LibraryArchive {
-    public static let maximumBytes = 64 * 1024 * 1024
+    /// A bound for one untrusted, monolithic JSON transfer. The live store and
+    /// automatic history never serialize the library into this representation.
+    public static let maximumBytes = 512 * 1024 * 1024
 
     public static func encode(_ library: NoteLibrary) throws -> Data {
+        try encode(library, maximumBytes: maximumBytes)
+    }
+
+    // A smaller ceiling lets tests exercise the exact boundary without
+    // allocating a half-gigabyte document.
+    static func encode(_ library: NoteLibrary, maximumBytes: Int) throws -> Data {
         try library.validate()
+        let limit = min(maximumBytes, Self.maximumBytes)
+        try preflight(library, limit: limit)
         let data = try encoder().encode(library)
-        guard data.count <= maximumBytes else { throw LibraryError.tooLarge }
+        guard data.count <= limit else { throw LibraryError.portableArchiveTooLarge }
         return data
+    }
+
+    // Count a lower bound before JSONEncoder expands shared objects into
+    // independent copies. The final check above includes escaping and keys.
+    private static func preflight(_ library: NoteLibrary, limit: Int) throws {
+        var remaining = limit
+        func consume(_ count: Int) throws {
+            guard count <= remaining else { throw LibraryError.portableArchiveTooLarge }
+            remaining -= count
+        }
+        func binary(_ data: Data?) throws {
+            guard let data else { return }
+            guard data.count <= remaining else { throw LibraryError.portableArchiveTooLarge }
+            try consume((data.count + 2) / 3 * 4) // Base64, before JSON slash escaping.
+        }
+        func page(_ content: PageContent, files: [NoteAttachment]) throws {
+            // Each item below includes at least a 36-byte UUID. Empty objects
+            // in a frequently reused template still take space in the export.
+            let objects = files.count + content.images.count + content.textBoxes.count
+                + content.equations.count + content.diagrams.count + content.strokes.count
+            try consume(objects * 36)
+            try consume(content.text.utf8.count)
+            try binary(content.rtfData)
+            try binary(content.pencilKitData)
+            for file in files {
+                try consume(file.filename.utf8.count)
+                try consume(file.mediaType.utf8.count)
+                try binary(file.data)
+            }
+            for image in content.images { try binary(image.imageData) }
+            for box in content.textBoxes {
+                try consume(box.text.utf8.count)
+                try binary(box.rtfData)
+            }
+            for equation in content.equations { try consume(equation.latex.utf8.count) }
+            for diagram in content.diagrams {
+                try consume(diagram.text.utf8.count)
+                for cell in diagram.cells { try consume(cell.utf8.count) }
+            }
+            for stroke in content.strokes {
+                try consume(stroke.colorHex.utf8.count)
+                try consume(stroke.points.count * #"{"pressure":0,"x":0,"y":0}"#.utf8.count)
+            }
+        }
+        for node in library.nodes {
+            try consume(node.title.utf8.count)
+            try consume(node.tags.count * 2)
+            for tag in node.tags { try consume(tag.utf8.count) }
+            try page(node.pageContent, files: node.attachments)
+        }
+        for template in library.savedPageTemplates {
+            try consume(template.name.utf8.count)
+            try page(template.content, files: template.attachments)
+        }
     }
 
     /// Matches an individual node's exact JSON byte contribution to the archive.
@@ -108,15 +172,16 @@ public enum LibraryArchive {
         }
         let delta = try contribution(new, node: after, other: before, end: newEnd)
             - contribution(old, node: before, other: after, end: oldEnd)
-        let predicted = previousSize + delta
-        return predicted > maximumBytes - 1024 ? try encode(new).count : predicted
+        let (size, overflow) = previousSize.addingReportingOverflow(delta)
+        guard !overflow, size >= 0 else { throw LibraryError.tooLarge }
+        return size
     }
 
     /// Reordering keeps every payload and JSON key. Only the decimal integer
     /// widths and the wire representations of the two dates can change size.
     static func sizeAfterReordering(from old: NoteLibrary, to new: NoteLibrary, movedIndex: Int,
                                     editedIndices: [Int], previousSize: Int) throws -> Int {
-        guard (0...maximumBytes).contains(previousSize) else { throw LibraryError.tooLarge }
+        guard previousSize >= 0, previousSize < Int.max - 1_000_000 else { throw LibraryError.tooLarge }
         let encoder = encoder()
         let oldDates = try encoder.encode([old.modifiedAt, old.nodes[movedIndex].updatedAt])
         let newDates = try encoder.encode([new.modifiedAt, new.nodes[movedIndex].updatedAt])
@@ -130,7 +195,7 @@ public enum LibraryArchive {
                 size += String(b).utf8.count - String(a).utf8.count
             }
         }
-        guard size <= maximumBytes else { throw LibraryError.tooLarge }
+        guard size >= 0 else { throw LibraryError.tooLarge }
         return size
     }
 
@@ -161,7 +226,7 @@ public enum LibraryArchive {
     }
 
     public static func decode(_ data: Data) throws -> NoteLibrary {
-        guard data.count <= maximumBytes else { throw LibraryError.tooLarge }
+        guard data.count <= maximumBytes else { throw LibraryError.portableArchiveTooLarge }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         let library = try decoder.decode(NoteLibrary.self, from: data)
@@ -170,7 +235,8 @@ public enum LibraryArchive {
     }
 
     public static func read(from url: URL) throws -> Data {
-        try BoundedFileReader.read(from: url, maximumBytes: maximumBytes)
+        do { return try BoundedFileReader.read(from: url, maximumBytes: maximumBytes) }
+        catch LibraryError.tooLarge { throw LibraryError.portableArchiveTooLarge }
     }
 }
 

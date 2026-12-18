@@ -441,7 +441,7 @@ enum DiagramDiagnostics {
             && store.library.node(id: sheetID)?.sheetNumber == initialNode.sheetNumber && store.library.node(id: sheetID)?.id == initialNode.id,
             "Diagram authoring retains sheet identity, creation metadata and numbering")
         try check(store.prepareForQuit(), "The temporary diagram library saves successfully")
-        let reopened = try LibraryArchive.decode(LibraryArchive.read(from: store.libraryURL))
+        let reopened = try LibraryArchive.decode(store.savedArchiveForDiagnostics())
         try check(reopened.node(id: sheetID)?.pageContent == themedContent && reopened.formatVersion == 4,
             "A saved format-4 library reloads exact canonical diagram and mixed page content")
         checks += try exportChecks(themedContent)
@@ -682,7 +682,7 @@ enum DiagramDiagnostics {
         let afterTyping = try saved()
         try check(afterTyping.textBoxes.last?.text == "Margin note" && afterTyping.text == beforeBox.text,
                   "Typing immediately publishes the new text box and preserves the page body")
-        try check(store.flush() && (try LibraryRepository(url: store.libraryURL).load())?.node(id: sheetID)?.pageContent == afterTyping,
+        try check(store.flush() && (try WorkbookRepository(url: store.libraryURL).load())?.node(id: sheetID)?.pageContent == afterTyping,
                   "The positioned text and its coordinates survive saving and reopening")
         controller.history.undo(); passive()
         try check(try saved().textBoxes.last?.text == "", "The first Undo removes the typing from the new box")
@@ -788,7 +788,7 @@ enum DiagramDiagnostics {
             && ObjectIdentifier(page) == pageID && ObjectIdentifier(controller.history) == historyID,
             "Editing existing fill preserves creation style, chosen tool, page instance and undo manager")
         try check(store.flush(), "Changed fill saves to the disposable library")
-        let reopened = try LibraryArchive.decode(LibraryArchive.read(from: store.libraryURL))
+        let reopened = try LibraryArchive.decode(store.savedArchiveForDiagnostics())
         try check(reopened.node(id: sheetID)?.pageContent == cleared && reopened.formatVersion == 4,
                   "Save/reopen retains existing-shape fill without a schema change or unrelated payload loss")
         return checks

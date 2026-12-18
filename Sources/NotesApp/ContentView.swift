@@ -977,6 +977,9 @@ struct ContentView: View {
         }
         .toolbarBackground(.hidden, for: .windowToolbar)
         .navigationTitle(sheet.map { store.sheetHeading($0.id) } ?? workbook?.title ?? "iNotes")
+        #if INOTES_STORAGE_QA
+        .navigationSubtitle("Storage QA 1 · Separate copy")
+        #endif
     }
 
     private var sidebarResizeHandle: some View {
@@ -1372,6 +1375,13 @@ struct ContentView: View {
         return VStack(alignment: .leading, spacing: 5) {
             Label(store.displayedSaveStatus, systemImage: store.hasUnsavedChanges ? "circle.dotted" : "checkmark.circle")
                 .font(.caption).foregroundStyle(store.hasUnsavedChanges ? AnyShapeStyle(Color.orange) : sidebarSecondary)
+            if store.storageUsage.lowSpace || store.deviceHistoryWarning != nil {
+                Button { showSettings = true } label: {
+                    Label(store.storageUsage.lowSpace ? "Low disk space" : "Check version history",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.bold()).foregroundStyle(.orange)
+                }.buttonStyle(.plain)
+            }
             if !destinations.isEmpty { Divider() }
             ForEach(destinations) { destination in
                 VStack(alignment: .leading, spacing: 2) {
@@ -2277,6 +2287,72 @@ struct NameDialog: View {
     }
 }
 
+private struct StorageDashboard: View {
+    @ObservedObject var store: NotesStore
+
+    private func size(_ bytes: Int64) -> String {
+        if bytes == 0 { return "0 bytes" }
+        if bytes < 1_048_576 { return String(format: "%.1f KiB", Double(bytes) / 1024) }
+        return String(format: "%.1f MiB", Double(bytes) / 1_048_576)
+    }
+
+    var body: some View {
+        let usage = store.storageUsage
+        let target = BackupRetentionPolicy().maximumBytes
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Storage & backups", systemImage: "internaldrive").font(.title2.bold())
+            #if INOTES_STORAGE_QA
+            Label("Storage QA 1 uses a separate copy. Edits here stay in this test app.",
+                  systemImage: "testtube.2").font(.callout)
+            #endif
+            if let available = usage.available {
+                LabeledContent("Available on this device",
+                               value: ByteCountFormatter.string(fromByteCount: available, countStyle: .file))
+                if usage.lowSpace {
+                    Label("Less than 512 MiB free. Free up disk space before adding more files.",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    LabeledContent("Saved notes", value: size(usage.liveBytes)).font(.headline)
+                    ForEach(usage.workbooks) { book in
+                        VStack(alignment: .leading, spacing: 4) {
+                            LabeledContent(book.inTrash ? book.name + " (Trash)" : book.name, value: size(book.bytes))
+                            ProgressView(value: Double(book.bytes), total: Double(max(1, usage.liveBytes)))
+                                .tint(.accentColor)
+                                .accessibilityLabel("Share of saved notes")
+                        }
+                    }
+                    Text("Each bar shows a workbook’s share of saved notes. The total includes Trash, templates and the library index. There is no shared workbook size limit.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(6)
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Version history on this device", systemImage: "clock.arrow.circlepath").font(.headline)
+                    if let used = store.deviceHistoryBytes {
+                        LabeledContent("History target", value: size(used) + " / " + size(target))
+                        ProgressView(value: Double(min(used, target)), total: Double(target))
+                            .tint(used >= target ? Color.orange : Color.accentColor)
+                        if used >= target * 9 / 10 {
+                            Text("History is near or above its target. Older versions may rotate out. Saved notes are unaffected.")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    } else if store.deviceHistoryWarning == nil {
+                        ProgressView("Measuring history…").controlSize(.small)
+                    }
+                    if let warning = store.deviceHistoryWarning {
+                        Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    }
+                }.padding(6)
+            }
+        }
+        .monospacedDigit()
+        .task { await store.measureDeviceHistory() }
+    }
+}
+
 struct StorageInfoView: View {
     @EnvironmentObject private var store: NotesStore
     @Environment(\.dismiss) private var dismiss
@@ -2284,29 +2360,29 @@ struct StorageInfoView: View {
         VStack(spacing: 18) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-            Label("Your notes, close to home", systemImage: "externaldrive.badge.checkmark").font(.title2.weight(.semibold))
-            Text(store.autoSaveEnabled ? "Auto Save is on for this device."
-                 : "Auto Save is off. Choose Save or press ⌘S before leaving iNotes.")
-            Text("Version History lets you preview earlier saves and recover a page or workbook as a copy. Local saves also keep a previous library file for recovery.")
-            ForEach([BackupDestination.iCloudDrive, .googleDrive]) { destination in
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Backups to \(destination.title)", systemImage: destination.symbol).font(.headline)
-                    Text("Connected folder: \(store.backupFolder(for: destination)?.lastPathComponent ?? "None")")
-                    Text(store.backupStatus(for: destination)).foregroundStyle(.secondary)
-                }.font(.callout)
-            }
-            #if os(macOS)
-            Text("Use Automatic backups in the toolbar to connect a folder in iCloud Drive or Google Drive for desktop. Automatic backups start after connecting. Google Drive continues independently when iCloud Drive is unavailable.")
-            #else
-            Text("Use Automatic backups in the toolbar, choose a service, then select its folder in Files. Enable iCloud Drive or the Google Drive Files location first. Automatic backups start after connecting; Google Drive continues independently when iCloud Drive is unavailable. Some providers may ask you to reconnect their folder after restarting.")
-            #endif
-            Text("Each workbook keeps its own history on this device and at each connected destination. iNotes checks for new versions two minutes after saved changes and skips unchanged workbooks. Choose Save Version Now on this device or Back up now for a connected folder to record the latest local save.").font(.callout)
-            Text("Each workbook can keep up to 20 recent revisions and the last available revision from each of the past 10 completed UTC days and 12 completed UTC months. The 500 MiB target is shared across workbooks at each destination. iNotes protects the two newest verified revisions per workbook, then gives space to monthly, daily and additional recent revisions. Protected revisions or unavailable files can leave history above target.").font(.callout)
-            Text("Earlier backup archives stay in their original folders. Review older backups shows eligible archives at the top level of iNotes Backups. Folder writes retry independently. The provider handles cloud uploads after iNotes saves to the folder.").font(.callout)
-            Text("To transfer notes between devices, export a library backup and import the .inotes file on the other device. Import adds a separate copy with new identifiers.").font(.callout)
-            Text("Attachments are embedded in the portable archive. The library limit is 64 MiB; individual attachments are limited to 10 MiB. Text and ink share one page. Rich text, paper style, portable pen paths, and native PencilKit data are preserved; advanced PencilKit tools can look different on Mac.").font(.caption).foregroundStyle(.secondary)
-            Text("iNotes \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development") · Open source under the MIT license")
-                .font(.caption).foregroundStyle(.secondary)
+                    StorageDashboard(store: store)
+                    Text(store.autoSaveEnabled ? "Auto Save is on for this device."
+                         : "Auto Save is off. Choose Save or press ⌘S before leaving iNotes.")
+                    Text("iNotes keeps the previous local save for recovery. Version History can restore an earlier page or workbook as a separate copy.")
+                    ForEach([BackupDestination.iCloudDrive, .googleDrive]) { destination in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label("Backups to \(destination.title)", systemImage: destination.symbol).font(.headline)
+                            Text("Connected folder: \(store.backupFolder(for: destination)?.lastPathComponent ?? "None")")
+                            Text(store.backupStatus(for: destination)).foregroundStyle(.secondary)
+                        }.font(.callout)
+                    }
+                    #if os(macOS)
+                    Text("Use Automatic backups in the toolbar to connect a folder in iCloud Drive or Google Drive for desktop. Automatic backups start after connecting. Google Drive continues independently when iCloud Drive is unavailable.")
+                    #else
+                    Text("Use Automatic backups in the toolbar, choose a service, then select its folder in Files. Enable iCloud Drive or the Google Drive Files location first. Automatic backups start after connecting; Google Drive continues independently when iCloud Drive is unavailable. Some providers may ask you to reconnect their folder after restarting.")
+                    #endif
+                    Text("Each workbook keeps its own history on this device and at each connected destination. iNotes checks for new versions two minutes after saved changes and skips unchanged workbooks. Choose Save Version Now on this device or Back up now for a connected folder to record the latest local save.").font(.callout)
+                    Text("Each workbook can keep up to 20 recent revisions and the last available revision from each of the past 10 completed UTC days and 12 completed UTC months. The 500 MiB target is shared across workbooks at each destination. iNotes protects the two newest verified revisions per workbook, then gives space to monthly, daily and additional recent revisions. iNotes also keeps versions created before the storage upgrade. Protected revisions or unavailable files can leave history above target.").font(.callout)
+                    Text("Earlier backup archives stay in their original folders. Review older backups shows eligible archives at the top level of iNotes Backups. Folder writes retry independently. The provider handles cloud uploads after iNotes saves to the folder.").font(.callout)
+                    Text("To transfer notes between devices, export a library backup and import the .inotes file on the other device. Import adds a separate copy with new identifiers.").font(.callout)
+                    Text("Each workbook has its own files. The attachment picker accepts files up to 10 MiB. A single portable .inotes file can contain up to 512 MiB. Use Export workbook archive… for individual copies.").font(.caption).foregroundStyle(.secondary)
+                    Text("iNotes \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development") · Open source under the MIT license")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }

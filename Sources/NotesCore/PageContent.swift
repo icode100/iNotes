@@ -39,7 +39,9 @@ public enum PageImageLimits {
     public static let maximumImagesPerPage = 100
 
     public static func validate(_ images: [PageImage]) throws {
-        guard images.count <= maximumImagesPerPage else { throw LibraryError.tooLarge }
+        guard images.count <= maximumImagesPerPage else {
+            throw LibraryError.invalidData("A page can contain up to 100 images. Paste this image on another page.")
+        }
         guard Set(images.map(\.id)).count == images.count else { throw LibraryError.duplicateID }
         var pixels = 0
         for image in images {
@@ -53,7 +55,9 @@ public enum PageImageLimits {
             }
             let size = try pngDimensions(image.imageData)
             pixels += size.width * size.height
-            guard pixels <= maximumPagePixels else { throw LibraryError.tooLarge }
+            guard pixels <= maximumPagePixels else {
+                throw LibraryError.invalidData("Images on one page can total up to 64 megapixels. Reduce the image resolution or paste it on another page.")
+            }
         }
     }
 

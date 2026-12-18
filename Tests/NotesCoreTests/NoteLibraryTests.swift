@@ -612,7 +612,7 @@ final class NoteLibraryTests: XCTestCase {
         }
     }
 
-    func testFullArchiveRejectsGrowingReorderAtomically() throws {
+    func testReorderGrowsBeyondLegacyLimit() throws {
         let epoch = Date(timeIntervalSince1970: 0)
         let book = NoteNode(kind: .workbook, title: "Book")
         let chapter = NoteNode(parentID: book.id, kind: .chapter, title: "Chapter")
@@ -620,17 +620,15 @@ final class NoteLibraryTests: XCTestCase {
         let last = NoteNode(parentID: chapter.id, kind: .sheet, title: "Last", updatedAt: epoch, order: 1)
         func fixture() -> NoteLibrary { NoteLibrary(nodes: [book, chapter, first, last], modifiedAt: epoch) }
         let emptyBytes = try LibraryArchive.encode(fixture()).count
-        first.body = String(repeating: "x", count: LibraryArchive.maximumBytes - emptyBytes)
+        first.body = String(repeating: "x", count: 64 * 1024 * 1024 - emptyBytes)
         var library = fixture()
         let size = try LibraryArchive.encode(library).count
-        XCTAssertEqual(size, LibraryArchive.maximumBytes)
-        let before = library
-        // The old timestamps each occupy one byte. The new dates would exceed the budget.
-        XCTAssertThrowsError(try library.reorderSibling(last.id, in: chapter.id, relativeTo: first.id,
-                                                        after: false, previousSize: size)) { error in
-            XCTAssertEqual(error as? LibraryError, .tooLarge)
-        }
-        XCTAssertEqual(library, before)
+        XCTAssertEqual(size, 64 * 1024 * 1024)
+        let change = try XCTUnwrap(library.reorderSibling(last.id, in: chapter.id, relativeTo: first.id,
+                                                          after: false, previousSize: size))
+        XCTAssertTrue(change.size > size)
+        XCTAssertEqual(change.size, try LibraryArchive.encode(library).count)
+        XCTAssertEqual(library.children(of: chapter.id).map(\.id), [last.id, first.id])
     }
 
     func testMoveRejectsCycleAndAllowsReordering() throws {
@@ -806,14 +804,17 @@ final class NoteLibraryTests: XCTestCase {
         XCTAssertEqual(decoded.children(of: chapter).count, 1000)
     }
 
-    func testOversizedMergeAndDuplicateDoNotCommitPartialChanges() throws {
-        let node = NoteNode(kind: .workbook, title: "Large", body: String(repeating: "x", count: LibraryArchive.maximumBytes / 2))
+    func testMergeAndDuplicateBeyondLegacyLimit() throws {
+        let node = NoteNode(kind: .workbook, title: "Large", body: String(repeating: "x", count: 32 * 1024 * 1024))
         var library = NoteLibrary(nodes: [node])
-        _ = try LibraryArchive.encode(library)
-        XCTAssertThrowsError(try library.merge(library)) { XCTAssertEqual($0 as? LibraryError, .tooLarge) }
-        XCTAssertEqual(library.nodes.count, 1)
-        XCTAssertThrowsError(try library.duplicate(id: node.id)) { XCTAssertEqual($0 as? LibraryError, .tooLarge) }
-        XCTAssertEqual(library.nodes.count, 1)
+        let imported = try library.merge(library)
+        let duplicate = try library.duplicate(id: node.id)
+        XCTAssertEqual(library.roots.count, 3)
+        XCTAssertEqual(library.node(id: duplicate)?.body, node.body)
+        XCTAssertEqual(library.node(id: try XCTUnwrap(imported.first))?.body, node.body)
+        let before = library
+        XCTAssertThrowsError(try library.merge(NoteLibrary(nodes: [node, node])))
+        XCTAssertEqual(library, before)
     }
 
     func testUntrustedOrderingCannotOverflow() throws {

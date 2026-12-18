@@ -73,7 +73,7 @@ enum TableResizeDiagnostics {
         try check(!controller.hasPreview && (try saved()) == both && page.diagramView.diagrams == both.diagrams,
                   "Escape cancels the transient resize")
         try check(store.flush(), "save the custom layout")
-        let reopened = try LibraryArchive.decode(LibraryArchive.read(from: store.libraryURL))
+        let reopened = try LibraryArchive.decode(store.savedArchiveForDiagnostics())
         try check(reopened.node(id: sheetID)?.pageContent == both, "reopen the exact customized table and mixed page")
 
         let data = UnifiedPageExport.pdf(text: "", rtfData: nil, strokes: [], paper: .blank, diagrams: [resized])

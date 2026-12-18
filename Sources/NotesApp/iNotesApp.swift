@@ -23,6 +23,21 @@ struct iNotesApp: App {
             do {
                 let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("iNotes-check-\(UUID())")
                 defer { try? FileManager.default.removeItem(at: temporary) }
+                if CommandLine.arguments.contains("--storage-test") {
+                    for shared in [true, false] {
+                        try autoreleasepool {
+                            try StoreDiagnostics.checkLargeWorkbook(in: temporary.appendingPathComponent(shared ? "shared" : "distinct"),
+                                                                   shared: shared)
+                        }
+                    }
+                    exit(0)
+                }
+                #if INOTES_STORAGE_QA
+                if CommandLine.arguments.contains("--verify-storage-qa-copy") {
+                    try StoreDiagnostics.verifyStorageQACopy()
+                    exit(0)
+                }
+                #endif
                 if CommandLine.arguments.contains("--workspace-cache-test") {
                     print(try WorkspaceDiagnostics.runWorkspaceCacheChecks())
                     exit(0)
@@ -300,6 +315,12 @@ private struct WorkbookCatalog: View {
                 Text(showTrash ? "Deleted workbooks" : "Workbooks")
                     .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
+                #if INOTES_STORAGE_QA
+                Text("QA copy").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .help("This separate copy does not sync with your installed iNotes app.")
+                #endif
                 Spacer()
                 Button {
                     showTrash.toggle()
@@ -479,6 +500,101 @@ private struct WorkbookWindowConfiguration: NSViewRepresentable {
 #if os(macOS)
 @MainActor
 enum StoreDiagnostics {
+    /// Paste through the native controller using a private pasteboard. Only
+    /// synthetic notes in a fresh directory may be edited by this fixture.
+    static func checkLargeWorkbook(in directory: URL, shared: Bool) throws {
+        _ = NSApplication.shared
+        let suite = "io.inotes.storage-test.\(UUID())"
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(false, forKey: "autoSaveEnabled")
+        let store = NotesStore(directory: directory, preferences: prefs)
+        try store.selectWelcomePageForDiagnostics()
+        guard let id = store.sheetID, let root = store.library.roots.first?.id,
+              let original = store.library.node(id: id) else { throw LibraryError.nodeNotFound }
+        let payloadBytes = 8 * 1_024 * 1_024
+        let blob = Data(repeating: 11, count: payloadBytes)
+        let files = (0..<(shared ? 6 : 9)).map { index in
+            NoteAttachment(filename: "sample-\(index).bin",
+                           data: shared ? blob : Data(repeating: UInt8(index), count: payloadBytes))
+        }
+        guard store.update(id, { $0.attachments = files }), store.flush() else {
+            throw LibraryError.invalidData("The large workbook did not save.")
+        }
+        let page = UnifiedMacPageView(frame: NSRect(origin: .zero, size: InkExport.paperSize))
+        let controller = MacPageSelectionController()
+        controller.history.groupsByEvent = false
+        controller.page = page
+        page.selectionController = controller
+        page.selectionView.controller = controller
+        page.inkView.isInputEnabled = true
+        controller.load(original.pageContent)
+        controller.onValidate = { store.validatePageChange(id, content: $0) }
+        controller.onCommit = { value in store.update(id) { $0.pageContent = value } }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")!
+        let start = ProcessInfo.processInfo.systemUptime
+        guard board.setData(png, forType: .png), controller.pasteImage(from: board),
+              let pasted = store.library.node(id: id), pasted.images.count == 1,
+              pasted.strokes == original.strokes, pasted.attachments == files else {
+            throw LibraryError.invalidData("Native paste failed beyond the old size limit.")
+        }
+        let pasteMS = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+        controller.history.undo()
+        guard store.library.node(id: id)?.pageContent == original.pageContent else {
+            throw LibraryError.invalidData("Image paste undo lost content.")
+        }
+        controller.history.redo()
+        let saveStart = ProcessInfo.processInfo.systemUptime
+        guard store.library.node(id: id)?.pageContent == pasted.pageContent,
+              store.update(id, { $0.strokes.append(InkStroke(points: [InkPoint(x: 25, y: 30)])) }),
+              store.flush(), !store.hasUnsavedChanges else { throw LibraryError.invalidData("Redo or ink commit failed.") }
+        let saveMS = (ProcessInfo.processInfo.systemUptime - saveStart) * 1_000
+        let archive = try store.archiveData()
+        let reopened = NotesStore(directory: directory, preferences: prefs)
+        let expected = Int64(payloadBytes * (shared ? 1 : files.count))
+        guard archive.count > 64 * 1_024 * 1_024, reopened.library == store.library,
+              try reopened.archiveData() == archive, try LibraryArchive.decode(archive).node(id: id)?.pageContent == store.library.node(id: id)?.pageContent,
+              let size = reopened.storageUsage.workbooks.first(where: { $0.id == root })?.bytes,
+              size >= expected, size < expected + 1_024 * 1_024 else { throw LibraryError.invalidData("Large save readback failed.") }
+        let history = WorkbookHistory(destination: directory, ownerID: UUID())
+        _ = try history.record(library: reopened.library)
+        guard let revision = try history.revisions(for: root).first,
+              try history.restore(revision.id, of: root).node(id: id) == reopened.library.node(id: id) else {
+            throw LibraryError.invalidData("Large workbook history did not restore.")
+        }
+        print("Large workbook passed native PNG paste, undo, redo, handwriting, Save, reopen, export and history restore. Portable bytes \(archive.count), workbook bytes \(size).")
+        print(String(format: "Synthetic paste %.3f ms, ink update and synchronous save %.3f ms.", pasteMS, saveMS))
+    }
+
+    #if INOTES_STORAGE_QA
+    /// Verify the independently seeded QA copy before handing it off. No
+    /// test edits, production paths or provider writes are performed here.
+    static func verifyStorageQACopy() throws {
+        guard let base = NotesCacheDirectory.libraryOverride else { throw LibraryError.nodeNotFound }
+        let url = base.appendingPathComponent("Library.json")
+        let legacy = try LibraryArchive.read(from: url)
+        let original = try LibraryArchive.decode(legacy)
+        let owner = try BoundedFileReader.read(from: base.appendingPathComponent("QAHistoryOwner"), maximumBytes: 36)
+        guard let id = UUID(uuidString: String(decoding: owner, as: UTF8.self)) else { throw LibraryError.nodeNotFound }
+        let live = WorkbookRepository(url: url)
+        guard try live.load() == original, let reopened = try WorkbookRepository(url: url).load(),
+              try LibraryArchive.encode(reopened) == LibraryArchive.encode(original),
+              try LibraryArchive.read(from: url) == legacy else { throw VersionStoreError.invalidRevision }
+        let history = WorkbookHistory(destination: base, ownerID: id)
+        var available = 0
+        for book in try history.savedWorkbooks() {
+            for entry in try history.revisions(for: book.id) {
+                guard entry.isAvailable else { throw VersionStoreError.invalidRevision }
+                _ = try autoreleasepool { try history.restore(entry.id, of: book.id) }
+                available += 1
+            }
+        }
+        print("Verified QA migration and reopen. Workbooks \(live.liveBytesByWorkbook.count), original bytes \(legacy.count), live bytes \(live.liveBytes), history bytes \(try history.managedBytes()), restored versions \(available).")
+    }
+    #endif
+
     /// Time the same store transaction as an accepted drop. Setup, validation of
     /// the result, file I/O and UI rendering are outside the measured intervals.
     static func measureReordering(in temporary: URL, inkHeavy: Bool) throws -> String {
@@ -552,7 +668,7 @@ enum StoreDiagnostics {
         let (chapter, sameChapter) = try timings(chapters, parent: workbook.id)
         let expected = try store.archiveData()
         guard store.sheetID == selected, store.hasUnsavedChanges, try Data(contentsOf: url) == initial,
-              store.flush(), try LibraryArchive.read(from: url) == expected else {
+              store.flush(), try store.savedArchiveForDiagnostics() == expected else {
             throw LibraryError.invalidData("Reordering failed to preserve selection or the saved snapshot.")
         }
         let reopened = try LibraryArchive.decode(expected)
@@ -803,7 +919,7 @@ enum StoreDiagnostics {
         store.setAutoSaveEnabled(false)
         try require(store.flush(), "Manual-save baseline is on disk")
         let baseline = store.library
-        let savedBeforeDrag = try LibraryArchive.read(from: store.libraryURL)
+        let savedBeforeDrag = try store.savedArchiveForDiagnostics()
         for (id, parent, target) in [(mixed, workbook, otherChapter), (mixed, otherWorkbook, chapter),
                                     (mixedFirst, mixed, nested), (retained, mixed, mixedFirst),
                                     (mixedFirst, mixed, retained), (mixedFirst, mixed, topic),
@@ -837,11 +953,11 @@ enum StoreDiagnostics {
         try require(store.showsUnsavedIndicator(for: mixedFirst) && store.showsUnsavedIndicator(for: mixed)
                     && store.folderID == mixed && store.sheetID == mixedSecond,
                     "A page drop tracks unsaved order and preserves the open editor")
-        let diskAfterDrag = try LibraryArchive.read(from: store.libraryURL)
+        let diskAfterDrag = try store.savedArchiveForDiagnostics()
         try require(diskAfterDrag == savedBeforeDrag, "Manual-only reordering defers disk writes until Save")
         let archive = try store.archiveData()
         try require(store.flush() && store.errorMessage == nil, "Numbering and reordering save successfully")
-        let saved = try LibraryArchive.read(from: store.libraryURL)
+        let saved = try store.savedArchiveForDiagnostics()
         try require(saved == archive, "Persistence writes the exact validated archive bytes")
         let reopened = NotesStore(directory: directory, preferences: preferences)
         try require(reopened.errorMessage == nil
@@ -968,7 +1084,10 @@ enum StoreDiagnostics {
         try require(reopened.library.node(id: sheet.id)?.body == "Integration test: नमस्ते 👋 café", "Reopen preserves Unicode notes")
         try require(reopened.library.node(id: sheet.id)?.paperStyle == .grid && reopened.library.node(id: sheet.id)?.strokes.first?.style == .pencil, "Paper and handwriting style persist on the same typed sheet")
         let previousBody = store.library.node(id: sheet.id)?.body
-        store.update(sheet.id) { $0.body = String(repeating: "x", count: LibraryArchive.maximumBytes) }
+        store.update(sheet.id) {
+            $0.body = "Rejected transaction"
+            $0.images = (0...PageImageLimits.maximumImagesPerPage).map { _ in PageImage(imageData: Data()) }
+        }
         try require(store.library.node(id: sheet.id)?.body == previousBody && store.errorMessage != nil, "Oversized edits are rejected without losing saved or exportable content")
         store.errorMessage = nil
         let workbook = store.library.roots.first!.id
@@ -991,17 +1110,17 @@ enum StoreDiagnostics {
         try require(backup.nodes.count == before, "Workbook backup contains its complete subtree with no sibling workbook")
         store.update(sheet.id) { $0.body += "\nLast edit before quit" }
         try require(store.prepareForQuit(), "Normal quit flushes local changes")
-        let afterQuit = try LibraryArchive.decode(LibraryArchive.read(from: store.libraryURL))
+        let afterQuit = try LibraryArchive.decode(store.savedArchiveForDiagnostics())
         try require(afterQuit.node(id: sheet.id)?.body.hasSuffix("Last edit before quit") == true,
             "Normal quit preserves edits without waiting for a folder write")
         store.disconnectDrive()
         let savedLibrary = directory.appendingPathComponent("SavedLibrary.json")
-        try FileManager.default.moveItem(at: store.libraryURL, to: savedLibrary)
-        try FileManager.default.createDirectory(at: store.libraryURL, withIntermediateDirectories: false)
+        try FileManager.default.moveItem(at: store.indexURL, to: savedLibrary)
+        try FileManager.default.createDirectory(at: store.indexURL, withIntermediateDirectories: false)
         store.update(sheet.id) { $0.body += "\nKeep this edit when update restart is postponed" }
         try require(!store.prepareForQuit() && store.dirty, "A failed local save postpones quit/update without discarding edits")
-        try FileManager.default.removeItem(at: store.libraryURL)
-        try FileManager.default.moveItem(at: savedLibrary, to: store.libraryURL)
+        try FileManager.default.removeItem(at: store.indexURL)
+        try FileManager.default.moveItem(at: savedLibrary, to: store.indexURL)
         try require(store.prepareForQuit() && !store.dirty, "A postponed quit/update can retry after storage is repaired")
         let retried = NotesStore(directory: directory, preferences: preferences)
         try require(retried.library.node(id: sheet.id)?.body.hasSuffix("Keep this edit when update restart is postponed") == true, "Retry preserves the latest edit on disk")
