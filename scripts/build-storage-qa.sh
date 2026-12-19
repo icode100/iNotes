@@ -16,11 +16,13 @@ NAME="iNotes Storage QA 1"
 IDENTIFIER="io.inotes.qa.workbook-storage1"
 BUILD="$ROOT/.build/storage-qa"
 QA_VERSION="2.0.0"
+QA_BUILD="1"
 if [[ "${2:-}" == markdown ]]; then
-  NAME="iNotes Markdown QA 1"
-  IDENTIFIER="io.inotes.qa.markdown201"
+  NAME="iNotes Markdown QA 3"
+  IDENTIFIER="io.inotes.qa.markdown201b3"
   BUILD="$ROOT/.build/markdown-qa"
   QA_VERSION="2.0.1"
+  QA_BUILD="3"
 fi
 QA_DIR="$HOME/Library/Application Support/$NAME"
 PKG="$BUILD/source"
@@ -107,10 +109,10 @@ if [[ ! -s "$BUILD/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD/AppIcon.
   iconutil -c icns "$STAGE/iNotes.iconset" -o "$BUILD/AppIcon.icns"
 fi
 cp "$BUILD/AppIcon.icns" "$RES/AppIcon.icns"
-python3 - "$APP" "$NAME" "$IDENTIFIER" "$QA_DIR" "$QA_VERSION" <<'PY'
+python3 - "$APP" "$NAME" "$IDENTIFIER" "$QA_DIR" "$QA_VERSION" "$QA_BUILD" <<'PY'
 from pathlib import Path
 import plistlib, sys
-app, name, identifier, directory, version = sys.argv[1:]
+app, name, identifier, directory, version, build = sys.argv[1:]
 assert Path(directory).is_absolute() and Path(directory).name == name
 contents = Path(app) / "Contents"
 resources = contents / "Resources"
@@ -125,7 +127,7 @@ assert plistlib.loads((fonts / "latinmodern-math.plist").read_bytes())["version"
 assert (resources / "AppIcon.icns").read_bytes()[:4] == b"icns"
 # No document ownership, update channel or automatic launch configuration.
 info = dict(CFBundleName=name, CFBundleDisplayName=name, CFBundleIdentifier=identifier,
-            CFBundleShortVersionString=version, CFBundleVersion="1",
+            CFBundleShortVersionString=version, CFBundleVersion=build,
             CFBundleExecutable="iNotes", CFBundleIconFile="AppIcon", CFBundlePackageType="APPL",
             LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
             NSPrincipalClass="NSApplication", NSSupportsAutomaticTermination=False,
@@ -148,6 +150,11 @@ if size > 200_000_000:
 PY
 mkdir -p dist
 OUTPUT="$ROOT/dist/$NAME.app"
+if [[ "$MODE" == debug && "$QA_VERSION" == 2.0.1 ]]; then OUTPUT="$BUILD/$NAME.app"; fi
+if [[ -d "$OUTPUT" ]] && pgrep -f -x "$OUTPUT/Contents/MacOS/iNotes" >/dev/null; then
+  echo "Refusing to replace a running QA app at $OUTPUT." >&2
+  exit 2
+fi
 if [[ -e "$OUTPUT" || -L "$OUTPUT" ]]; then
   if [[ -L "$OUTPUT" || "$(plutil -extract CFBundleIdentifier raw "$OUTPUT/Contents/Info.plist")" != "$IDENTIFIER" ]]; then
     echo "Refusing to replace an unrelated bundle at $OUTPUT." >&2; exit 2

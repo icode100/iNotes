@@ -459,12 +459,6 @@ struct SheetDetail: View {
                     .observingClipboard(pageClipboard)
                     #endif
                     .frame(maxWidth: .infinity, maxHeight: .infinity).disabled(sheet.isTrashed)
-                    .overlay(alignment: .bottomTrailing) {
-                        if inkTool == .text, let formula = textFormatting.currentFormula {
-                            MarkdownFormulaHint(source: formula, theme: pageTheme)
-                                .padding(.trailing, 20).padding(.bottom, 60)
-                        }
-                    }
                     .overlay(alignment: .topTrailing) {
                         VStack(alignment: .trailing, spacing: 8) {
                             if !presentation.toolsVisible {

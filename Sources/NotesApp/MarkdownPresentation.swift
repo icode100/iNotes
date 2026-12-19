@@ -37,14 +37,81 @@ enum MarkdownPresentation {
         switch kind {
         case .strike: attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         case .link: attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-        case .inlineCode, .codeBlock:
+        case .inlineCode:
             attributes[.backgroundColor] = ThemeTextAttributes.color(theme.isDark ? "#202938" : "#EFF3F8")
         default: break
         }
         return attributes
     }
 
+    private static let blockKey = NSAttributedString.Key("io.inotes.renderedCodeBlock")
+
+    static func blockColor(_ theme: PageTheme) -> NoteTextColor {
+        ThemeTextAttributes.color(theme.isDark ? "#202938" : "#EFF3F8")
+    }
+
+    // Track the rendered ranges after replacing markers and formulae. These
+    // offsets may be very different from those in the editable source.
+    static func renderedBlocks(_ content: NSAttributedString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        content.enumerateAttribute(blockKey, in: NSRange(location: 0, length: content.length)) { key, range, _ in
+            if key != nil { ranges.append(range) }
+        }
+        return ranges
+    }
+
+    static func blockRects(in editor: PageNativeTextView) -> [CGRect] {
+        guard !editor.codeBlockRanges.isEmpty else { return [] }
+        #if os(macOS)
+        guard let layout = editor.layoutManager, let container = editor.textContainer else { return [] }
+        let origin = editor.textContainerOrigin
+        let width = editor.bounds.width - 2 * editor.textContainerInset.width
+        #else
+        let layout = editor.layoutManager, container = editor.textContainer
+        let origin = CGPoint(x: editor.textContainerInset.left, y: editor.textContainerInset.top)
+        let width = editor.bounds.width - editor.textContainerInset.left - editor.textContainerInset.right
+        #endif
+        guard width > 0, let length = layout.textStorage?.length else { return [] }
+        // Use the complete first and last line fragments, including blank
+        // lines, wraps and the extra space reserved by ruled paper.
+        return editor.codeBlockRanges.compactMap { range in
+            guard range.length > 0, NSMaxRange(range) <= length else { return nil }
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0, NSMaxRange(glyphs) <= layout.numberOfGlyphs else { return nil }
+            let first = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let last = layout.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+            guard last.maxY > first.minY else { return nil }
+            let padding: CGFloat = editor.markdown.fenceMarkers.isEmpty ? 0 : 3
+            return CGRect(x: origin.x, y: origin.y + first.minY - padding, width: min(width, container.size.width),
+                          height: last.maxY - first.minY + 2 * padding)
+        }
+    }
+
+    static func editingFence(in editor: PageNativeTextView) -> NSRange? {
+        #if os(macOS)
+        let selection = editor.selectedRange()
+        #else
+        let selection = editor.selectedRange
+        #endif
+        guard editor.isEditable, selection.length == 0 else { return nil }
+        return editor.markdown.fenceMarkers.first {
+            $0.location < selection.location && selection.location < NSMaxRange($0)
+        }
+    }
+
     #if os(macOS)
+    static func updateFenceVisibility(in editor: NotesTextView, reset: Bool = false) {
+        guard !editor.hasMarkedText(), let layout = editor.layoutManager else { return }
+        let active = editingFence(in: editor)
+        guard reset || active != editor.revealedFence else { return }
+        let markers = reset ? editor.markdown.fenceMarkers : [editor.revealedFence, active].compactMap { $0 }
+        editor.revealedFence = active
+        for marker in markers where NSMaxRange(marker) <= (editor.textStorage?.length ?? 0) {
+            let color = marker == active ? ThemeTextAttributes.color(editor.formattingTheme.textHex) : NSColor.clear
+            layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: marker)
+        }
+    }
+
     static func clearHighlighting(_ editor: NSTextView) {
         let range = NSRange(location: 0, length: editor.textStorage?.length ?? 0)
         for key: NSAttributedString.Key in [.foregroundColor, .backgroundColor, .strikethroughStyle,
@@ -60,6 +127,9 @@ enum MarkdownPresentation {
         clearHighlighting(editor)
         let inset = editor.textContainerInset.width + (editor.textContainer?.lineFragmentPadding ?? 0)
         let copy = rendered(editor.attributedString(), theme: theme, width: editor.bounds.width - inset * 2, budget: budget)
+        editor.markdown = MarkdownDocument("")
+        editor.mathLayout.clear()
+        editor.codeBlockRanges = renderedBlocks(copy)
         editor.textStorage?.setAttributedString(copy)
         RuledTextLayout.refresh(editor)
     }
@@ -67,10 +137,7 @@ enum MarkdownPresentation {
     static func highlight(_ editor: NSTextView, theme: PageTheme) {
         guard let editor = editor as? NotesTextView, !editor.hasMarkedText(),
               let layout = editor.layoutManager else { return }
-        let parsed = MarkdownDocument(editor.string)
-        if !editor.markdown.spans.isEmpty { clearHighlighting(editor) }
-        editor.markdown = parsed
-        for span in parsed.spans {
+        for span in editor.markdown.spans {
             var attributes = style(span.kind, theme: theme)
             switch span.kind {
             case .heading, .bold: attributes[.strokeWidth] = -3.0
@@ -81,27 +148,79 @@ enum MarkdownPresentation {
                 layout.addTemporaryAttributes(attributes, forCharacterRange: span.range)
             }
         }
-        editor.pageTextFormatting?.scheduleRefresh()
+        updateFenceVisibility(in: editor, reset: true)
+        if !editor.codeBlockRanges.isEmpty { editor.needsDisplay = true }
     }
     #else
-    // UIKit's TextKit 1 lacks temporary colors. Keep the projected tint
+    // UIKit's TextKit 1 lacks temporary colors. Retain its projected tint
     // alongside the canonical ink and remove it before every RTF conversion.
     static let tintKey = NSAttributedString.Key("io.inotes.markdownTint")
+    #endif
 
-    static func highlighted(_ display: NSAttributedString, in editor: UITextView, theme: PageTheme) -> NSAttributedString {
-        guard let editor = editor as? IOSPageTextView, editor.markedTextRange == nil else { return display }
+    // Fonts affect line layout and caret metrics, so temporary drawing colors
+    // alone cannot give code fixed-width glyphs. Retain the author's font
+    // for persistence and for restoring prose when delimiters are removed.
+    static let sourceParagraphKey = NSAttributedString.Key("io.inotes.codeSourceParagraph")
+
+    private static func insetCode(_ text: NSMutableAttributedString, range: NSRange) {
+        text.enumerateAttribute(.paragraphStyle, in: range) { value, run, _ in
+            let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            style.headIndent = max(style.headIndent, 8)
+            style.firstLineHeadIndent = max(style.firstLineHeadIndent, 8)
+            if style.tailIndent <= 0 { style.tailIndent = min(style.tailIndent, -8) }
+            text.addAttributes([.paragraphStyle: style, sourceParagraphKey: value ?? NSNull()], range: run)
+        }
+    }
+
+    static let sourceFontKey = NSAttributedString.Key("io.inotes.markdownSourceFont")
+
+    static func highlighted(_ display: NSAttributedString, in editor: PageNativeTextView,
+                            theme: PageTheme) -> NSAttributedString {
+        #if os(macOS)
+        if !editor.markdown.spans.isEmpty { clearHighlighting(editor) }
+        #endif
         editor.markdown = MarkdownDocument(display.string)
+        editor.codeBlockRanges = editor.markdown.spans.compactMap {
+            if case .codeBlock = $0.kind { return $0.range }
+            return nil
+        }
         editor.pageTextFormatting?.scheduleRefresh()
-        guard !editor.markdown.spans.isEmpty else { return display }
+        guard !editor.markdown.spans.isEmpty else {
+            editor.revealedFence = nil
+            return display
+        }
         let result = NSMutableAttributedString(attributedString: display)
         for span in editor.markdown.spans {
+            switch span.kind {
+            case .inlineCode, .codeBlock:
+                if case .codeBlock = span.kind { insetCode(result, range: span.range) }
+                display.enumerateAttribute(.font, in: span.range) { value, range, _ in
+                    let original = value as? NoteTextFont ?? .systemFont(ofSize: 16)
+                    result.addAttributes([sourceFontKey: original, .font: font(original, kind: span.kind)], range: range)
+                }
+            default: break
+            }
+            #if os(iOS)
             if let color = tint(span.kind, theme: theme) {
                 result.addAttributes([tintKey: color, .foregroundColor: color], range: span.range)
             }
+            #endif
         }
+        #if os(iOS)
+        editor.revealedFence = editingFence(in: editor)
+        for marker in editor.markdown.fenceMarkers where marker != editor.revealedFence {
+            result.addAttributes([tintKey: UIColor.clear, .foregroundColor: UIColor.clear], range: marker)
+        }
+        #endif
         return result
     }
-    #endif
+
+    static func sourceFont(in run: [NSAttributedString.Key: Any]) -> NoteTextFont? {
+        guard let base = run[sourceFontKey] as? NoteTextFont,
+              let shown = run[.font] as? NoteTextFont else { return nil }
+        // Honor a deliberate font change applied by the native format panel.
+        return shown == font(base, kind: .inlineCode) ? base : nil
+    }
 
     // SwiftMath silently skips unsupported characters. Translate common
     // handwritten math notation, or leave the complete source visible.
@@ -155,7 +274,9 @@ enum MarkdownPresentation {
             #else
             let bold = base.fontDescriptor.symbolicTraits.contains(.traitBold)
             #endif
-            return .monospacedSystemFont(ofSize: base.pointSize, weight: bold ? .bold : .regular)
+            let name = bold ? "Menlo-Bold" : "Menlo-Regular"
+            return NoteTextFont(name: name, size: base.pointSize)
+                ?? .monospacedSystemFont(ofSize: base.pointSize, weight: bold ? .bold : .regular)
         case let .heading(level):
             let multiplier = [1.8, 1.55, 1.35, 1.2, 1.1, 1.0][level - 1]
             font = ThemeTextAttributes.resizedFont(base, to: base.pointSize * multiplier)
@@ -246,6 +367,12 @@ enum MarkdownPresentation {
                     result.addAttribute(.link, value: url, range: range)
                 }
             case .heading, .bold, .italic, .inlineCode, .codeBlock:
+                if case .codeBlock = span.kind {
+                    result.addAttribute(blockKey, value: range.location, range: range)
+                    if result.attribute(sourceParagraphKey, at: range.location, effectiveRange: nil) == nil {
+                        insetCode(result, range: range)
+                    }
+                }
                 result.enumerateAttribute(.font, in: range) { value, run, _ in
                     let original = value as? NoteTextFont ?? .systemFont(ofSize: 16)
                     result.addAttribute(.font, value: font(original, kind: span.kind), range: run)
@@ -291,62 +418,108 @@ enum MarkdownPresentation {
     }
 }
 
-extension MarkdownPresentation {
-    static func formula(atCaretIn editor: PageNativeTextView) -> String? {
-        #if os(macOS)
-        guard editor.window?.firstResponder === editor, !editor.hasMarkedText() else { return nil }
-        let caret = editor.selectedRange().location
-        #else
-        guard editor.isFirstResponder, editor.markedTextRange == nil else { return nil }
-        let caret = editor.selectedRange.location
-        #endif
-        for span in editor.markdown.spans where span.range.location <= caret && caret <= NSMaxRange(span.range) {
-            if case let .math(latex, _) = span.kind { return latex }
+/// Keeps the original UTF-16 indices intact, including through native undo.
+/// TextKit reserves one space for the formula and suppresses only its glyphs.
+/// A caret inside the delimiters restores the editable run in place.
+@MainActor
+final class MarkdownMathLayout {
+    struct Formula {
+        let range: NSRange
+        let image: MTImage
+        func size(in container: NSTextContainer) -> CGSize {
+            let available = max(12, container.size.width - 2 * container.lineFragmentPadding - 8)
+            let scale = min(1, available / image.size.width)
+            return CGSize(width: image.size.width * scale, height: image.size.height * scale)
         }
-        return nil
     }
-}
 
-/// Typeset the expression under the caret without replacing editable characters.
-struct MarkdownFormulaHint: View {
-    let source: String
-    let theme: PageTheme
-    @ViewState private var image: MTImage?
+    private struct Key: Hashable {
+        let latex: String
+        let display: Bool
+        let size: CGFloat
+        let color: String
+    }
+    private var cache: [Key: MTImage] = [:]
+    private var expressions: [MarkdownDocument.Span] = []
+    private var editing: NSRange?
+    private(set) var starts: [Int: Formula] = [:]
+    private(set) var hidden = IndexSet()
 
-    var body: some View {
-        ZStack {
-            if let image {
-                #if os(macOS)
-                let graphic = Image(nsImage: image)
-                #else
-                let graphic = Image(uiImage: image)
-                #endif
-                graphic.resizable().scaledToFit()
-                    .frame(maxWidth: min(350, image.size.width), maxHeight: min(130, image.size.height))
-                    .padding(12)
-                    .background(Color(platformPaper: theme), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary.opacity(0.35)))
-                    .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-                    .accessibilityLabel("Equation \(source)")
+    func clear() {
+        starts.removeAll()
+        expressions.removeAll()
+        cache.removeAll()
+        hidden.removeAll()
+        editing = nil
+    }
+
+    @discardableResult
+    func update(in editor: PageNativeTextView, reload: Bool = false, endEditing: Bool = false) -> Bool {
+        #if os(macOS)
+        guard !editor.hasMarkedText(), let storage = editor.textStorage else { return false }
+        let selection = editor.selectedRange()
+        #else
+        guard editor.markedTextRange == nil else { return false }
+        let storage = editor.textStorage
+        let selection = editor.selectedRange
+        #endif
+        if reload {
+            expressions = editor.markdown.spans.filter {
+                if case .math = $0.kind { return true }
+                return false
             }
         }
-        .task(id: source + theme.textHex) {
-            image = nil
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            image = MarkdownPresentation.equation(source, display: true, size: 23,
-                                                  color: ThemeTextAttributes.color(theme.textHex))
+        guard !expressions.isEmpty || !starts.isEmpty || editing != nil else { return false }
+        let active = endEditing || !editor.isEditable ? nil : expressions.first {
+            $0.range.location < selection.location && selection.location < NSMaxRange($0.range)
+        }?.range
+        guard reload || editing != active else { return false }
+        editing = active
+        var recent: [Key: MTImage] = [:]
+        var remaining: CGFloat = 4_000_000
+        starts.removeAll(keepingCapacity: true)
+        hidden.removeAll()
+        for span in expressions.prefix(256) where span.range != active && remaining > 0 {
+            guard case let .math(latex, display) = span.kind, NSMaxRange(span.range) <= storage.length else { continue }
+            let run = storage.attributes(at: span.range.location, effectiveRange: nil)
+            let size = ((run[.font] as? NoteTextFont)?.pointSize ?? 16) * (display ? 1.35 : 1)
+            let color = run[.foregroundColor] as? NoteTextColor ?? ThemeTextAttributes.color(editor.formattingTheme.textHex)
+            let key = Key(latex: latex, display: display, size: size, color: ThemeTextAttributes.hex(color))
+            guard let image = recent[key] ?? cache[key] ?? MarkdownPresentation.equation(latex, display: display, size: size, color: color) else { continue }
+            recent[key] = image
+            remaining -= image.size.width * image.size.height
+            starts[span.range.location] = Formula(range: span.range, image: image)
+            hidden.insert(integersIn: span.range.location..<NSMaxRange(span.range))
         }
-        .allowsHitTesting(false)
-    }
-}
-
-private extension Color {
-    @MainActor init(platformPaper theme: PageTheme) {
+        cache = recent
+        RuledTextLayout.refreshMath(in: editor)
         #if os(macOS)
-        self.init(nsColor: ThemeTextAttributes.color(theme.paperHex))
-        #else
-        self.init(uiColor: ThemeTextAttributes.color(theme.paperHex))
+        editor.equationControls.refresh()
         #endif
+        return true
+    }
+
+    func placements(in editor: PageNativeTextView) -> [(formula: Formula, frame: CGRect)] {
+        guard !starts.isEmpty else { return [] }
+        #if os(macOS)
+        guard let layout = editor.layoutManager, let container = editor.textContainer else { return [] }
+        let origin = editor.textContainerOrigin
+        #else
+        let layout = editor.layoutManager, container = editor.textContainer
+        let origin = CGPoint(x: editor.textContainerInset.left, y: editor.textContainerInset.top)
+        #endif
+        guard let length = layout.textStorage?.length else { return [] }
+        return starts.values.compactMap { formula in
+            guard NSMaxRange(formula.range) <= length else { return nil }
+            let glyph = layout.glyphIndexForCharacter(at: formula.range.location)
+            guard glyph < layout.numberOfGlyphs else { return nil }
+            let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let offset = layout.location(forGlyphAt: glyph)
+            let size = formula.size(in: container)
+            return (formula, CGRect(x: origin.x + fragment.minX + offset.x,
+                                    y: origin.y + fragment.midY - size.height / 2,
+                                    width: size.width, height: size.height))
+        }
     }
 }
 
@@ -456,16 +629,21 @@ private struct MarkdownReaderText {
 #if os(macOS)
 extension MarkdownReaderText: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        if let view = scroll.documentView as? NSTextView {
-            view.isEditable = false
-            view.isSelectable = true
-            view.usesAdaptiveColorMappingForDarkAppearance = false
-            view.textContainerInset = NSSize(width: 24, height: 20)
-            view.backgroundColor = ThemeTextAttributes.color(theme.paperHex)
-            view.textStorage?.setAttributedString(content())
-            view.setAccessibilityLabel("Markdown preview")
-        }
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.backgroundColor = ThemeTextAttributes.color(theme.paperHex)
+        let view = RichTextEditor.makeNativeTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isContinuousSpellCheckingEnabled = false
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 24, height: 20)
+        view.formattingTheme = theme
+        let value = content()
+        view.codeBlockRanges = MarkdownPresentation.renderedBlocks(value)
+        view.textStorage?.setAttributedString(value)
+        view.setAccessibilityLabel("Markdown preview")
+        scroll.documentView = view
         return scroll
     }
 
@@ -474,12 +652,15 @@ extension MarkdownReaderText: NSViewRepresentable {
 #else
 extension MarkdownReaderText: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = IOSPageTextView()
         view.isEditable = false
         view.isSelectable = true
         view.textContainerInset = UIEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
         view.backgroundColor = ThemeTextAttributes.color(theme.paperHex)
-        view.attributedText = content()
+        view.formattingTheme = theme
+        let value = content()
+        view.codeBlockRanges = MarkdownPresentation.renderedBlocks(value)
+        view.attributedText = value
         view.accessibilityLabel = "Markdown preview"
         return view
     }
@@ -487,3 +668,155 @@ extension MarkdownReaderText: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {}
 }
 #endif
+
+/// An explicitly confirmed equation edit replaces the source once, preserving
+/// delimiters, whitespace around the formula and the normal native undo path.
+@MainActor
+final class MarkdownEquationDraft {
+    private weak var editor: PageNativeTextView?
+    private let range: NSRange
+    private let source: String
+    private let inner: NSRange
+    let latex: String
+    let display: Bool
+    let theme: PageTheme
+
+    init?(editor: PageNativeTextView, range: NSRange) {
+        #if os(macOS)
+        guard let storage = editor.textStorage, !editor.hasMarkedText() else { return nil }
+        #else
+        guard editor.markedTextRange == nil else { return nil }
+        let storage = editor.textStorage
+        #endif
+        guard editor.isEditable, NSMaxRange(range) <= storage.length,
+              let span = editor.markdown.spans.first(where: { $0.range == range }),
+              case let .math(latex, display) = span.kind else { return nil }
+        let source = (storage.string as NSString).substring(with: range)
+        let inner = (source as NSString).range(of: latex, options: .literal)
+        guard inner.location != NSNotFound else { return nil }
+        self.editor = editor
+        self.range = range
+        self.source = source
+        self.inner = inner
+        self.latex = latex
+        self.display = display
+        theme = editor.formattingTheme
+    }
+
+    func preview(_ value: String) -> MTImage? {
+        guard value.utf16.count <= NoteEquation.maximumSourceLength else { return nil }
+        let replacement = (source as NSString).replacingCharacters(in: inner, with: value)
+        guard MarkdownDocument(replacement).spans.contains(where: {
+            if case let .math(_, block) = $0.kind {
+                return $0.range.length == replacement.utf16.count && block == display
+            }
+            return false
+        }) else { return nil }
+        return MarkdownPresentation.equation(value, display: display, size: 23, color: ThemeTextAttributes.color(theme.textHex))
+    }
+
+    func commit(_ value: String) -> Bool {
+        guard let editor, editor.isEditable, preview(value) != nil else { return false }
+        #if os(macOS)
+        guard let storage = editor.textStorage, !editor.hasMarkedText() else { return false }
+        #else
+        guard editor.markedTextRange == nil else { return false }
+        let storage = editor.textStorage
+        #endif
+        guard range.location >= 0, NSMaxRange(range) <= storage.length,
+              (storage.string as NSString).substring(with: range) == source,
+              editor.markdown.spans.contains(where: { $0.range == range && $0.kind == .math(latex, display: display) })
+        else { return false }
+        if latex == value { return true }
+        let part = NSRange(location: range.location + inner.location, length: inner.length)
+        let candidate = NSMutableAttributedString(attributedString: ThemeTextAttributes.canonical(storage, theme: theme))
+        candidate.replaceCharacters(in: part, with: value)
+        if let validate = editor.pageTextFormatting?.validate {
+            guard let rtf = ThemeTextAttributes.rtf(candidate), validate(editor, candidate.string, rtf) else { return false }
+        }
+        let caret = NSMaxRange(range) - inner.length + value.utf16.count
+        #if os(macOS)
+        editor.breakUndoCoalescing()
+        let replacement = candidate.attributedSubstring(from: NSRange(location: part.location, length: value.utf16.count))
+        editor.insertText(ThemeTextAttributes.display(replacement, theme: theme), replacementRange: part)
+        editor.breakUndoCoalescing()
+        guard editor.string == candidate.string else { return false }
+        editor.setSelectedRange(NSRange(location: caret, length: 0))
+        #else
+        guard let start = editor.position(from: editor.beginningOfDocument, offset: part.location),
+              let end = editor.position(from: start, offset: part.length),
+              let textRange = editor.textRange(from: start, to: end) else { return false }
+        editor.replace(textRange, withText: value)
+        guard editor.text == candidate.string else { return false }
+        editor.selectedRange = NSRange(location: caret, length: 0)
+        editor.delegate?.textViewDidChange?(editor)
+        #endif
+        editor.undoManager?.setActionName("Edit Equation")
+        return true
+    }
+}
+
+struct MarkdownEquationPanel: View {
+    let draft: MarkdownEquationDraft
+    let close: () -> Void
+    @ViewState private var text: String
+    @ViewState private var rejected = false
+    @FocusState private var focused: Bool
+
+    init(draft: MarkdownEquationDraft, close: @escaping () -> Void) {
+        self.draft = draft
+        self.close = close
+        _text = SwiftUI.State(initialValue: draft.latex)
+    }
+
+    var body: some View {
+        let image = draft.preview(text)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Edit equation").font(.headline)
+                Spacer()
+                Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
+                Button {
+                    if draft.commit(text) { close() } else { rejected = true }
+                } label: {
+                    Image(systemName: "checkmark").frame(width: 22, height: 18)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(image == nil)
+                .accessibilityLabel("Save equation")
+                .help("Save equation")
+                .keyboardShortcut(.return, modifiers: .command)
+            }
+            TextEditor(text: $text)
+                .font(.custom("Menlo", size: 15)).focused($focused)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .frame(height: 80)
+                .padding(5)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.35)))
+                .accessibilityLabel("LaTeX source")
+            ZStack {
+                if let image {
+                    #if os(macOS)
+                    let graphic = Image(nsImage: image)
+                    #else
+                    let graphic = Image(uiImage: image)
+                    #endif
+                    graphic.resizable().scaledToFit().frame(maxWidth: image.size.width, maxHeight: image.size.height)
+                } else {
+                    Text("Check the LaTeX expression.").foregroundStyle(.secondary)
+                }
+            }
+            .padding(8).frame(maxWidth: .infinity).frame(height: 92)
+            .background(Color(hex: draft.theme.paperHex), in: RoundedRectangle(cornerRadius: 9))
+            if rejected {
+                Text("The page changed or the edit couldn’t be saved. Reopen the equation to try again.")
+                    .font(.callout).foregroundStyle(.red)
+            }
+        }
+        .frame(width: 340).padding(16)
+        .onAppear { focused = true }
+    }
+}

@@ -91,6 +91,16 @@ final class MarkdownDocumentTests: XCTestCase {
         let ns = source as NSString
         let first = ns.range(of: "```\n#").location
         let last = ns.range(of: "````\n*yes*").location
+        XCTAssertEqual(parsed.fenceMarkers, [
+            ns.range(of: "````"), NSRange(location: last, length: 4), ns.range(of: "~~~")
+        ])
+        XCTAssertTrue(MarkdownDocument("```python").fenceMarkers.isEmpty)
+        XCTAssertTrue(MarkdownDocument("```bad`tag\ninline `x`").fenceMarkers.isEmpty)
+        let indented = "  1. ~~~  cpp  \n  #include<iostream>\n  ~~~~~ \t"
+        XCTAssertEqual(MarkdownDocument(indented).fenceMarkers, [
+            (indented as NSString).range(of: "~~~"), (indented as NSString).range(of: "~~~~~")
+        ])
+        XCTAssertEqual(slices(.marker, in: indented), ["~~~  cpp  ", "  ~~~~~ \t"])
         XCTAssertEqual(slices(.codeBlock("swift"), in: source), ["```\n# hi $x$ **not prose**\n"])
         XCTAssertEqual(slices(.italic, in: source), ["yes"])
         XCTAssertTrue(slices(.bold, in: source).isEmpty)
@@ -147,6 +157,10 @@ final class MarkdownDocumentTests: XCTestCase {
         }
         XCTAssertTrue(slices(.keyword, in: "```text\nlet example").isEmpty)
         XCTAssertEqual(slices(.keyword, in: "```\nlet example"), ["let"])
+        let untagged = "```\n#include<iostream>\n# include \"math.h\"\n# ordinary comment\n```"
+        XCTAssertEqual(slices(.keyword, in: untagged), ["include", "include"])
+        XCTAssertEqual(slices(.comment, in: untagged), ["# ordinary comment"])
+        XCTAssertEqual(slices(.comment, in: "```python\n#include<iostream>"), ["#include<iostream>"])
     }
 
     func testMarkdownLiteralFallbackAndBounds() {
@@ -160,6 +174,8 @@ final class MarkdownDocumentTests: XCTestCase {
             XCTAssertTrue(span.range.length > 0 && NSMaxRange(span.range) <= malformed.utf16.count)
         }
         let pathological = "```\n" + String(repeating: "1 + ", count: 30_000)
-        XCTAssertTrue(MarkdownDocument(pathological).spans.isEmpty)
+        let overflow = MarkdownDocument(pathological)
+        XCTAssertTrue(overflow.spans.isEmpty)
+        XCTAssertTrue(overflow.fenceMarkers.isEmpty)
     }
 }

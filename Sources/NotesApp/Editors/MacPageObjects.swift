@@ -50,6 +50,13 @@ final class MacPageTextBoxView: NSView {
         sizeToText(width: bounds.width, paper: paper)
     }
 
+    func resizeAfterMathEdit() {
+        if let page = superview as? UnifiedMacPageView {
+            sizeToText(width: bounds.width, paper: page.paperView.paper)
+            page.resizePaperToContent()
+        }
+    }
+
     private func sizeToText(width: CGFloat, paper: InkPaper) {
         if let container = editor.textContainer { editor.layoutManager?.ensureLayout(for: container) }
         let used = editor.textContainer.flatMap { editor.layoutManager?.usedRect(for: $0).maxY } ?? 0

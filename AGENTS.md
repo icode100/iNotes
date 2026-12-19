@@ -336,6 +336,14 @@ Linux desktop clients and installers are deferred until requested.
   and rendering equations must not create edits, extra attachments or new
   history revisions. Preserve native focus, selection, marked text, point
   sizes and supported font traits. Keep smart pairing inside code fences.
+  Use Menlo by default for inline and fenced code with a monospaced
+  fallback. Hide fence marks outside their edit range and draw rounded
+  blocks across the full text column including empty lines.
+- Typeset complete inline and display equations at their source positions.
+  Keep native character offsets, source and rich text intact. On Mac the
+  Text tool supports a hover pencil and double-click. Keep a draft separate
+  until the checkmark commits one undoable edit. Reject invalid and stale
+  replacements, preserve the delimiters and honor manual Save mode.
 - Render supported math offline with the bundled SwiftMath font. Show
   unrenderable expressions as source. Apply bounds across the whole preview
   or export page including its boxes. Size rendered boxes before resolving

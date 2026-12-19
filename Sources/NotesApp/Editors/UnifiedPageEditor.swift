@@ -308,6 +308,7 @@ struct UnifiedPageEditor: NSViewRepresentable {
         if page.paperView.paper != paper { page.paperView.paper = paper; page.paperView.needsDisplay = true }
         RuledTextLayout.attach(to: page.textView, paper: paper, pageOriginY: page.textView.frame.minY)
         coordinator.renderObjects(displayed, on: page, enabled: isEnabled)
+        if !isEnabled { page.hideEquationControls() }
         if !page.inkView.isDrawing, page.inkView.strokes != displayed.strokes {
             page.inkView.strokes = displayed.strokes
             page.inkView.needsDisplay = true
@@ -889,13 +890,27 @@ final class UnifiedMacPageView: NSView {
         // Both native text and handwriting remain visible on the same paper.
         if activeTool == .text {
             onInputChange?("Keyboard / text")
-            if let box = subviews.reversed().first(where: { $0 is MacPageTextBoxView && $0.frame.contains(location) }) as? MacPageTextBoxView {
-                return box.editor
+            let target = textInput(at: location)
+            if let editor = target as? NotesTextView, !editor.mathLayout.starts.isEmpty,
+               let button = editor.equationControls.buttonHit(at: editor.convert(location, from: self)) {
+                return button
             }
-            if let equation = equationViews.values.first(where: { $0.frame.contains(location) }) { return equation }
-            return textView
+            return target
         }
         return inkView
+    }
+
+    func textInput(at location: NSPoint) -> NSView {
+        if let box = subviews.reversed().first(where: { $0 is MacPageTextBoxView && $0.frame.contains(location) }) as? MacPageTextBoxView {
+            return box.editor
+        }
+        if let equation = equationViews.values.first(where: { $0.frame.contains(location) }) { return equation }
+        return textView
+    }
+
+    fileprivate func hideEquationControls() {
+        if !textView.mathLayout.starts.isEmpty { textView.equationControls.hide() }
+        for box in textBoxViews.values where !box.editor.mathLayout.starts.isEmpty { box.editor.equationControls.hide() }
     }
 
     func focus(tool: InkTool) {
@@ -905,6 +920,7 @@ final class UnifiedMacPageView: NSView {
         // NSTextView's internal hover tracking also sets an I-beam. Retire
         // native text interaction while another tool owns the shared page.
         let editsText = inkView.isInputEnabled && tool == .text
+        if !editsText { hideEquationControls() }
         for editor in [textView] + textBoxViews.values.map(\.editor) {
             editor.isEditable = editsText
             editor.isSelectable = editsText

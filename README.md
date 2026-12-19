@@ -1,7 +1,8 @@
 # iNotes
 
 **iNotes 2.0.1** adds font selection and Markdown with syntax-colored code
-and offline LaTeX in both page text and text boxes. Each workbook opens in its own window and keeps a browsable
+and offline LaTeX in both page text and text boxes. Each workbook opens in
+its own window and keeps a browsable
 history of saved changes. Open **Version History** to preview an earlier save
 and recover a page or workbook as a copy. On Mac, choose **New Window** from
 the Dock menu to open another workbook.
@@ -129,8 +130,11 @@ Fonts** use the families installed on your device.
 
 Open **Preview Markdown** in the text toolbar or the floating **More page
 tools** menu. **Syntax** provides examples. The preview shows page text
-followed by its text boxes. The editor keeps your source, including literal
-delimiters. Place the caret inside an equation to see it typeset.
+followed by its text boxes. The editor preserves your source. Complete an equation to see it typeset
+in the text. In Text mode on Mac, double-click it or click the pencil that
+appears on hover. Edit the LaTeX and choose the checkmark to apply the
+change in one undo step. Cancel leaves it unchanged. With Auto Save turned
+off, use **Save** to write your page as usual.
 
 ````markdown
 # Study notes
@@ -148,6 +152,9 @@ def square(x):
 - Return continues bullets, numbered lists and tasks. Return on an empty
   item ends the list. Quotes, links, headings, strikethrough, pipe tables,
   horizontal rules and inline code are supported.
+- Inline and fenced code use Menlo by default, with the system monospaced
+  font as a fallback. Fenced blocks have rounded corners. The fence marks
+  hide automatically. Position the caret between the marks to edit them.
 - Code fences support language hints including Swift, Python, JavaScript,
   TypeScript, Java, C/C++, Rust, Go, SQL and shell. Brackets and quotes pair
   inside fences. Highlighting is lexical. No code executes.

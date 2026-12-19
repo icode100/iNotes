@@ -17,17 +17,22 @@ public struct MarkdownDocument: Equatable, Sendable {
     }
 
     public let spans: [Span]
+    /// Only committed runs of backticks or tildes, in source order. The editor
+    /// can hide them independently of indentation, list prefixes and language.
+    public let fenceMarkers: [NSRange]
     private let fences: [NSRange]
 
     public init(_ source: String) {
         guard let text = MarkdownSource(source) else {
             spans = []
+            fenceMarkers = []
             fences = []
             return
         }
         let parser = MarkdownParser(text)
         parser.parse()
         spans = parser.overflow ? [] : parser.spans
+        fenceMarkers = parser.overflow ? [] : parser.fenceMarkers
         fences = parser.fences
     }
 
@@ -126,6 +131,7 @@ private struct MarkdownSource {
         let mark: Unicode.Scalar
         let width: Int
         let info: Int
+        var marker: NSRange { NSRange(location: start, length: width) }
     }
 
     func fence(_ line: Line, closing: Fence? = nil) -> Fence? {
@@ -166,6 +172,7 @@ private final class MarkdownParser {
     typealias Line = MarkdownSource.Line
     let text: MarkdownSource
     var spans: [MarkdownDocument.Span] = []
+    var fenceMarkers: [NSRange] = []
     var fences: [NSRange] = []
     var overflow = false
 
@@ -197,12 +204,17 @@ private final class MarkdownParser {
             }
             if opening.next > opening.end {
                 add(.marker, fence.list == nil ? opening.start : fence.start, opening.end)
+                fenceMarkers.append(fence.marker)
             }
             var closing: Line?
             while start < text.count {
                 let line = text.line(at: start)
                 start = line.next
-                if text.fence(line, closing: fence) != nil { closing = line; break }
+                if let closer = text.fence(line, closing: fence) {
+                    fenceMarkers.append(closer.marker)
+                    closing = line
+                    break
+                }
             }
             let end = closing?.start ?? text.count
             if opening.next > opening.end {
@@ -551,6 +563,15 @@ private extension MarkdownParser {
         static let declarations: Set<String> = ["def", "fn", "fun", "func", "function"]
     }
 
+    // In unlabelled fences keep hash comments, but let a C/C++ include
+    // directive go through the regular keyword and operator tokenizer.
+    func isIncludeDirective(_ hash: Int, _ end: Int) -> Bool {
+        let start = text.skipSpaces(hash + 1, end)
+        guard start + 7 <= end, text.slice(start, start + 7) == "include" else { return false }
+        let header = text.skipSpaces(start + 7, end)
+        return header < end && (text[header] == "<" || text[header] == "\"")
+    }
+
     func highlight(_ start: Int, _ end: Int, language name: String) {
         if name == "text" || name == "plaintext" || name == "txt" { return }
         let language = Language(name)
@@ -571,7 +592,7 @@ private extension MarkdownParser {
             } else if language == .html && !inTag {
                 i += 1
             } else if (language.slashComments && c == "/" && next == "/") ||
-                        (language.hashComments && c == "#") ||
+                        (language.hashComments && c == "#" && !(language == .generic && isIncludeDirective(i, end))) ||
                         ((language == .sql || language == .lua) && c == "-" && next == "-") {
                 while i < end && !text[i].newline { i += 1 }
                 add(.comment, first, i)

@@ -2570,6 +2570,67 @@ final class UnifiedPencilPage: UIView {
 @MainActor
 final class IOSPageTextView: UITextView {
     var markdown = MarkdownDocument("")
+    var revealedFence: NSRange?
+    var codeBlockRanges: [NSRange] = [] { didSet { setNeedsLayout() } }
+    private let codeBackground = CAShapeLayer()
+    let mathLayout = MarkdownMathLayout()
+    private var formulaViews: [UIImageView] = []
+
+    private func layoutFormulas() {
+        let placements = mathLayout.placements(in: self)
+        while formulaViews.count > placements.count { formulaViews.removeLast().removeFromSuperview() }
+        for (index, placement) in placements.enumerated() {
+            if formulaViews.count <= index {
+                let view = UIImageView()
+                view.isUserInteractionEnabled = true
+                let tap = UITapGestureRecognizer(target: self, action: #selector(editFormula(_:)))
+                tap.numberOfTapsRequired = 2
+                view.addGestureRecognizer(tap)
+                addSubview(view)
+                formulaViews.append(view)
+            }
+            let view = formulaViews[index]
+            view.tag = placement.formula.range.location
+            view.image = placement.formula.image
+            view.frame = placement.frame
+            view.isUserInteractionEnabled = isEditable
+        }
+    }
+
+    @objc private func editFormula(_ gesture: UITapGestureRecognizer) {
+        guard let view = gesture.view, isEditable, let formula = mathLayout.starts[view.tag],
+              let draft = MarkdownEquationDraft(editor: self, range: formula.range) else { return }
+        var responder: UIResponder? = self
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        guard let owner = responder as? UIViewController else { return }
+        let panel = MarkdownEquationPanel(draft: draft) { [weak owner] in owner?.dismiss(animated: true) }
+        let controller = UIHostingController(rootView: panel)
+        controller.modalPresentationStyle = .popover
+        controller.preferredContentSize = CGSize(width: 380, height: 290)
+        controller.popoverPresentationController?.sourceView = self
+        controller.popoverPresentationController?.sourceRect = view.frame
+        owner.present(controller, animated: true)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutFormulas()
+        guard !codeBlockRanges.isEmpty else {
+            codeBackground.removeFromSuperlayer()
+            return
+        }
+        let path = UIBezierPath()
+        for rect in MarkdownPresentation.blockRects(in: self) {
+            path.append(UIBezierPath(roundedRect: rect, cornerRadius: 9))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if codeBackground.superlayer == nil { layer.insertSublayer(codeBackground, at: 0) }
+        codeBackground.fillColor = MarkdownPresentation.blockColor(formattingTheme).cgColor
+        codeBackground.path = path.cgPath
+        CATransaction.commit()
+    }
+
     weak var pageTextFormatting: PageTextFormatting?
     var formattingTheme: PageTheme = .light
     private var performingTextCommand = false

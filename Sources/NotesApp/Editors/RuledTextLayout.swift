@@ -18,6 +18,7 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
     private weak var view: RuledNativeTextView?
     private weak var manager: NSLayoutManager?
     private weak var previousDelegate: NSLayoutManagerDelegate?
+    private var isRuled = false
     private var pageOriginY: CGFloat = 0
     private var metricFont: RuledNativeFont?
     private var metricParagraph: NSParagraphStyle?
@@ -32,7 +33,9 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
         let manager = view.layoutManager
         #endif
         let existing = objc_getAssociatedObject(view, &associationKey) as? RuledTextLayout
-        guard paper == .ruled else {
+        let ruled = paper == .ruled
+        let hasMath = (view as? PageNativeTextView)?.mathLayout.starts.isEmpty == false
+        guard ruled || hasMath else {
             if let existing {
                 if (manager.delegate as AnyObject?) === existing { manager.delegate = existing.previousDelegate }
                 objc_setAssociatedObject(view, &associationKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -42,7 +45,8 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
         }
         let origin = pageOriginY.isFinite ? pageOriginY : 0
         if let existing, existing.manager === manager {
-            guard existing.pageOriginY != origin else { existing.updateEmptyLayout(); return }
+            guard existing.pageOriginY != origin || existing.isRuled != ruled else { existing.updateEmptyLayout(); return }
+            existing.isRuled = ruled
             existing.pageOriginY = origin
             invalidate(manager)
             existing.updateEmptyLayout()
@@ -52,6 +56,7 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
         helper.view = view
         helper.manager = manager
         helper.previousDelegate = manager.delegate
+        helper.isRuled = ruled
         helper.pageOriginY = origin
         manager.delegate = helper
         objc_setAssociatedObject(view, &associationKey, helper, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -71,6 +76,54 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
         let range = NSRange(location: 0, length: manager.textStorage?.length ?? 0)
         manager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
         manager.invalidateDisplay(forCharacterRange: range)
+    }
+
+    static func refreshMath(in editor: PageNativeTextView) {
+        #if os(macOS)
+        guard let manager = editor.layoutManager else { return }
+        #else
+        let manager = editor.layoutManager
+        #endif
+        let existing = objc_getAssociatedObject(editor, &associationKey) as? RuledTextLayout
+        if existing?.isRuled != true { attach(to: editor, paper: .blank, pageOriginY: 0) }
+        let range = NSRange(location: 0, length: manager.textStorage?.length ?? 0)
+        manager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+        invalidate(manager)
+        #if os(macOS)
+        editor.needsDisplay = true
+        #else
+        editor.setNeedsLayout()
+        #endif
+    }
+
+    private var math: MarkdownMathLayout? { (view as? PageNativeTextView)?.mathLayout }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+                       properties propertiesPtr: UnsafePointer<NSLayoutManager.GlyphProperty>,
+                       characterIndexes indexes: UnsafePointer<Int>, font: RuledNativeFont,
+                       forGlyphRange range: NSRange) -> Int {
+        guard let math, !math.starts.isEmpty, range.length > 0 else { return 0 }
+        var properties = Array(UnsafeBufferPointer(start: propertiesPtr, count: range.length))
+        var changed = false
+        for i in properties.indices where math.hidden.contains(indexes[i]) {
+            properties[i] = math.starts[indexes[i]] == nil ? .null : .controlCharacter
+            changed = true
+        }
+        guard changed else { return 0 }
+        layoutManager.setGlyphs(glyphs, properties: properties, characterIndexes: indexes, font: font, forGlyphRange: range)
+        return range.length
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction,
+                       forControlCharacterAt index: Int) -> NSLayoutManager.ControlCharacterAction {
+        math?.starts[index] == nil ? action : .whitespace
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, boundingBoxForControlGlyphAt glyphIndex: Int,
+                       for container: NSTextContainer, proposedLineFragment rect: CGRect, glyphPosition: CGPoint,
+                       characterIndex index: Int) -> CGRect {
+        guard let formula = math?.starts[index] else { return .zero }
+        return CGRect(origin: .zero, size: formula.size(in: container))
     }
 
     private var containerTop: CGFloat {
@@ -95,9 +148,21 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
                        lineFragmentUsedRect used: UnsafeMutablePointer<CGRect>,
                        baselineOffset: UnsafeMutablePointer<CGFloat>,
                        in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
-        _ = previousDelegate?.layoutManager?(layoutManager, shouldSetLineFragmentRect: fragment,
+        var adjusted = previousDelegate?.layoutManager?(layoutManager, shouldSetLineFragmentRect: fragment,
                                              lineFragmentUsedRect: used, baselineOffset: baselineOffset,
-                                             in: textContainer, forGlyphRange: glyphRange)
+                                             in: textContainer, forGlyphRange: glyphRange) ?? false
+        if let math, !math.starts.isEmpty {
+            let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            for (index, formula) in math.starts where NSLocationInRange(index, characters) {
+                let height = formula.size(in: textContainer).height + 4
+                let extra = max(0, height - fragment.pointee.height)
+                fragment.pointee.size.height += extra
+                used.pointee.size.height += extra
+                baselineOffset.pointee += extra / 2
+                adjusted = true
+            }
+        }
+        guard isRuled else { return adjusted }
         guard fragment.pointee.minY.isFinite, fragment.pointee.height.isFinite,
               baselineOffset.pointee.isFinite else { return false }
         let shift = phaseShift(fragmentY: fragment.pointee.minY, baseline: baselineOffset.pointee,
@@ -111,12 +176,12 @@ final class RuledTextLayout: NSObject, @preconcurrency NSLayoutManagerDelegate {
     }
 
     func layoutManager(_ layoutManager: NSLayoutManager, didCompleteLayoutFor textContainer: NSTextContainer?, atEnd layoutFinishedFlag: Bool) {
-        if let textContainer { updateExtraFragment(layoutManager, container: textContainer) }
+        if isRuled, let textContainer { updateExtraFragment(layoutManager, container: textContainer) }
         previousDelegate?.layoutManager?(layoutManager, didCompleteLayoutFor: textContainer, atEnd: layoutFinishedFlag)
     }
 
     private func updateEmptyLayout() {
-        guard let manager, (manager.textStorage?.length ?? 0) == 0, let container = view?.textContainer else { return }
+        guard isRuled, let manager, (manager.textStorage?.length ?? 0) == 0, let container = view?.textContainer else { return }
         #if os(macOS)
         _ = view?.textContainerOrigin
         #else

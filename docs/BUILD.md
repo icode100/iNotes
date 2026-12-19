@@ -382,14 +382,14 @@ enabled. No runtime download is needed for mathematical fonts on either platform
 
 Use the same SwiftMath cache and Mac toolchain as the storage QA below.
 The following commands create and test a separate 2.0.1 app with bundle ID
-`io.inotes.qa.markdown201`, a library in
-`~/Library/Application Support/iNotes Markdown QA 1` and no updater.
+`io.inotes.qa.markdown201b3`, a library in
+`~/Library/Application Support/iNotes Markdown QA 3` and no updater.
 
 ```sh
 bash scripts/build-storage-qa.sh release markdown
-"dist/iNotes Markdown QA 1.app/Contents/MacOS/iNotes" --smoke-test --markdown-test
-"dist/iNotes Markdown QA 1.app/Contents/MacOS/iNotes" --smoke-test --editor-test
-"dist/iNotes Markdown QA 1.app/Contents/MacOS/iNotes" --smoke-test --storage-test
+"dist/iNotes Markdown QA 3.app/Contents/MacOS/iNotes" --smoke-test --markdown-test
+"dist/iNotes Markdown QA 3.app/Contents/MacOS/iNotes" --smoke-test --editor-test
+"dist/iNotes Markdown QA 3.app/Contents/MacOS/iNotes" --smoke-test --storage-test
 ```
 
 Mounted Mac verification also exercises font changes, code typing, equation

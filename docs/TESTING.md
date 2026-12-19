@@ -22,6 +22,22 @@ ruled-text, 2,455 workspace and 33 PDF/ZIP checks, as well as the scheduled
 save, history and restore cases. These are automated results. They do not
 establish physical keyboard, stylus or iPad behavior or visual QA by the user.
 
+The optimized QA 1 native run passed 13 font, 38 typing,
+38 presentation, 1,519 editor, 2,455 workspace and 33 PDF/ZIP checks and both
+large-workbook fixtures. The first hosted candidate passed Native run 103
+on `2a35c5606810bba3c81c9350cbe449e31ead20ac`. That build predates the
+follow-up feedback on code blocks and in-place math.
+
+QA 2 added rounded code blocks and hidden fence marks. Its first dark
+raster assertion compared the sampled color against numeric sRGB inputs.
+A reference swatch rendered on the same display reproduced the HDR color
+conversion. The final check compares both through the same drawing path and
+still checks the transparent corner and the filled top and blank rows.
+QA 3 has a separate bundle identity and library. Its additional fixtures
+type the last dollar sign after a C++ block, check the formula at its text
+location, test hover and double-click, reject invalid or stale drafts, and
+confirm source, undo and redo in the body and boxes on dotted and ruled paper.
+
 Manually check a new note in each editor with a mixed-size font selection,
 a fenced code block, repeated Return in a list, inline math and a display
 fraction. Check Preview on light and dark paper, close it, undo a font change

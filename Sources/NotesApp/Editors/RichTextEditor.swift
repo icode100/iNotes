@@ -188,7 +188,11 @@ struct RichTextEditor: NSViewRepresentable {
             }
             editor.appearance = NSAppearance(named: parent.theme.isDark ? .darkAqua : .aqua)
             editor.backgroundColor = ThemeTextAttributes.color(parent.theme.paperHex)
-            editor.textStorage?.setAttributedString(ThemeTextAttributes.display(canonical, theme: parent.theme))
+            let display = ThemeTextAttributes.display(canonical, theme: parent.theme)
+            let styled = (editor as? NotesTextView).map {
+                MarkdownPresentation.highlighted(display, in: $0, theme: parent.theme)
+            } ?? display
+            editor.textStorage?.setAttributedString(styled)
             editor.setSelectedRange(ThemeTextAttributes.clipped(selected, length: (text as NSString).length))
             editor.typingAttributes[.foregroundColor] = ThemeTextAttributes.color(parent.theme.resolvedInkHex(PageTheme.light.textHex))
             editor.typingAttributes[ThemeTextAttributes.canonicalColorKey] = ThemeTextAttributes.color(PageTheme.light.textHex)
@@ -197,11 +201,23 @@ struct RichTextEditor: NSViewRepresentable {
             lastRTF = rtf
             lastTheme = parent.theme
             MarkdownPresentation.highlight(editor, theme: parent.theme)
+            if let view = editor as? NotesTextView { view.mathLayout.update(in: view, reload: true) }
             RuledTextLayout.refresh(editor)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            (notification.object as? NotesTextView)?.pageTextFormatting?.scheduleRefresh()
+            guard let editor = notification.object as? NotesTextView else { return }
+            if !isLoading, editor.string == lastText {
+                MarkdownPresentation.updateFenceVisibility(in: editor)
+                if editor.mathLayout.update(in: editor) { (editor.superview as? MacPageTextBoxView)?.resizeAfterMathEdit() }
+            }
+            editor.pageTextFormatting?.scheduleRefresh()
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            if let editor = notification.object as? NotesTextView, editor.mathLayout.update(in: editor, endEditing: true) {
+                (editor.superview as? MacPageTextBoxView)?.resizeAfterMathEdit()
+            }
         }
 
         func textDidChange(_ notification: Notification) {
@@ -247,8 +263,25 @@ struct RichTextEditor: NSViewRepresentable {
             let canonical = ThemeTextAttributes.canonical(editor.attributedString(), theme: parent.theme)
             let rtf = ThemeTextAttributes.rtf(canonical)
             guard text != lastText || rtf != lastRTF else { return }
-            let display = ThemeTextAttributes.display(canonical, theme: parent.theme)
-            if !editor.hasMarkedText(), !editor.attributedString().isEqual(to: display) {
+            refreshDisplay(editor, canonical: canonical)
+            lastText = text
+            lastRTF = rtf
+            if let onChange = parent.onChange {
+                onChange(text, rtf)
+            } else {
+                parent.text = text
+                parent.rtfData = rtf
+            }
+        }
+
+        func refreshDisplay(_ editor: NSTextView, canonical: NSAttributedString? = nil) {
+            guard !isLoading, !editor.hasMarkedText() else { return }
+            let canonical = canonical ?? ThemeTextAttributes.canonical(editor.attributedString(), theme: parent.theme)
+            let themed = ThemeTextAttributes.display(canonical, theme: parent.theme)
+            let display = (editor as? NotesTextView).map {
+                MarkdownPresentation.highlighted(themed, in: $0, theme: parent.theme)
+            } ?? themed
+            if !editor.attributedString().isEqual(to: display) {
                 isLoading = true
                 let selected = editor.selectedRange()
                 let undo = editor.undoManager
@@ -259,15 +292,8 @@ struct RichTextEditor: NSViewRepresentable {
                 if registering { undo?.enableUndoRegistration() }
                 isLoading = false
             }
-            lastText = text
-            lastRTF = rtf
             MarkdownPresentation.highlight(editor, theme: parent.theme)
-            if let onChange = parent.onChange {
-                onChange(text, rtf)
-            } else {
-                parent.text = text
-                parent.rtfData = rtf
-            }
+            if let view = editor as? NotesTextView { view.mathLayout.update(in: view, reload: true) }
         }
     }
 }
@@ -275,6 +301,54 @@ struct RichTextEditor: NSViewRepresentable {
 @MainActor
 final class NotesTextView: NSTextView {
     var markdown = MarkdownDocument("")
+    var revealedFence: NSRange?
+    var codeBlockRanges: [NSRange] = [] {
+        didSet { if oldValue != codeBlockRanges { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if !drawsBackground { drawCodeBlocks(in: dirtyRect) }
+        super.draw(dirtyRect)
+        for (formula, frame) in mathLayout.placements(in: self) where frame.intersects(dirtyRect) {
+            formula.image.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+
+    let mathLayout = MarkdownMathLayout()
+    lazy var equationControls = MarkdownEquationControls(self)
+    private(set) var equationPopover: NSPopover?
+
+    override func mouseDown(with event: NSEvent) {
+        if !mathLayout.starts.isEmpty && equationControls.handleMouseDown(event) { return }
+        super.mouseDown(with: event)
+    }
+
+    func openEquationEditor(for range: NSRange, at frame: CGRect) {
+        guard isEditable, let draft = MarkdownEquationDraft(editor: self, range: range) else { return }
+        equationPopover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let panel = MarkdownEquationPanel(draft: draft) { [weak popover] in popover?.performClose(nil) }
+        popover.contentViewController = NSHostingController(rootView: panel)
+        equationPopover = popover
+        popover.show(relativeTo: frame, of: self, preferredEdge: .maxY)
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        if drawsBackground { drawCodeBlocks(in: rect) }
+    }
+
+    private func drawCodeBlocks(in dirtyRect: NSRect) {
+        guard !codeBlockRanges.isEmpty else { return }
+        NSGraphicsContext.saveGraphicsState()
+        MarkdownPresentation.blockColor(formattingTheme).setFill()
+        for rect in MarkdownPresentation.blockRects(in: self) where rect.intersects(dirtyRect) {
+            NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     weak var pageTextFormatting: PageTextFormatting?
     var formattingTheme: PageTheme = .light
     private var performingTextCommand = false
@@ -343,13 +417,13 @@ final class NotesTextView: NSTextView {
         defer { performingTextCommand = previous }
         let wasMarked = hasMarkedText()
         super.unmarkText()
-        if wasMarked { MarkdownPresentation.highlight(self, theme: formattingTheme) }
+        if wasMarked { (delegate as? RichTextEditor.Coordinator)?.refreshDisplay(self) }
     }
 
     // A single spell-check pass can cover both prose and source code. Filter
-    // only text replacements inside fences, preserving the user's settings.
+    // replacements and spelling marks in code, preserving prose settings.
     private func allowsCheckingResult(_ result: NSTextCheckingResult) -> Bool {
-        let substitutions: NSTextCheckingResult.CheckingType = [.quote, .dash, .replacement, .correction]
+        let substitutions: NSTextCheckingResult.CheckingType = [.quote, .dash, .replacement, .correction, .spelling, .grammar]
         return substitutions.intersection(result.resultType).isEmpty || !markdown.isInCodeBlock(at: result.range.location)
     }
 
@@ -646,7 +720,9 @@ struct RichTextEditor: UIViewRepresentable {
             }
             editor.overrideUserInterfaceStyle = parent.theme.isDark ? .dark : .light
             let display = ThemeTextAttributes.display(canonical, theme: parent.theme)
-            editor.attributedText = MarkdownPresentation.highlighted(display, in: editor, theme: parent.theme)
+            editor.attributedText = (editor as? IOSPageTextView).map {
+                MarkdownPresentation.highlighted(display, in: $0, theme: parent.theme)
+            } ?? display
             editor.selectedRange = ThemeTextAttributes.clipped(selected, length: canonical.length)
             editor.typingAttributes[.foregroundColor] = ThemeTextAttributes.color(parent.theme.resolvedInkHex(PageTheme.light.textHex))
             editor.typingAttributes[ThemeTextAttributes.canonicalColorKey] = ThemeTextAttributes.color(PageTheme.light.textHex)
@@ -654,11 +730,25 @@ struct RichTextEditor: UIViewRepresentable {
             lastText = text
             lastRTF = rtf
             lastTheme = parent.theme
+            if let view = editor as? IOSPageTextView { view.mathLayout.update(in: view, reload: true) }
             RuledTextLayout.refresh(editor)
         }
 
         func textViewDidChangeSelection(_ editor: UITextView) {
-            (editor as? IOSPageTextView)?.pageTextFormatting?.scheduleRefresh()
+            guard let view = editor as? IOSPageTextView else { return }
+            if !isLoading, view.text == lastText, view.mathLayout.update(in: view) {
+                (view.superview as? IOSTextBoxView)?.resize()
+            }
+            if !isLoading, view.revealedFence != MarkdownPresentation.editingFence(in: view) {
+                refreshDisplay(editor)
+            }
+            view.pageTextFormatting?.scheduleRefresh()
+        }
+
+        func textViewDidEndEditing(_ editor: UITextView) {
+            if let view = editor as? IOSPageTextView, view.mathLayout.update(in: view, endEditing: true) {
+                (view.superview as? IOSTextBoxView)?.resize()
+            }
         }
 
         func textViewDidChange(_ editor: UITextView) {
@@ -682,7 +772,9 @@ struct RichTextEditor: UIViewRepresentable {
             guard !isLoading, editor.markedTextRange == nil else { return }
             let canonical = canonical ?? ThemeTextAttributes.canonical(editor.attributedText, theme: parent.theme)
             let themed = ThemeTextAttributes.display(canonical, theme: parent.theme)
-            let display = MarkdownPresentation.highlighted(themed, in: editor, theme: parent.theme)
+            let display = (editor as? IOSPageTextView).map {
+                MarkdownPresentation.highlighted(themed, in: $0, theme: parent.theme)
+            } ?? themed
             if !editor.attributedText.isEqual(to: display) {
                 isLoading = true
                 let selected = editor.selectedRange
@@ -694,6 +786,7 @@ struct RichTextEditor: UIViewRepresentable {
                 if registering { undo?.enableUndoRegistration() }
                 isLoading = false
             }
+            if let view = editor as? IOSPageTextView { view.mathLayout.update(in: view, reload: true) }
         }
     }
 }
@@ -755,7 +848,6 @@ final class PageTextFormatting: ObservableObject {
         #endif
     }
 
-    @Published private(set) var currentFormula: String?
     @Published private(set) var pointSize = 16
     @Published private(set) var selectionPointSize: CGFloat? = 16
     @Published private(set) var selectionFamily: String? = systemFamily
@@ -809,8 +901,6 @@ final class PageTextFormatting: ObservableObject {
             guard let self else { return }
             self.refreshScheduled = false
             let editor = self.target?()
-            let formula = editor.flatMap { MarkdownPresentation.formula(atCaretIn: $0) }
-            if self.currentFormula != formula { self.currentFormula = formula }
             let style = editor.flatMap { self.displayedStyle(in: $0) }
             if self.selectionPointSize != style?.size { self.selectionPointSize = style?.size }
             if self.selectionFamily != style?.family { self.selectionFamily = style?.family }
@@ -858,10 +948,10 @@ final class PageTextFormatting: ObservableObject {
                 return [.foregroundColor: ThemeTextAttributes.color(theme.resolvedInkHex(hex)),
                         ThemeTextAttributes.canonicalColorKey: ThemeTextAttributes.color(hex)]
             case let .size(points):
-                let font = run[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
+                let font = MarkdownPresentation.sourceFont(in: run) ?? run[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
                 return [.font: ThemeTextAttributes.resizedFont(font, to: CGFloat(points))]
             case let .family(family):
-                let font = run[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
+                let font = MarkdownPresentation.sourceFont(in: run) ?? run[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
                 return [.font: PageTextFormatting.converted(font, to: family)]
             }
         }
@@ -895,7 +985,9 @@ final class PageTextFormatting: ObservableObject {
                 styled.addAttributes(attribute.values(for: run, theme: editor.formattingTheme), range: part)
             }
             if !original.isEqual(to: styled) {
-                replacements.append((range, ThemeTextAttributes.canonical(styled, theme: editor.formattingTheme)))
+                let updated = ThemeTextAttributes.canonical(styled, theme: editor.formattingTheme)
+                guard !updated.isEqual(to: ThemeTextAttributes.canonical(original, theme: editor.formattingTheme)) else { continue }
+                replacements.append((range, updated))
             }
         }
         if !replacements.isEmpty {
@@ -1117,13 +1209,29 @@ enum ThemeTextAttributes {
         return data
     }
 
-    /// Color projection must not replace characters: native typing undo tracks
+    /// Display attributes must not replace characters: native typing undo tracks
     /// those edits, even when a replacement string happens to be identical.
     static func applyDisplayAttributes(_ display: NSAttributedString, to storage: NSMutableAttributedString) {
         guard display.string == storage.string else { return }
         storage.beginEditing()
         display.enumerateAttributes(in: NSRange(location: 0, length: display.length)) { attributes, range, _ in
             if let color = attributes[.foregroundColor] { storage.addAttribute(.foregroundColor, value: color, range: range) }
+            let paragraphKey = MarkdownPresentation.sourceParagraphKey
+            if let base = attributes[paragraphKey] {
+                storage.addAttribute(paragraphKey, value: base, range: range)
+                if let style = attributes[.paragraphStyle] { storage.addAttribute(.paragraphStyle, value: style, range: range) }
+            } else {
+                storage.enumerateAttribute(paragraphKey, in: range) { previous, run, _ in
+                    guard previous != nil else { return }
+                    storage.removeAttribute(paragraphKey, range: run)
+                    if let style = attributes[.paragraphStyle] { storage.addAttribute(.paragraphStyle, value: style, range: run) }
+                    else { storage.removeAttribute(.paragraphStyle, range: run) }
+                }
+            }
+            let key = MarkdownPresentation.sourceFontKey
+            if let base = attributes[key] { storage.addAttribute(key, value: base, range: range) }
+            else { storage.removeAttribute(key, range: range) }
+            if let font = attributes[.font] { storage.addAttribute(.font, value: font, range: range) }
             #if os(iOS)
             if let tint = attributes[MarkdownPresentation.tintKey] {
                 storage.addAttribute(MarkdownPresentation.tintKey, value: tint, range: range)
@@ -1191,6 +1299,17 @@ enum ThemeTextAttributes {
     static func canonical(_ source: NSAttributedString, theme: PageTheme) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: source)
         source.enumerateAttributes(in: NSRange(location: 0, length: source.length)) { attributes, range, _ in
+            if let original = attributes[MarkdownPresentation.sourceParagraphKey] {
+                if let style = original as? NSParagraphStyle { result.addAttribute(.paragraphStyle, value: style, range: range) }
+                else { result.removeAttribute(.paragraphStyle, range: range) }
+                result.removeAttribute(MarkdownPresentation.sourceParagraphKey, range: range)
+            }
+            if attributes[MarkdownPresentation.sourceFontKey] != nil {
+                if let font = MarkdownPresentation.sourceFont(in: attributes) {
+                    result.addAttribute(.font, value: font, range: range)
+                }
+                result.removeAttribute(MarkdownPresentation.sourceFontKey, range: range)
+            }
             let displayed = attributes[.foregroundColor] as? NoteTextColor ?? color(theme.textHex)
             let original = attributes[canonicalColorKey] as? NoteTextColor
             let canonical: NoteTextColor

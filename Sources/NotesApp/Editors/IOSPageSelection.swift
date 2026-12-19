@@ -724,7 +724,7 @@ final class IOSTextBoxView: UIView {
     }
 
     func persistNativeUndo() { richText.textViewDidChange(editor) }
-    private func resize() {
+    func resize() {
         let width = CGFloat(max(20, min(10_000, box.width)))
         let height = max(32, editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         frame = CGRect(x: box.x, y: box.y, width: width, height: height)
