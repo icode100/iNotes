@@ -51,6 +51,11 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
+Build **2.0.0 / 2045** stores workbooks independently and preserves
+pre-upgrade notes and history. Save and quit older copies before updating.
+[Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2045-arm64.dmg) ·
+[Build 2045 verification](TESTING.md#inotes-200-build-2045-19-december-2026)
+
 Build **2.0.0 / 2041** introduced the light-blue icon.
 [Apple silicon installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2041-arm64.dmg) ·
 [Release notes](releases/2.0.0.md) · [Public verification](TESTING.md#light-blue-icon-rebuild--build-2041)

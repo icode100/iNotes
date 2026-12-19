@@ -1,5 +1,64 @@
 # Validation
 
+## iNotes 2.0.0 build 2045, 19 December 2026
+
+### Hosted candidate
+
+The first attempt at [Native run 101](https://github.com/icode100/iNotes/actions/runs/50350760328)
+passed the portable history tests on Windows and Linux. GitHub cancelled the
+Mac job after 15 minutes without assigning a runner. [Attempt 2](https://github.com/icode100/iNotes/actions/runs/50350760328/attempts/2)
+passed on `c72d39fe1fc20adf0c60816834abd8bd2700b8e1`. The Mac runner
+used macOS 26.7.3, Swift 6.3.3, Xcode 26.6 and the macOS and iPhone Simulator
+26.5 SDKs. It tested Rust-linked history, passed 191 core tests, 1,517 editor
+checks (including 505 diagram checks), 32 equation, 2,455 workspace and 33
+PDF/ZIP checks, tested the mounted installer and compiled the iPad simulator
+app. Six unchanged saves added zero bytes. Forty one-point strokes and
+checkpoints added 24,826 live bytes and 323,572 history bytes, with 20
+same-day versions retained.
+
+On macOS 27.3 the downloaded development artifact matched GitHub's SHA-256.
+The DMG digest was `c4b099c69100338117d40feb684fd8ffb5535b3549460acad014c98d832c3d7f`.
+The read-only mount verified version 2.0.0, build 2045, ARM64, the ad hoc
+signature and Sparkle configuration. The 53,427,551-byte app passed both
+large-workbook paste, undo, redo, save, reopen, export and restore cases,
+along with persistence, workbook history and all 33 PDF/ZIP checks.
+The release workflow builds its own installer from this same source.
+
+### Signed release and public downloads
+
+[Native run 102 on main](https://github.com/icode100/iNotes/actions/runs/50434479430)
+and [signed release run 43](https://github.com/icode100/iNotes/actions/runs/50434507864)
+both passed on the same commit. Each passed 191 core tests, 1,517 Mac
+editor, 32 equation, 2,455 workspace and 33 PDF/ZIP checks, plus both
+mounted storage cases. Native run 102 also compiled the iPad simulator app.
+Run 43 passed all five update signature checks, published the
+[build 2045 installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2045-arm64.dmg),
+checksum and signed feed, then verified both public feed URLs.
+
+Independent downloads matched GitHub’s digests and the SHA-256 checksum.
+The latest and versioned feeds returned identical bytes and the feed and
+DMG passed Ed25519 verification against the committed public key. The
+original annotated tag still identifies `d5f41d113c8eaf5baf98930d81c5c8abc0cd59a1`.
+All five earlier installers and checksums retained their asset IDs and digests.
+
+On macOS 27.3 the 38,755,871-byte public disk image passed image verification
+and mounted read-only. The 53,427,551-byte app passed strict ad hoc signature,
+ARM64, updater configuration and version checks. Both large-workbook cases
+passed. The first history test timed out at “Workbook history task completes”
+during a session that included system sleep from 08:42 to 08:58 IST.
+This does not establish the cause. With idle sleep prevented, two consecutive
+fresh runs of the unchanged public binary passed both storage cases, history
+rotation, restore, independent destinations, offline retry, persistence and
+all 33 PDF/ZIP checks with the original five-second history deadline.
+No real cloud upload, physical stylus test, Apple notarization or in-place
+installation on a user's active library was performed.
+
+| Public artifact | SHA-256 |
+| --- | --- |
+| DMG | `89cdcc3cabee29cc9abe725306196afcd97671acb4a75dbd5864bc2cb31f395e` |
+| App executable | `4a6db4bec360d3bc1bef4d24383456d426a1819dc2683c21536bde700520c451` |
+| Signed appcast | `e69dfcbf9112eb43adaf51657417a108f40015e5ae082281dbbc9fa8d4b999e7` |
+
 ## Build 2045 local release checks, 18 December 2026
 
 The user requested direct publication of 2.0.0 build 2045 after rigorous
@@ -14,6 +73,23 @@ SHA-256 was `057c2242b640e1756551b627275dfcaac2d3cd608cb1ff4bcc36d790a36649e0`.
 Its optimized reader reopened the isolated data, recovered the earlier
 generation, round-tripped the portable archive and restored the copied
 pre-upgrade versions in memory.
+
+One full run stopped waiting for the floating toolbar before Exit Full Page.
+The Mac entered idle sleep during that session. A causal link was not
+established. Keeping the Mac awake, the unchanged executable passed all 382
+focused floating-toolbar checks, then the full suite with 1,519 editor,
+32 equation, 2,455 workspace and 33 PDF/ZIP checks. The local toolchain
+uses Swift retention and the QA bundle has no active updater.
+
+In a separate temporary stress test, 42 distinct synthetic PNGs produced a
+74,446,574-byte workbook. Twenty ink saves in a second workbook left every
+file in the first unchanged. After another 20 ink saves in the first
+workbook, all 42 images retained their file identities, sizes and modification
+times. Reopen, previous-generation recovery and both history restores passed.
+The first test comparison had used the page timestamp from before the update.
+The corrected test compared the complete saved page including its committed
+timestamp. The synchronous edit and save took 2.26 ms at p95 in the second
+workbook and 25.17 ms in the image workbook.
 
 The private pasteboard test passed with both six references to a shared
 8 MiB attachment and nine distinct 8 MiB attachments. Each run pasted a

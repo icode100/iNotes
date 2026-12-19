@@ -310,6 +310,16 @@ checks verified the installer and both public feeds. The original tag and
 build 2040 installer remain available.
 [Build 2041 verification](docs/TESTING.md#light-blue-icon-rebuild--build-2041)
 
+The user authorized publication of **v2.0.0 / build 2045** on condition
+that the automated checks passed.
+On 19 December 2026, [Native run 101, attempt 2](https://github.com/icode100/iNotes/actions/runs/50350760328/attempts/2)
+passed on `c72d39fe1fc20adf0c60816834abd8bd2700b8e1`. The first attempt had
+no Mac runner. The downloaded candidate passed local mounted tests.
+The same commit passed Native run 102 on main and signed release run 43.
+Independent downloads verified the new installer and both signed feed URLs.
+The original tag and builds 2040 through 2044 remain intact.
+[Build 2045 verification](docs/TESTING.md#inotes-200-build-2045-19-december-2026)
+
 The v2.0.0 public installer targets Apple silicon Macs. The portable Rust
 crate in `rust/inotes-retention` plans which revisions to keep and accounts
 for shared object bytes. The Mac build links it through a C ABI, and Native
@@ -812,8 +822,7 @@ Measure app/DMG file bytes separately from RAM; an artifact size is not a memory
 requested a same-version build with independent workbook storage. Preserve
 the existing installation, its notes, history and portable backups. The
 isolated QA bundle uses a separate directory, preferences, owner and caches.
-The user authorized direct publication of build 2045 once rigorous tests pass.
-Verify the exact source with Native checks before the same-version dispatch.
+Build 2045 was published after the requested automated checks passed.
 
 Published build 2044 stores `Library.json` and `Library.previous.json` under
 `~/Library/Application Support/iNotes`. The new `WorkbookRepository` reads
@@ -1014,6 +1023,8 @@ Run 36 published v1.6.1/build 2038 from `42fee1ac` after Native run 88 passed.
 Run 37 published build 2039 after Native run 91 passed.
 Run 38 published v2.0.0/build 2040 from `d5f41d11` after Native run 93 passed.
 Run 39 published v2.0.0/build 2041 from `c9a58fbe` after Native run 96 passed.
+Runs 40 through 42 published builds 2042 through 2044.
+Run 43 published v2.0.0/build 2045 from `c72d39f` after Native run 101 passed.
 Preserve original installers and tag reservations, including the failed
 1.2.0/1.2.1 reservations.
 Initial v1.2.0 user QA and publication authorization were recorded on
@@ -1021,7 +1032,7 @@ Initial v1.2.0 user QA and publication authorization were recorded on
 later-source or public-build results. The v1.1.0 local QA identities use separate
 QA builds 1 and 2 (final Pen correction). The 1.3 QA apps use separate identities
 and temporary libraries, QA builds 1 and 2, with no updater. The next new
-signed-release run after run 42 should produce build 2045. Recheck the feed and counter
+signed-release run after run 43 should produce build 2046. Recheck the feed and counter
 before publishing.
 A workflow rerun does not
 advance `GITHUB_RUN_NUMBER`. Never reuse its build number for an updated binary.
