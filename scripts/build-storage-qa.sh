@@ -4,14 +4,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 MODE="${1:-release}"
+if [[ "$#" -gt 2 || ! "${2:-storage}" =~ ^(storage|markdown)$ ]]; then
+  echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare] [storage|markdown]" >&2
+  exit 2
+fi
 case "$MODE" in
   debug|release|prepare) ;;
-  *) echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare] [storage|markdown]" >&2; exit 2 ;;
 esac
 NAME="iNotes Storage QA 1"
 IDENTIFIER="io.inotes.qa.workbook-storage1"
-QA_DIR="$HOME/Library/Application Support/$NAME"
 BUILD="$ROOT/.build/storage-qa"
+QA_VERSION="2.0.0"
+if [[ "${2:-}" == markdown ]]; then
+  NAME="iNotes Markdown QA 1"
+  IDENTIFIER="io.inotes.qa.markdown201"
+  BUILD="$ROOT/.build/markdown-qa"
+  QA_VERSION="2.0.1"
+fi
+QA_DIR="$HOME/Library/Application Support/$NAME"
 PKG="$BUILD/source"
 mkdir -p "$BUILD/modules" "$BUILD/cache" "$PKG"
 export CLANG_MODULE_CACHE_PATH="$BUILD/modules" SWIFTPM_MODULECACHE_OVERRIDE="$BUILD/modules"
@@ -68,6 +79,7 @@ rsync -a --checksum --delete "$STAGE/Sources" "$STAGE/SwiftMath" "$STAGE/Package
 OPTIONS=(--package-path "$PKG" --build-system native --disable-sandbox --cache-path "$BUILD/cache"
   --scratch-path "$BUILD/products" --config-path "$BUILD/config" --security-path "$BUILD/security"
   --triple arm64-apple-macosx14.0 -Xswiftc -DINOTES_STORAGE_QA)
+if [[ "$QA_VERSION" == 2.0.1 ]]; then OPTIONS+=(-Xswiftc -DINOTES_MARKDOWN_QA); fi
 if [[ "$MODE" == prepare ]]; then
   swift build "${OPTIONS[@]}" -c debug --target SwiftMath
   swift scripts/make-icon.swift "$STAGE/iNotes.iconset"
@@ -95,10 +107,10 @@ if [[ ! -s "$BUILD/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD/AppIcon.
   iconutil -c icns "$STAGE/iNotes.iconset" -o "$BUILD/AppIcon.icns"
 fi
 cp "$BUILD/AppIcon.icns" "$RES/AppIcon.icns"
-python3 - "$APP" "$NAME" "$IDENTIFIER" "$QA_DIR" <<'PY'
+python3 - "$APP" "$NAME" "$IDENTIFIER" "$QA_DIR" "$QA_VERSION" <<'PY'
 from pathlib import Path
 import plistlib, sys
-app, name, identifier, directory = sys.argv[1:]
+app, name, identifier, directory, version = sys.argv[1:]
 assert Path(directory).is_absolute() and Path(directory).name == name
 contents = Path(app) / "Contents"
 resources = contents / "Resources"
@@ -113,7 +125,7 @@ assert plistlib.loads((fonts / "latinmodern-math.plist").read_bytes())["version"
 assert (resources / "AppIcon.icns").read_bytes()[:4] == b"icns"
 # No document ownership, update channel or automatic launch configuration.
 info = dict(CFBundleName=name, CFBundleDisplayName=name, CFBundleIdentifier=identifier,
-            CFBundleShortVersionString="2.0.0", CFBundleVersion="1",
+            CFBundleShortVersionString=version, CFBundleVersion="1",
             CFBundleExecutable="iNotes", CFBundleIconFile="AppIcon", CFBundlePackageType="APPL",
             LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
             NSPrincipalClass="NSApplication", NSSupportsAutomaticTermination=False,

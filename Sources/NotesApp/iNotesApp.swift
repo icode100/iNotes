@@ -32,6 +32,15 @@ struct iNotesApp: App {
                     }
                     exit(0)
                 }
+                if CommandLine.arguments.contains("--markdown-test") {
+                    let fonts = try autoreleasepool { try PageTextFormatting.checkFontFamilies() }
+                    print("\(fonts) native font family checks passed")
+                    let typing = try autoreleasepool { try NotesTextView.checkMarkdownTyping() }
+                    print("\(typing) native Markdown typing checks passed")
+                    let presentation = try autoreleasepool { try MarkdownDiagnostics.run() }
+                    print("\(presentation) native Markdown presentation checks passed")
+                    exit(0)
+                }
                 #if INOTES_STORAGE_QA
                 if CommandLine.arguments.contains("--verify-storage-qa-copy") {
                     try StoreDiagnostics.verifyStorageQACopy()

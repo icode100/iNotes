@@ -1,5 +1,33 @@
 # Validation
 
+## iNotes 2.0.1 Markdown QA, 19 December 2026
+
+The local Mac used macOS 27.3 (26C62), the 27.3 SDK and Swift 6.4.4
+Command Line Tools. The standalone runner passed 204 core tests, including
+the Markdown parser and typing cases. Markdown QA 1 uses its own identity,
+Swift retention and disposable notes. It omits Sparkle.
+
+The first font rejection fixture opened an empty undo group, which by
+itself made `canUndo` true in a separate Foundation probe. The fixture now
+calls the rejected command without opening a group and checks both note
+equality and an unchanged empty history. The debug app passed 13 font
+and 38 typing checks. The final debug rendering suite passed 38 checks,
+including preservation of source RTF, typed code colors, table alignment,
+unsupported symbols, a mounted preview, searchable body and text box labels,
+and a raster comparison between a formula PDF and a blank page. This
+replaced a thumbnail check that could outlive its PDF document.
+
+An earlier debug build passed 1,519 editor, 32 equation, 11 shortcut, 12
+ruled-text, 2,455 workspace and 33 PDF/ZIP checks, as well as the scheduled
+save, history and restore cases. These are automated results. They do not
+establish physical keyboard, stylus or iPad behavior or visual QA by the user.
+
+Manually check a new note in each editor with a mixed-size font selection,
+a fenced code block, repeated Return in a list, inline math and a display
+fraction. Check Preview on light and dark paper, close it, undo a font change
+and reopen the note. Compare the Markdown source with the searchable text
+and math in its PDF. Check wrapped lines against any handwriting.
+
 ## iNotes 2.0.0 build 2045, 19 December 2026
 
 ### Hosted candidate

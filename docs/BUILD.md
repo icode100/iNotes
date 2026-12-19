@@ -41,9 +41,9 @@ bash scripts/verify-macos.sh
 The build creates:
 
 - `dist/iNotes.app`: native ARM64 app bundle.
-- `dist/iNotes-2.0.0-arm64.dmg`: compressed disk image containing the app, an
+- `dist/iNotes-2.0.1-arm64.dmg`: compressed disk image containing the app, an
   Applications shortcut, and installation instructions.
-- `dist/iNotes-2.0.0-arm64.dmg.sha256`: SHA-256 checksum.
+- `dist/iNotes-2.0.1-arm64.dmg.sha256`: SHA-256 checksum.
 
 Open the disk image and drag iNotes to Applications. The DMG does not install
 background services, kernel extensions, browser runtimes, or privileged helpers.
@@ -377,6 +377,23 @@ bundle retains its GUST/font license files.
 The iPad target uses Xcode's normal package-resource integration and includes the
 official approximately 7.1 MiB font bundle. Xcode script-sandbox defaults remain
 enabled. No runtime download is needed for mathematical fonts on either platform.
+
+## Local Markdown QA
+
+Use the same SwiftMath cache and Mac toolchain as the storage QA below.
+The following commands create and test a separate 2.0.1 app with bundle ID
+`io.inotes.qa.markdown201`, a library in
+`~/Library/Application Support/iNotes Markdown QA 1` and no updater.
+
+```sh
+bash scripts/build-storage-qa.sh release markdown
+"dist/iNotes Markdown QA 1.app/Contents/MacOS/iNotes" --smoke-test --markdown-test
+"dist/iNotes Markdown QA 1.app/Contents/MacOS/iNotes" --smoke-test --editor-test
+"dist/iNotes Markdown QA 1.app/Contents/MacOS/iNotes" --smoke-test --storage-test
+```
+
+Mounted Mac verification also exercises font changes, code typing, equation
+rendering, PDF output and preservation of Markdown source.
 
 ## Local workbook storage QA
 

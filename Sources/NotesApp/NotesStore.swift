@@ -10,8 +10,14 @@ enum NotesCacheDirectory {
         #if INOTES_STORAGE_QA
         // A QA executable must never fall back to the installed library or caches.
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #if INOTES_MARKDOWN_QA
+        let expected = support.appendingPathComponent("iNotes Markdown QA 1", isDirectory: true)
+        let identifier = "io.inotes.qa.markdown201"
+        #else
         let expected = support.appendingPathComponent("iNotes Storage QA 1", isDirectory: true)
-        guard Bundle.main.bundleIdentifier == "io.inotes.qa.workbook-storage1",
+        let identifier = "io.inotes.qa.workbook-storage1"
+        #endif
+        guard Bundle.main.bundleIdentifier == identifier,
               let path = Bundle.main.object(forInfoDictionaryKey: "INotesQADataDirectory") as? String,
               URL(fileURLWithPath: path).standardizedFileURL.path == expected.standardizedFileURL.path,
               expected.resolvingSymlinksInPath().path == expected.standardizedFileURL.path else {

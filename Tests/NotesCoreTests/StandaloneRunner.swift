@@ -90,7 +90,22 @@ struct StandaloneTestRunner {
         let versions = VersionStoreTests()
         let storage = WorkbookRepositoryTests()
         let search = NotebookSearchIndexTests()
+        let markdown = MarkdownDocumentTests()
+        let typing = MarkdownTypingTests()
         let tests: [(String, XCTestCase, () throws -> Void)] = [
+            ("testMarkdownUnicodeAndNestedEmphasis", markdown, markdown.testMarkdownUnicodeAndNestedEmphasis),
+            ("testMarkdownListQuoteRuleAndTables", markdown, markdown.testMarkdownListQuoteRuleAndTables),
+            ("testMarkdownInlineLinksAndCode", markdown, markdown.testMarkdownInlineLinksAndCode),
+            ("testMarkdownInlineAndMultilineEquations", markdown, markdown.testMarkdownInlineAndMultilineEquations),
+            ("testMarkdownFencePrecedenceAndCaret", markdown, markdown.testMarkdownFencePrecedenceAndCaret),
+            ("testMarkdownSyntaxTokensPreserveStringsAndComments", markdown, markdown.testMarkdownSyntaxTokensPreserveStringsAndComments),
+            ("testMarkdownCodeLanguages", markdown, markdown.testMarkdownCodeLanguages),
+            ("testMarkdownLiteralFallbackAndBounds", markdown, markdown.testMarkdownLiteralFallbackAndBounds),
+            ("testCodeBracketPairs", typing, typing.testCodeBracketPairs),
+            ("testCodeSelectionWrappingAndQuotes", typing, typing.testCodeSelectionWrappingAndQuotes),
+            ("testCodeIndentAndFences", typing, typing.testCodeIndentAndFences),
+            ("testMarkdownListContinuation", typing, typing.testMarkdownListContinuation),
+            ("testNonTypingAndUnicode", typing, typing.testNonTypingAndUnicode),
             ("search folder names and explicit page tags", search, search.testHierarchySearchUsesNamesAndExplicitPageTags),
             ("Bloom hits require verified search terms", search, search.testBloomCandidatesStillRequireEachCompleteSubstring),
             ("search short Unicode and large tags", search, search.testShortUnicodeAndLargeTagsKeepExactMatches),

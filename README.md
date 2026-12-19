@@ -1,11 +1,13 @@
 # iNotes
 
-**iNotes 2.0.0** opens each workbook in its own window and keeps a browsable
+**iNotes 2.0.1** adds font selection and Markdown with syntax-colored code
+and offline LaTeX in both page text and text boxes. Each workbook opens in its own window and keeps a browsable
 history of saved changes. Open **Version History** to preview an earlier save
 and recover a page or workbook as a copy. On Mac, choose **New Window** from
 the Dock menu to open another workbook.
 
 [Download the Apple silicon Mac installer](https://github.com/icode100/iNotes/releases/latest) ·
+[2.0.1 release notes](docs/releases/2.0.1.md) ·
 [2.0.0 release notes](docs/releases/2.0.0.md) ·
 [1.6.1 build 2039 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2039-arm64.dmg) ·
 [1.6.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.1)
@@ -118,6 +120,43 @@ deletion, restoration, moves, and drag reordering. They also make **⌘A** selec
 the whole page from every tool.
 
 A small, native, open-source notebook for Apple silicon Macs, with a shared iPad app target. Built with SwiftUI, AppKit/UIKit, and PencilKit, with Sparkle for signed Mac updates and SwiftMath for offline equations. No Electron, cloud SDK, account, or telemetry.
+
+## Fonts, Markdown and math
+
+Choose **Text**. Use the family menu next to the text sizing controls to
+style a selection or set the font for new typing. **Popular** and **All
+Fonts** use the families installed on your device.
+
+Open **Preview Markdown** in the text toolbar or the floating **More page
+tools** menu. **Syntax** provides examples. The preview shows page text
+followed by its text boxes. The editor keeps your source, including literal
+delimiters. Place the caret inside an equation to see it typeset.
+
+````markdown
+# Study notes
+* A **bold** claim with an *italic* aside
+* Inline math \(e^{i\pi} + 1 = 0\)
+
+$$\int_0^1 x^2 \,dx = \frac{1}{3}$$
+
+```python
+def square(x):
+    return x * x
+```
+````
+
+- Return continues bullets, numbered lists and tasks. Return on an empty
+  item ends the list. Quotes, links, headings, strikethrough, pipe tables,
+  horizontal rules and inline code are supported.
+- Code fences support language hints including Swift, Python, JavaScript,
+  TypeScript, Java, C/C++, Rust, Go, SQL and shell. Brackets and quotes pair
+  inside fences. Highlighting is lexical. No code executes.
+- Inline `$...$` and display `\[...\]` also work. Rendering uses SwiftMath
+  offline. Unsupported LaTeX, unusually complex content and unknown syntax
+  may appear as source. Image links show their labels without downloading.
+- Mac page PDF and PNG exports render the markup, which can change line
+  breaks relative to handwriting. Text and RTF exports retain the source.
+  Previewing and changing themes create no extra saved copies.
 
 ## Editing in iNotes
 

@@ -362,6 +362,7 @@ struct SheetDetail: View {
     @ViewState private var exportData = BackupDocument()
     @ViewState private var exportType: UTType = .plainText
     @ViewState private var exportName = "Note"
+    @ViewState private var showMarkdown = false
     @ViewState private var equationDraft: NoteEquation?
     @ViewState private var renameRequest: NameRequest?
     @ViewState private var showInkColors = false
@@ -458,6 +459,12 @@ struct SheetDetail: View {
                     .observingClipboard(pageClipboard)
                     #endif
                     .frame(maxWidth: .infinity, maxHeight: .infinity).disabled(sheet.isTrashed)
+                    .overlay(alignment: .bottomTrailing) {
+                        if inkTool == .text, let formula = textFormatting.currentFormula {
+                            MarkdownFormulaHint(source: formula, theme: pageTheme)
+                                .padding(.trailing, 20).padding(.bottom, 60)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         VStack(alignment: .trailing, spacing: 8) {
                             if !presentation.toolsVisible {
@@ -516,6 +523,7 @@ struct SheetDetail: View {
             #if os(macOS)
             .sheet(isPresented: $showPenSmoothing) { penSmoothingPanel }
             #endif
+            .sheet(isPresented: $showMarkdown) { MarkdownReader(sheet: sheet, theme: pageTheme) }
             .sheet(item: $equationDraft) { equation in
                 EquationEditor(equation: equation, theme: pageTheme) { saved in
                     store.update(sheet.id) { note in
@@ -739,6 +747,16 @@ struct SheetDetail: View {
                     equationActions
                     Divider().frame(height: 22)
                     inkSettings
+                    if inkTool == .text {
+                        Button { showMarkdown = true } label: {
+                            Image(systemName: "doc.richtext").frame(width: 24, height: 22)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Preview Markdown and view syntax examples")
+                        .accessibilityLabel("Preview Markdown")
+                        .accessibilityIdentifier("page.markdown.preview")
+                        fontFamilyMenu()
+                    }
                     if inkTool == .text || selectedInkStyle.canResizeSelectedText {
                         textSizeMenu()
                     }
@@ -942,6 +960,41 @@ struct SheetDetail: View {
             .buttonStyle(.borderless).help(title).accessibilityLabel(title)
     }
     #endif
+
+    private func fontFamilyMenu(floating: Bool = false) -> some View {
+        let family = textFormatting.selectionFamily
+        return Menu {
+            fontFamilyChoices([PageTextFormatting.systemFamily])
+            Section("Popular") {
+                fontFamilyChoices(PageTextFormatting.popularFamilies)
+            }
+            Menu("All Fonts") {
+                fontFamilyChoices(PageTextFormatting.installedFamilies)
+            }
+        } label: {
+            if floating {
+                Image(systemName: "textformat.alt").floatingHitArea(true)
+            } else {
+                Text(verbatim: family ?? "Font")
+                    .lineLimit(1)
+                    .frame(width: 100, alignment: .leading)
+            }
+        }
+        .disabled(inkTool != .text)
+        .help("Choose a font for selected text or new typing")
+        .accessibilityLabel("Font family")
+        .accessibilityValue(family ?? "Mixed")
+        .accessibilityIdentifier("page.text.family")
+    }
+
+    private func fontFamilyChoices(_ families: [String]) -> some View {
+        ForEach(families, id: \.self) { family in
+            Toggle(isOn: Binding(get: { textFormatting.selectionFamily == family },
+                                 set: { _ in textFormatting.chooseFamily(family) })) {
+                Text(verbatim: family)
+            }
+        }
+    }
 
     private func textSizeMenu(floating: Bool = false) -> some View {
         let currentSize = selectedInkStyle.canResizeSelectedText ? selectedInkStyle.selectionPointSize : textFormatting.selectionPointSize
@@ -1566,6 +1619,11 @@ extension SheetDetail {
                 formatButton(choice.title, choice.icon, command, floating: true).disabled(readOnly || inkTool != .text)
             }
         #endif
+        case .command(.fontFamily):
+            fontFamilyMenu(floating: true).disabled(readOnly)
+                #if os(macOS)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                #endif
         case .command(.textSize):
             textSizeMenu(floating: true).disabled(readOnly)
                 #if os(macOS)
@@ -1632,6 +1690,7 @@ extension SheetDetail {
     private func moreFloatingTools(_ sheet: NoteNode, readOnly: Bool) -> some View {
         Menu {
             Button("Customize floating toolbar…", action: customizeFloatingToolbar)
+            Button("Preview Markdown…") { showMarkdown = true }
             Divider()
             Group {
                 Menu("Selection") { selectionCommands }

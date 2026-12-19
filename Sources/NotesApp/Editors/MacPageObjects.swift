@@ -44,6 +44,12 @@ final class MacPageTextBoxView: NSView {
         sizeToText(width: box.width, paper: paper)
     }
 
+    func renderForExport(theme: PageTheme, paper: InkPaper, budget: MarkdownPresentation.MathBudget) {
+        guard !editor.markdown.spans.isEmpty else { return }
+        MarkdownPresentation.renderForExport(editor, theme: theme, budget: budget)
+        sizeToText(width: bounds.width, paper: paper)
+    }
+
     private func sizeToText(width: CGFloat, paper: InkPaper) {
         if let container = editor.textContainer { editor.layoutManager?.ensureLayout(for: container) }
         let used = editor.textContainer.flatMap { editor.layoutManager?.usedRect(for: $0).maxY } ?? 0
@@ -78,6 +84,7 @@ extension UnifiedMacPageView {
     }
 
     func displayObjects(textBoxes: [PageTextBox], equations: [NoteEquation], images: [PageImage] = [], diagrams: [PageDiagram] = [], editable: Bool,
+                        exportBudget: MarkdownPresentation.MathBudget? = nil,
                         onTextBoxChange: @escaping (UUID, String, Data?) -> Void,
                         onEquationEdit: ((NoteEquation) -> Void)?) {
         let imageIDs = Set(images.map(\.id))
@@ -106,6 +113,7 @@ extension UnifiedMacPageView {
                 textBoxViews[box.id] = view
             }
             view.configure(box, theme: theme, paper: paperView.paper, editable: editable && activeTool == .text, onChange: { onTextBoxChange(box.id, $0, $1) })
+            if let exportBudget { view.renderForExport(theme: theme, paper: paperView.paper, budget: exportBudget) }
         }
         for equation in equations {
             let view = equationViews[equation.id] ?? EquationDisplayView(frame: .zero)

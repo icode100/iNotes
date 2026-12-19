@@ -737,7 +737,10 @@ enum UnifiedPageExport {
         page.paperView.pageTemplate = pageTemplate
         page.paperView.templateLinePattern = templateLinePattern
         page.inkView.isInputEnabled = false
-        page.displayObjects(textBoxes: textBoxes, equations: equations, images: images, diagrams: diagrams, editable: false, onTextBoxChange: { _,_,_ in }, onEquationEdit: nil)
+        let budget = MarkdownPresentation.MathBudget()
+        MarkdownPresentation.renderForExport(page.textView, theme: theme, budget: budget)
+        page.displayObjects(textBoxes: textBoxes, equations: equations, images: images, diagrams: diagrams,
+                            editable: false, exportBudget: budget, onTextBoxChange: { _,_,_ in }, onEquationEdit: nil)
         page.resizePaperToContent()
         return page
     }

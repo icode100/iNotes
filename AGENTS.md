@@ -330,6 +330,18 @@ Linux desktop clients and installers are deferred until requested.
 
 ## Priorities
 
+- In 2.0.1, both page text and positioned text boxes use the same family
+  picker, Markdown parser and typing rules. Keep the native editable source
+  and original rich text in the existing archive. Highlighting, previewing
+  and rendering equations must not create edits, extra attachments or new
+  history revisions. Preserve native focus, selection, marked text, point
+  sizes and supported font traits. Keep smart pairing inside code fences.
+- Render supported math offline with the bundled SwiftMath font. Show
+  unrenderable expressions as source. Apply bounds across the whole preview
+  or export page including its boxes. Size rendered boxes before resolving
+  attached connectors. Keep text and RTF exports editable. Never execute
+  code or fetch external media for Markdown previews.
+
 - Restore an active page by its stable ID and open its current workbook,
   chapter and enclosing topics. Start with other sidebar branches collapsed.
   A missing, invalid or unavailable page opens the existing “Choose a chapter
@@ -952,6 +964,7 @@ Run from the repository root after relevant source changes:
 bash scripts/test.sh
 bash scripts/build-macos.sh
 bash scripts/verify-macos.sh
+dist/iNotes.app/Contents/MacOS/iNotes --smoke-test --markdown-test
 dist/iNotes.app/Contents/MacOS/iNotes --smoke-test --editor-test
 bash scripts/generate-appcast.sh
 bash scripts/test-update-signatures.sh

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-2.0.0}"
+VERSION="${VERSION:-2.0.1}"
 DMG="${1:-$ROOT/dist/iNotes-$VERSION-arm64.dmg}"
 if [[ ! -f "$DMG" ]]; then
   echo "DMG not found: $DMG" >&2
@@ -117,4 +117,5 @@ print("Verified native light/dark icon stacks and the older-macOS ICNS fallback.
 PY
 "$APP/Contents/MacOS/iNotes" --smoke-test
 "$APP/Contents/MacOS/iNotes" --smoke-test --storage-test
+"$APP/Contents/MacOS/iNotes" --smoke-test --markdown-test
 echo "Verified mounted DMG, app signature, ARM64 executable, deployment target, Applications link, and persistence smoke test."

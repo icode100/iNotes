@@ -2569,8 +2569,10 @@ final class UnifiedPencilPage: UIView {
 /// Search, titles, and equation-source editors use their normal UIKit behavior.
 @MainActor
 final class IOSPageTextView: UITextView {
+    var markdown = MarkdownDocument("")
     weak var pageTextFormatting: PageTextFormatting?
     var formattingTheme: PageTheme = .light
+    private var performingTextCommand = false
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
@@ -2583,15 +2585,80 @@ final class IOSPageTextView: UITextView {
 
     override func insertText(_ text: String) {
         if markedTextRange == nil { pageTextFormatting?.prepareTyping(in: self) }
+        if MarkdownTyping.handlesInsertion(text), applyMarkdown(.insert(text)) { return }
         super.insertText(text)
+    }
+
+    override func deleteBackward() {
+        if !applyMarkdown(.backspace) { super.deleteBackward() }
+    }
+
+    private func applyMarkdown(_ input: MarkdownTyping.Input) -> Bool {
+        guard !performingTextCommand, isEditable, markedTextRange == nil,
+              undoManager?.isUndoing != true, undoManager?.isRedoing != true,
+              let edit = MarkdownTyping.edit(input, in: textStorage.string, selection: selectedRange) else { return false }
+        performingTextCommand = true
+        defer { performingTextCommand = false }
+        if edit.wrapsSelection {
+            let replacement = NSMutableAttributedString(string: edit.replacement, attributes: typingAttributes)
+            replacement.replaceCharacters(in: NSRange(location: 1, length: edit.range.length),
+                                          with: textStorage.attributedSubstring(from: edit.range))
+            replaceWrappedText(edit.range, with: ThemeTextAttributes.canonical(replacement, theme: formattingTheme),
+                               selection: edit.selection)
+            return true
+        }
+        if !edit.movesCaretOnly {
+            let expected = textStorage.length - edit.range.length + edit.replacement.utf16.count
+            if selectedRange != edit.range { selectedRange = edit.range }
+            if edit.replacement.isEmpty { super.deleteBackward() }
+            else { super.insertText(edit.replacement) }
+            guard textStorage.length == expected else { return true }
+        }
+        selectedRange = edit.selection
+        return true
+    }
+
+    // UIKit's insertText accepts only plain text. A selection can have many
+    // fonts and colors, so keep its attributed contents together through undo.
+    private func replaceWrappedText(_ range: NSRange, with replacement: NSAttributedString, selection: NSRange) {
+        guard NSMaxRange(range) <= textStorage.length else { return }
+        let original = ThemeTextAttributes.canonical(textStorage.attributedSubstring(from: range), theme: formattingTheme)
+        let previousSelection = selectedRange
+        let inverse = NSRange(location: range.location, length: replacement.length)
+        if let validate = pageTextFormatting?.validate {
+            let candidate = NSMutableAttributedString(attributedString: ThemeTextAttributes.canonical(textStorage, theme: formattingTheme))
+            candidate.replaceCharacters(in: range, with: replacement)
+            guard let data = ThemeTextAttributes.rtf(candidate), validate(self, candidate.string, data) else { return }
+        }
+        undoManager?.registerUndo(withTarget: self) {
+            $0.replaceWrappedText(inverse, with: original, selection: previousSelection)
+        }
+        textStorage.replaceCharacters(in: range, with: ThemeTextAttributes.display(replacement, theme: formattingTheme))
+        selectedRange = ThemeTextAttributes.clipped(selection, length: textStorage.length)
+        delegate?.textViewDidChange?(self)
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         if markedTextRange == nil { pageTextFormatting?.prepareTyping(in: self) }
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
         super.setMarkedText(markedText, selectedRange: selectedRange)
     }
 
+    override func unmarkText() {
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
+        let wasMarked = markedTextRange != nil
+        super.unmarkText()
+        if wasMarked { (delegate as? RichTextEditor.Coordinator)?.refreshDisplay(self) }
+    }
+
     override func paste(_ sender: Any?) {
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
         if let page = enclosingNotePage {
             guard page.isUserInteractionEnabled && page.selectionInputAllowed else { return }
             let board = UIPasteboard.general

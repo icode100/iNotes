@@ -196,6 +196,7 @@ struct RichTextEditor: NSViewRepresentable {
             lastText = text
             lastRTF = rtf
             lastTheme = parent.theme
+            MarkdownPresentation.highlight(editor, theme: parent.theme)
             RuledTextLayout.refresh(editor)
         }
 
@@ -247,7 +248,7 @@ struct RichTextEditor: NSViewRepresentable {
             let rtf = ThemeTextAttributes.rtf(canonical)
             guard text != lastText || rtf != lastRTF else { return }
             let display = ThemeTextAttributes.display(canonical, theme: parent.theme)
-            if !editor.attributedString().isEqual(to: display) {
+            if !editor.hasMarkedText(), !editor.attributedString().isEqual(to: display) {
                 isLoading = true
                 let selected = editor.selectedRange()
                 let undo = editor.undoManager
@@ -260,6 +261,7 @@ struct RichTextEditor: NSViewRepresentable {
             }
             lastText = text
             lastRTF = rtf
+            MarkdownPresentation.highlight(editor, theme: parent.theme)
             if let onChange = parent.onChange {
                 onChange(text, rtf)
             } else {
@@ -272,17 +274,91 @@ struct RichTextEditor: NSViewRepresentable {
 
 @MainActor
 final class NotesTextView: NSTextView {
+    var markdown = MarkdownDocument("")
     weak var pageTextFormatting: PageTextFormatting?
     var formattingTheme: PageTheme = .light
+    private var performingTextCommand = false
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        if string is String, !hasMarkedText() { pageTextFormatting?.prepareTyping(in: self) }
+        if let text = string as? String, !hasMarkedText() {
+            pageTextFormatting?.prepareTyping(in: self)
+            if MarkdownTyping.handlesInsertion(text),
+               replacementRange.location == NSNotFound || replacementRange == selectedRange(),
+               applyMarkdown(.insert(text)) { return }
+        }
         super.insertText(string, replacementRange: replacementRange)
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        if !applyMarkdown(.insert("\n")) { super.insertNewline(sender) }
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if !applyMarkdown(.backspace) { super.deleteBackward(sender) }
+    }
+
+    private func applyMarkdown(_ input: MarkdownTyping.Input) -> Bool {
+        guard !performingTextCommand, isEditable, !hasMarkedText(), selectedRanges.count == 1,
+              undoManager?.isUndoing != true, undoManager?.isRedoing != true,
+              let storage = textStorage,
+              let edit = MarkdownTyping.edit(input, in: string, selection: selectedRange()) else { return false }
+        if !edit.movesCaretOnly {
+            performingTextCommand = true
+            defer { performingTextCommand = false }
+            let expected = storage.length - edit.range.length + edit.replacement.utf16.count
+            breakUndoCoalescing()
+            if edit.wrapsSelection {
+                // insertText normalizes point sizes to the current typing
+                // attributes. Preserve every run inside the two delimiters.
+                guard shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return true }
+                let replacement = NSMutableAttributedString(string: edit.replacement, attributes: typingAttributes)
+                replacement.replaceCharacters(in: NSRange(location: 1, length: edit.range.length),
+                                              with: storage.attributedSubstring(from: edit.range))
+                storage.replaceCharacters(in: edit.range, with: replacement)
+                didChangeText()
+            } else {
+                super.insertText(edit.replacement, replacementRange: edit.range)
+            }
+            breakUndoCoalescing()
+            guard storage.length == expected else { return true }
+        }
+        setSelectedRange(edit.selection)
+        scrollRangeToVisible(edit.selection)
+        return true
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         if !hasMarkedText() { pageTextFormatting?.prepareTyping(in: self) }
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    override func unmarkText() {
+        // AppKit can send the committed text to insertText after clearing
+        // hasMarkedText. Keep the entire composition outside Markdown edits.
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
+        let wasMarked = hasMarkedText()
+        super.unmarkText()
+        if wasMarked { MarkdownPresentation.highlight(self, theme: formattingTheme) }
+    }
+
+    // A single spell-check pass can cover both prose and source code. Filter
+    // only text replacements inside fences, preserving the user's settings.
+    private func allowsCheckingResult(_ result: NSTextCheckingResult) -> Bool {
+        let substitutions: NSTextCheckingResult.CheckingType = [.quote, .dash, .replacement, .correction]
+        return substitutions.intersection(result.resultType).isEmpty || !markdown.isInCodeBlock(at: result.range.location)
+    }
+
+    override func handleTextCheckingResults(_ results: [NSTextCheckingResult], forRange range: NSRange,
+                                            types checkingTypes: NSTextCheckingTypes,
+                                            options: [NSSpellChecker.OptionKey: Any],
+                                            orthography: NSOrthography, wordCount: Int) {
+        super.handleTextCheckingResults(results.filter(allowsCheckingResult), forRange: range, types: checkingTypes,
+                                        options: options, orthography: orthography, wordCount: wordCount)
     }
 
     // Late native cursor updates must follow the tool that owns the page.
@@ -364,8 +440,18 @@ final class NotesTextView: NSTextView {
         return super.validateMenuItem(menuItem)
     }
     override func paste(_ sender: Any?) {
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
         if onPagePaste?() == true { return }
         super.paste(sender)
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        let previous = performingTextCommand
+        performingTextCommand = true
+        defer { performingTextCommand = previous }
+        super.pasteAsPlainText(sender)
     }
     override func selectAll(_ sender: Any?) {
         if onPageSelectAll?() == true { return }
@@ -383,6 +469,101 @@ final class NotesTextView: NSTextView {
 
     override func tabletProximity(with event: NSEvent) {
         onTabletProximity?(event)
+    }
+}
+
+extension NotesTextView {
+    static func checkMarkdownTyping() throws -> Int {
+        _ = NSApplication.shared
+        var count = 0
+        func check(_ condition: Bool, _ reason: String) throws {
+            guard condition else { throw LibraryError.invalidData("Markdown typing failed at " + reason) }
+            count += 1
+        }
+        let frame = NSRect(x: -3000, y: -3000, width: 500, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let body = RichTextEditor.makeNativeTextView()
+        let box = MacPageTextBoxView(frame: NSRect(origin: .zero, size: frame.size))
+        for editor in [body, box.editor] {
+            window.contentView = editor === body ? body : box
+            let seed = "-- 🧪\n```swift\nfoo"
+            editor.string = seed
+            let start = (seed as NSString).length
+            editor.setSelectedRange(NSRange(location: start, length: 0))
+            try check(window.makeFirstResponder(editor), "focus")
+            let history = UndoManager()
+            history.groupsByEvent = false
+            editor.pageUndoManager = history
+            defer { editor.pageUndoManager = nil; history.removeAllActions() }
+            func edit(_ command: () -> Void) {
+                history.beginUndoGrouping()
+                command()
+                editor.breakUndoCoalescing()
+                history.endUndoGrouping()
+            }
+            func type(_ value: String) {
+                edit { editor.insertText(value, replacementRange: editor.selectedRange()) }
+            }
+            type("(")
+            try check(editor.string == seed + "()" && editor.selectedRange().location == start + 1, "pair")
+            history.undo()
+            try check(editor.string == seed, "pair undo")
+            history.redo()
+            try check(editor.string == seed + "()", "pair redo")
+            editor.setSelectedRange(NSRange(location: start + 1, length: 0))
+            type("[")
+            edit { editor.deleteBackward(nil) }
+            try check(editor.string == seed + "()" && editor.selectedRange().location == start + 1, "paired delete")
+            type(")")
+            try check(editor.string == seed + "()" && editor.selectedRange().location == start + 2, "skip existing closer")
+            type("{")
+            edit { editor.insertNewline(nil) }
+            try check(editor.string == seed + "(){\n    \n}" && editor.selectedRange().location == start + 8, "indent")
+            type("\"")
+            try check(editor.string.hasSuffix("{\n    \"\"\n}"), "straight quotes")
+            editor.markdown = MarkdownDocument(editor.string)
+            let quote = NSTextCheckingResult.quoteCheckingResult(
+                range: NSRange(location: editor.selectedRange().location - 1, length: 1), replacementString: "“")
+            let prose = NSTextCheckingResult.dashCheckingResult(
+                range: NSRange(location: 0, length: 2), replacementString: "—")
+            try check(!editor.allowsCheckingResult(quote) && editor.allowsCheckingResult(prose), "smart replacements")
+            editor.setSelectedRange(NSRange(location: start - 3, length: 3))
+            editor.textStorage?.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 23), range: editor.selectedRange())
+            type("[")
+            let selection = editor.selectedRange()
+            let font = editor.textStorage?.attribute(.font, at: selection.location, effectiveRange: nil) as? NSFont
+            try check(editor.string.contains("[foo]") && selection == NSRange(location: start - 2, length: 3)
+                      && font?.pointSize == 23, "wrapped attributed selection")
+            history.undo()
+            try check(editor.string.contains("foo()"), "wrap undo")
+            history.redo()
+            let restored = editor.textStorage?.attribute(.font, at: selection.location, effectiveRange: nil) as? NSFont
+            try check(editor.string.contains("[foo]") && restored?.pointSize == 23, "wrap redo")
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            let prior = editor.string
+            try check(pasteboard.setString("(", forType: .string), "private text pasteboard")
+            edit { _ = editor.readSelection(from: pasteboard) }
+            try check(editor.string == prior + "(", "single-character paste")
+            edit {
+                editor.setMarkedText("[", selectedRange: NSRange(location: 1, length: 0),
+                                     replacementRange: editor.selectedRange())
+            }
+            try check(editor.string == prior + "([" && editor.hasMarkedText(), "marked text stays unpaired")
+            edit { editor.unmarkText() }
+            try check(editor.string == prior + "([" && !editor.hasMarkedText(), "marked commit stays unpaired")
+            type("\n```\n* item")
+            edit { editor.insertNewline(nil) }
+            try check(editor.string.hasSuffix("* item\n* "), "bullet continuation")
+            edit { editor.insertNewline(nil) }
+            try check(editor.string.hasSuffix("* item\n"), "exit empty bullet")
+            type("(")
+            try check(editor.string.hasSuffix("* item\n("), "ordinary typing outside code")
+        }
+        return count
     }
 }
 
@@ -464,7 +645,8 @@ struct RichTextEditor: UIViewRepresentable {
                 ])
             }
             editor.overrideUserInterfaceStyle = parent.theme.isDark ? .dark : .light
-            editor.attributedText = ThemeTextAttributes.display(canonical, theme: parent.theme)
+            let display = ThemeTextAttributes.display(canonical, theme: parent.theme)
+            editor.attributedText = MarkdownPresentation.highlighted(display, in: editor, theme: parent.theme)
             editor.selectedRange = ThemeTextAttributes.clipped(selected, length: canonical.length)
             editor.typingAttributes[.foregroundColor] = ThemeTextAttributes.color(parent.theme.resolvedInkHex(PageTheme.light.textHex))
             editor.typingAttributes[ThemeTextAttributes.canonicalColorKey] = ThemeTextAttributes.color(PageTheme.light.textHex)
@@ -485,7 +667,22 @@ struct RichTextEditor: UIViewRepresentable {
             let canonical = ThemeTextAttributes.canonical(editor.attributedText, theme: parent.theme)
             let rtf = ThemeTextAttributes.rtf(canonical)
             guard text != lastText || rtf != lastRTF else { return }
-            let display = ThemeTextAttributes.display(canonical, theme: parent.theme)
+            refreshDisplay(editor, canonical: canonical)
+            lastText = text
+            lastRTF = rtf
+            if let onChange = parent.onChange {
+                onChange(text, rtf)
+            } else {
+                parent.text = text
+                parent.rtfData = rtf
+            }
+        }
+
+        func refreshDisplay(_ editor: UITextView, canonical: NSAttributedString? = nil) {
+            guard !isLoading, editor.markedTextRange == nil else { return }
+            let canonical = canonical ?? ThemeTextAttributes.canonical(editor.attributedText, theme: parent.theme)
+            let themed = ThemeTextAttributes.display(canonical, theme: parent.theme)
+            let display = MarkdownPresentation.highlighted(themed, in: editor, theme: parent.theme)
             if !editor.attributedText.isEqual(to: display) {
                 isLoading = true
                 let selected = editor.selectedRange
@@ -496,14 +693,6 @@ struct RichTextEditor: UIViewRepresentable {
                 editor.selectedRange = ThemeTextAttributes.clipped(selected, length: display.length)
                 if registering { undo?.enableUndoRegistration() }
                 isLoading = false
-            }
-            lastText = text
-            lastRTF = rtf
-            if let onChange = parent.onChange {
-                onChange(text, rtf)
-            } else {
-                parent.text = text
-                parent.rtfData = rtf
             }
         }
     }
@@ -524,8 +713,55 @@ typealias NoteTextFont = UIFont
 @MainActor
 final class PageTextFormatting: ObservableObject {
     static let sizes = [10, 12, 14, 16, 18, 20, 24, 26, 32, 36, 48, 64, 72]
+    static let systemFamily = "System"
+    static let installedFamilies: [String] = {
+        #if os(macOS)
+        let names = NSFontManager.shared.availableFontFamilies
+        #else
+        let names = UIFont.familyNames
+        #endif
+        return Set(names.filter { !$0.hasPrefix(".") && $0 != systemFamily })
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }()
+    static let popularFamilies = [
+        "Helvetica Neue", "Arial", "Avenir Next", "Inter", "Roboto", "Verdana", "Trebuchet MS",
+        "Calibri", "Aptos", "Futura", "Gill Sans", "Times New Roman", "Georgia", "Palatino",
+        "Baskerville", "Charter", "Garamond", "Cambria", "American Typewriter", "Marker Felt",
+        "Chalkboard SE", "Noteworthy", "Bradley Hand", "Menlo", "Monaco", "Courier New", "JetBrains Mono"
+    ].filter { installedFamilies.contains($0) }
+    private static let systemFontName = NoteTextFont.systemFont(ofSize: 16).familyName
+
+    private static func family(of font: NoteTextFont) -> String {
+        if font.familyName == systemFontName { return systemFamily }
+        #if os(macOS)
+        return font.familyName ?? systemFamily
+        #else
+        return font.familyName
+        #endif
+    }
+
+    private static func converted(_ font: NoteTextFont, to family: String) -> NoteTextFont {
+        if self.family(of: font) == family { return font }
+        #if os(macOS)
+        // AppKit selects the closest matching face and keeps the run's size.
+        let name = family == systemFamily ? (systemFontName ?? family) : family
+        return NSFontManager.shared.convert(font, toFamily: name)
+        #else
+        let base = family == systemFamily ? UIFont.systemFont(ofSize: font.pointSize)
+            : UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: font.pointSize)
+        let traits = font.fontDescriptor.symbolicTraits.intersection([.traitBold, .traitItalic])
+        guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else { return base }
+        return UIFont(descriptor: descriptor, size: font.pointSize)
+        #endif
+    }
+
+    @Published private(set) var currentFormula: String?
     @Published private(set) var pointSize = 16
     @Published private(set) var selectionPointSize: CGFloat? = 16
+    @Published private(set) var selectionFamily: String? = systemFamily
+    // A typing choice follows the editor when its caret moves. Choosing a
+    // family in one text box must not override the page or another text box.
+    private let typingFamilies = NSMapTable<PageNativeTextView, NSString>.weakToStrongObjects()
     private var refreshScheduled = false
     private var chosenSize: Int?
     private var colorHex: String?
@@ -555,6 +791,11 @@ final class PageTextFormatting: ObservableObject {
         apply(.size(points))
     }
 
+    func chooseFamily(_ family: String) {
+        guard family == Self.systemFamily || Self.installedFamilies.contains(family) else { return }
+        apply(.family(family))
+    }
+
     fileprivate func recordSize(_ points: Int) {
         chosenSize = points
         if pointSize != points { pointSize = points }
@@ -567,12 +808,16 @@ final class PageTextFormatting: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.refreshScheduled = false
-            let value = self.target?().flatMap { self.displayedSize(in: $0) }
-            if self.selectionPointSize != value { self.selectionPointSize = value }
+            let editor = self.target?()
+            let formula = editor.flatMap { MarkdownPresentation.formula(atCaretIn: $0) }
+            if self.currentFormula != formula { self.currentFormula = formula }
+            let style = editor.flatMap { self.displayedStyle(in: $0) }
+            if self.selectionPointSize != style?.size { self.selectionPointSize = style?.size }
+            if self.selectionFamily != style?.family { self.selectionFamily = style?.family }
         }
     }
 
-    private func displayedSize(in editor: PageNativeTextView) -> CGFloat? {
+    private func displayedStyle(in editor: PageNativeTextView) -> (size: CGFloat?, family: String?)? {
         #if os(macOS)
         guard let storage = editor.textStorage else { return nil }
         let ranges = editor.selectedRanges.map(\.rangeValue)
@@ -582,24 +827,30 @@ final class PageTextFormatting: ObservableObject {
         #endif
         let selected = ranges.filter { $0.length > 0 && NSMaxRange($0) <= storage.length }
         if selected.isEmpty {
-            if let chosenSize { return CGFloat(chosenSize) }
-            return (editor.typingAttributes[.font] as? NoteTextFont)?.pointSize ?? 16
+            let font = editor.typingAttributes[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
+            let family = typingFamilies.object(forKey: editor) as String? ?? Self.family(of: font)
+            return (chosenSize.map { CGFloat($0) } ?? font.pointSize, family)
         }
         var size: CGFloat?
+        var family: String?
+        var mixedSize = false, mixedFamily = false
         for range in selected {
-            var mixed = false
             storage.enumerateAttribute(.font, in: range) { value, _, stop in
-                let points = (value as? NoteTextFont)?.pointSize ?? 16
-                if let size, size != points { mixed = true; stop.pointee = true }
-                else { size = points }
+                let font = value as? NoteTextFont ?? .systemFont(ofSize: 16)
+                let name = Self.family(of: font)
+                if let size, size != font.pointSize { mixedSize = true }
+                else { size = font.pointSize }
+                if let family, family != name { mixedFamily = true }
+                else { family = name }
+                if mixedSize && mixedFamily { stop.pointee = true }
             }
-            if mixed { return nil }
+            if mixedSize && mixedFamily { return (nil, nil) }
         }
-        return size
+        return (mixedSize ? nil : size, mixedFamily ? nil : family)
     }
 
     @MainActor private enum Attribute {
-        case color(String), size(Int)
+        case color(String), size(Int), family(String)
 
         func values(for run: [NSAttributedString.Key: Any], theme: PageTheme) -> [NSAttributedString.Key: Any] {
             switch self {
@@ -609,15 +860,20 @@ final class PageTextFormatting: ObservableObject {
             case let .size(points):
                 let font = run[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
                 return [.font: ThemeTextAttributes.resizedFont(font, to: CGFloat(points))]
+            case let .family(family):
+                let font = run[.font] as? NoteTextFont ?? .systemFont(ofSize: 16)
+                return [.font: PageTextFormatting.converted(font, to: family)]
             }
         }
     }
 
     func prepareTyping(in editor: PageNativeTextView) {
-        guard colorHex != nil || chosenSize != nil else { return }
+        let family = typingFamilies.object(forKey: editor) as String?
+        guard colorHex != nil || chosenSize != nil || family != nil else { return }
         var attributes = editor.typingAttributes
         if let colorHex { attributes.merge(Attribute.color(colorHex).values(for: attributes, theme: editor.formattingTheme)) { _, new in new } }
         if let chosenSize { attributes.merge(Attribute.size(chosenSize).values(for: attributes, theme: editor.formattingTheme)) { _, new in new } }
+        if let family { attributes.merge(Attribute.family(family).values(for: attributes, theme: editor.formattingTheme)) { _, new in new } }
         if !(attributes as NSDictionary).isEqual(to: editor.typingAttributes) { editor.typingAttributes = attributes }
     }
 
@@ -643,7 +899,10 @@ final class PageTextFormatting: ObservableObject {
             }
         }
         if !replacements.isEmpty {
-            Self.restore(replacements, in: editor)
+            guard Self.restore(replacements, in: editor) else { return }
+        }
+        if case let .family(family) = attribute {
+            typingFamilies.setObject(family as NSString, forKey: editor)
         }
         if ranges.allSatisfy({ $0.length == 0 }) { prepareTyping(in: editor) }
         scheduleRefresh()
@@ -651,24 +910,25 @@ final class PageTextFormatting: ObservableObject {
 
     // Native text input keeps its own undo. One formatting command changes
     // only attributes, so undo and redo never replace characters or the caret.
-    private static func restore(_ replacements: [(NSRange, NSAttributedString)], in editor: PageNativeTextView) {
+    @discardableResult
+    private static func restore(_ replacements: [(NSRange, NSAttributedString)], in editor: PageNativeTextView) -> Bool {
         #if os(macOS)
-        guard let storage = editor.textStorage else { return }
+        guard let storage = editor.textStorage else { return false }
         #else
         let storage = editor.textStorage
         #endif
         var inverse: [(NSRange, NSAttributedString)] = []
         for (range, replacement) in replacements {
-            guard NSMaxRange(range) <= storage.length else { return }
+            guard NSMaxRange(range) <= storage.length else { return false }
             let previous = storage.attributedSubstring(from: range)
-            guard previous.string == replacement.string else { return }
+            guard previous.string == replacement.string else { return false }
             inverse.append((range, ThemeTextAttributes.canonical(previous, theme: editor.formattingTheme)))
         }
         #if os(macOS)
         let pageHistory = editor.undoManager as? PageUndoManager
         if pageHistory?.isRejectingRemainingActions == true {
             pageHistory?.retainRejectedAction(withTarget: editor, actionName: "Format Text") { restore(replacements, in: $0) }
-            return
+            return false
         }
         #endif
         if let validate = editor.pageTextFormatting?.validate {
@@ -678,7 +938,7 @@ final class PageTextFormatting: ObservableObject {
                 #if os(macOS)
                 pageHistory?.retainRejectedAction(withTarget: editor, actionName: "Format Text") { restore(replacements, in: $0) }
                 #endif
-                return
+                return false
             }
         }
         #if os(macOS)
@@ -701,8 +961,104 @@ final class PageTextFormatting: ObservableObject {
         #endif
         editor.pageTextFormatting?.scheduleRefresh()
         RuledTextLayout.refresh(editor)
+        return true
     }
 }
+
+#if os(macOS)
+extension PageTextFormatting {
+    static func checkFontFamilies() throws -> Int {
+        _ = NSApplication.shared
+        var count = 0
+        func check(_ condition: Bool, _ reason: String) throws {
+            guard condition else { throw LibraryError.invalidData("Font family check failed: " + reason) }
+            count += 1
+        }
+        let names = NSFontManager.shared
+        let body = NSMutableAttributedString(string: "Bold italic rest", attributes: [.font: NSFont.systemFont(ofSize: 16)])
+        body.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 18), range: NSRange(location: 0, length: 4))
+        body.addAttribute(.font, value: names.convert(.systemFont(ofSize: 24), toHaveTrait: .italicFontMask),
+                          range: NSRange(location: 5, length: 6))
+        let box = PageTextBox(x: 40, y: 120, text: "Text box")
+        var value = PageContent(text: body.string, rtfData: ThemeTextAttributes.rtf(body), textBoxes: [box])
+        let formatting = PageTextFormatting(color: nil)
+        var allow = true
+        let editor = UnifiedPageEditor(
+            text: Binding(get: { value.text }, set: { value.text = $0 }),
+            rtfData: Binding(get: { value.rtfData }, set: { value.rtfData = $0 }),
+            strokes: .constant([]), pencilKitData: .constant(nil),
+            textBoxes: Binding(get: { value.textBoxes }, set: { value.textBoxes = $0 }),
+            tool: .text, theme: .rubyDark, onPageChange: { value = $0 }, onPageValidate: { _ in allow }
+        ).observingTextFormatting(formatting)
+        let host = NSHostingView(rootView: editor)
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 720, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func findPage(_ view: NSView) -> UnifiedMacPageView? {
+            if let page = view as? UnifiedMacPageView { return page }
+            return view.subviews.lazy.compactMap(findPage).first
+        }
+        guard let page = findPage(host), let positioned = page.textBoxViews[box.id]?.editor,
+              let history = page.textView.pageUndoManager else { throw LibraryError.invalidData("Missing font fixture.") }
+        let text = page.textView
+        let selected = NSRange(location: 0, length: 11)
+        try check(window.makeFirstResponder(text), "page focus")
+        text.setSelectedRange(selected)
+        history.removeAllActions()
+        history.groupsByEvent = false
+        defer { history.removeAllActions(); history.groupsByEvent = true }
+        func choose(_ family: String) {
+            history.beginUndoGrouping()
+            formatting.chooseFamily(family)
+            history.endUndoGrouping()
+        }
+        func savedFont(_ string: String, _ rtf: Data?, _ index: Int) throws -> NSFont {
+            guard let rtf, let rich = ThemeTextAttributes.readRTF(rtf, text: string), index < rich.length,
+                  let font = rich.attribute(.font, at: index, effectiveRange: nil) as? NSFont else {
+                throw LibraryError.invalidData("Font missing from saved rich text.")
+            }
+            return font
+        }
+        let original = value
+        allow = false
+        // An explicitly opened empty UndoManager group itself makes canUndo
+        // true on macOS. A rejected choice must not register anything.
+        formatting.chooseFamily("Georgia")
+        try check(value == original && !history.canUndo, "rejected choice preserves the note")
+        allow = true
+        choose("Georgia")
+        let bold = try savedFont(value.text, value.rtfData, 0)
+        let italic = try savedFont(value.text, value.rtfData, 5)
+        try check(bold.familyName == "Georgia" && bold.pointSize == 18 && names.traits(of: bold).contains(.boldFontMask), "bold run")
+        try check(italic.familyName == "Georgia" && italic.pointSize == 24 && names.traits(of: italic).contains(.italicFontMask), "italic run")
+        try check(try savedFont(value.text, value.rtfData, 13).familyName != "Georgia", "unselected run")
+        try check(text.selectedRange() == selected && value.textBoxes == [box] && window.firstResponder === text, "selection and focus")
+        history.undo()
+        try check(try savedFont(value.text, value.rtfData, 0).familyName != "Georgia", "undo")
+        history.redo()
+        try check(try savedFont(value.text, value.rtfData, 5).familyName == "Georgia", "redo")
+        let saved = value.rtfData
+        try check(window.makeFirstResponder(positioned), "box focus")
+        positioned.setSelectedRange(NSRange(location: 0, length: 4))
+        choose("Menlo")
+        try check(try savedFont(box.text, value.textBoxes[0].rtfData, 0).familyName == "Menlo", "box selection")
+        let beforeTyping = value
+        positioned.setSelectedRange(NSRange(location: 8, length: 0))
+        choose("Georgia")
+        try check(value == beforeTyping, "caret choice does not edit content")
+        history.beginUndoGrouping()
+        positioned.insertText("X", replacementRange: positioned.selectedRange())
+        positioned.breakUndoCoalescing()
+        history.endUndoGrouping()
+        try check(try savedFont("Text boxX", value.textBoxes[0].rtfData, 8).familyName == "Georgia", "new typing")
+        try check(value.rtfData == saved, "box edits leave the body untouched")
+        return count
+    }
+}
+#endif
 
 extension UnifiedPageEditor {
     func observingTextFormatting(_ formatting: PageTextFormatting) -> Self {
@@ -768,6 +1124,13 @@ enum ThemeTextAttributes {
         storage.beginEditing()
         display.enumerateAttributes(in: NSRange(location: 0, length: display.length)) { attributes, range, _ in
             if let color = attributes[.foregroundColor] { storage.addAttribute(.foregroundColor, value: color, range: range) }
+            #if os(iOS)
+            if let tint = attributes[MarkdownPresentation.tintKey] {
+                storage.addAttribute(MarkdownPresentation.tintKey, value: tint, range: range)
+            } else {
+                storage.removeAttribute(MarkdownPresentation.tintKey, range: range)
+            }
+            #endif
             if let canonical = attributes[canonicalColorKey] { storage.addAttribute(canonicalColorKey, value: canonical, range: range) }
         }
         storage.endEditing()
@@ -831,7 +1194,13 @@ enum ThemeTextAttributes {
             let displayed = attributes[.foregroundColor] as? NoteTextColor ?? color(theme.textHex)
             let original = attributes[canonicalColorKey] as? NoteTextColor
             let canonical: NoteTextColor
-            if let original, hex(displayed) == theme.resolvedInkHex(hex(original)).uppercased() {
+            #if os(iOS)
+            let tint = attributes[MarkdownPresentation.tintKey] as? NoteTextColor
+            result.removeAttribute(MarkdownPresentation.tintKey, range: range)
+            #else
+            let tint: NoteTextColor? = nil
+            #endif
+            if let original, tint == displayed || hex(displayed) == theme.resolvedInkHex(hex(original)).uppercased() {
                 canonical = original
             } else {
                 canonical = color(theme.isDark ? theme.canonicalInkHex(hex(displayed)) : hex(displayed))

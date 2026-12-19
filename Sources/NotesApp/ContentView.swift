@@ -978,7 +978,7 @@ struct ContentView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
         .navigationTitle(sheet.map { store.sheetHeading($0.id) } ?? workbook?.title ?? "iNotes")
         #if INOTES_STORAGE_QA
-        .navigationSubtitle("Storage QA 1 · Separate copy")
+        .navigationSubtitle("QA · Separate copy")
         #endif
     }
 
@@ -2302,7 +2302,7 @@ private struct StorageDashboard: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Storage & backups", systemImage: "internaldrive").font(.title2.bold())
             #if INOTES_STORAGE_QA
-            Label("Storage QA 1 uses a separate copy. Edits here stay in this test app.",
+            Label("This QA app uses a separate copy. Edits here stay in this test app.",
                   systemImage: "testtube.2").font(.callout)
             #endif
             if let available = usage.available {

@@ -85,7 +85,11 @@ final class EquationDisplayView: EquationPlatformView {
     }
 
     static func measuredSize(latex: String, fontSize: Double = 24) -> CGSize {
-        guard validationError(latex: latex) == nil else { return CGSize(width: 240, height: 60) }
+        validatedSize(latex: latex, fontSize: fontSize) ?? CGSize(width: 240, height: 60)
+    }
+
+    static func validatedSize(latex: String, fontSize: Double) -> CGSize? {
+        guard validationError(latex: latex) == nil else { return nil }
         let label = MTMathUILabel(frame: .zero)
         label.font = MTFontManager.manager.latinModernFont(withSize: CGFloat(max(8, min(120, fontSize.isFinite ? fontSize : 24))))
         label.fontSize = CGFloat(max(8, min(120, fontSize.isFinite ? fontSize : 24)))

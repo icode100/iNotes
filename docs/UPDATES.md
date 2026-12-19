@@ -292,10 +292,10 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=2.0.0 BUILD_NUMBER=2045 bash scripts/build-macos.sh
-VERSION=2.0.0 bash scripts/verify-macos.sh
-VERSION=2.0.0 bash scripts/generate-appcast.sh
-VERSION=2.0.0 bash scripts/test-update-signatures.sh
+VERSION=2.0.1 BUILD_NUMBER=2046 bash scripts/build-macos.sh
+VERSION=2.0.1 bash scripts/verify-macos.sh
+VERSION=2.0.1 bash scripts/generate-appcast.sh
+VERSION=2.0.1 bash scripts/test-update-signatures.sh
 ```
 
 The appcast command prepares `dist/update/appcast.xml`. It uses Sparkle's official
@@ -305,7 +305,7 @@ For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
 Signed run 37 published v1.6.1 build 2039. Signed run 38 published v2.0.0 build
-2040. Signed run 43 published build 2045, which is the local packaging default.
+2040. Signed run 43 published build 2045. The local packaging default is 2.0.1 build 2046.
 Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.

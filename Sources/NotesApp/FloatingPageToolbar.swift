@@ -17,7 +17,7 @@ extension EnvironmentValues {
 enum FloatingPageTool: Hashable {
     enum Command: String {
         case exitWorkspace, colors, undo, redo, save, paper, more, equations, attachment
-        case selection, textSize, navigation, heading, tablet, toolbarLayout, hideToolbar
+        case selection, textSize, fontFamily, navigation, heading, tablet, toolbarLayout, hideToolbar
         #if os(macOS)
         case shapes, fill, copy, paste
         #endif
@@ -88,6 +88,7 @@ struct FloatingToolbarChoice: Identifiable {
             button(.paper, "Paper and appearance", "slider.horizontal.3", .page, visible: true),
             button(.more, "More page tools", "ellipsis.circle", .page, visible: true),
             button(.textSize, "Text size", "textformat.size", .text, visible: true),
+            button(.fontFamily, "Font family", "textformat.alt", .text, visible: true),
             button(.save, "Save", "square.and.arrow.down", .page, visible: true),
             button(.selection, "Selection actions", "square.dashed", .drawing),
             button(.equations, "Equations", "function", .text),
