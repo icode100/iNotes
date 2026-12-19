@@ -38,6 +38,23 @@ type the last dollar sign after a C++ block, check the formula at its text
 location, test hover and double-click, reject invalid or stale drafts, and
 confirm source, undo and redo in the body and boxes on dotted and ruled paper.
 
+The optimized QA 3 app (50,538,754 bytes) passed 13 font, 38 typing
+and 214 presentation checks. Its executable SHA-256 was
+`98798f4d93d638400815b2f1e32c7a724b58d0cdd74a658278b5a5666ccb469a`.
+Both large-workbook paste and recovery cases passed. The run also passed
+1,519 editor, 32 equation, 11 shortcut, 12 ruled-text, 2,455 workspace and
+33 PDF/ZIP checks, plus persistence and history. The standalone suite
+passed all 204 tests again after the fence and C++ changes.
+
+A separate local Sparkle 2.10.1 exercise used an ad hoc signed disposable
+Mac app, temporary signing identity and two ZIP filenames corresponding
+to the normal and numbered rebuild paths. The initial unsigned fixture
+was rejected by the packaging tool. The signed fixture embedded the four
+changes and full notes link. Both paths passed six signature checks,
+including rejection of altered notes, plus five malformed summary checks.
+This did not display a live production update prompt or install an update.
+QA apps omit Sparkle.
+
 Manually check a new note in each editor with a mixed-size font selection,
 a fenced code block, repeated Return in a list, inline math and a display
 fraction. Check Preview on light and dark paper, close it, undo a font change

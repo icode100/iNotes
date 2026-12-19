@@ -1,0 +1,6 @@
+What’s new in iNotes 2.0.1 (build 2046)
+
+• Choose fonts and write Markdown in page text and text boxes.
+• Write code in Menlo with syntax colors, matching brackets and rounded code blocks.
+• See LaTeX equations in place. Double-click or use the pencil to edit, then choose the checkmark to save.
+• Read a short summary of changes in the update window.

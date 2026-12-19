@@ -3,6 +3,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 VERSION="${VERSION:-2.0.1}"
+BUILD_NUMBER="${BUILD_NUMBER:-2046}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+  echo "Version must be x.y.z and build must be numeric." >&2
+  exit 2
+fi
+SUMMARY="$ROOT/docs/releases/$VERSION-build$BUILD_NUMBER.txt"
+if [[ ! -s "$SUMMARY" ]]; then
+  echo "Missing short in-app summary for this build at $SUMMARY" >&2
+  exit 2
+fi
 ARCHIVE="${1:-$ROOT/dist/iNotes-$VERSION-arm64.dmg}"
 OUTPUT="${2:-$ROOT/dist/update}"
 UPDATE_PRIVATE_KEY_FILE="${UPDATE_PRIVATE_KEY_FILE:-$ROOT/.private/updates/ed25519.key}"
@@ -36,11 +46,17 @@ mkdir -p "$OUTPUT" "$ROOT/.build/module-cache"
 export CLANG_MODULE_CACHE_PATH="$ROOT/.build/module-cache"
 STAGE="$(mktemp -d /private/tmp/inotes-appcast.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
-cp "$ARCHIVE" "$STAGE/$(basename "$ARCHIVE")"
+name="$(basename "$ARCHIVE")"
+cp "$ARCHIVE" "$STAGE/$name"
+# Sparkle matches the sidecar by archive name, including numbered rebuilds.
+# Embed it before signing so the update window needs no additional request.
+cp "$SUMMARY" "$STAGE/${name%.*}.txt"
 "$SPARKLE_TOOLS/generate_appcast" --ed-key-file "$UPDATE_PRIVATE_KEY_FILE" \
+  --embed-release-notes --full-release-notes-url "https://github.com/icode100/iNotes/releases/tag/v$VERSION" \
   --download-url-prefix "$UPDATE_DOWNLOAD_URL_PREFIX" --maximum-deltas 0 "$STAGE"
 "$SPARKLE_TOOLS/sign_update" --ed-key-file "$UPDATE_PRIVATE_KEY_FILE" "$STAGE/appcast.xml"
 swift -module-cache-path "$ROOT/.build/module-cache" scripts/verify-update.swift \
   Resources/UpdatePublicEDKey.txt "$STAGE/appcast.xml" "$ARCHIVE"
+python3 scripts/verify-update-notes.py "$STAGE/appcast.xml" "$SUMMARY" "$VERSION" "$BUILD_NUMBER"
 cp "$STAGE/appcast.xml" "$OUTPUT/appcast.xml"
 echo "Signed appcast prepared: $OUTPUT/appcast.xml. No files were uploaded."

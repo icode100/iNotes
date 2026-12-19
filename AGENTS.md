@@ -1071,6 +1071,13 @@ The old 1000-based counter would have produced build 1010 after local candidates
 1010–1012, preventing Sparkle from offering that release to those copies. Always
 check both the public feed and previously shared local builds before publication.
 
+For every release and same-version rebuild, write the short in-app
+summary for the actual build in `docs/releases/<version>-build<build>.txt`.
+Use the heading and plain-text format in [the update guide](docs/UPDATES.md#whats-new-in-the-update-window).
+Keep it brief and specific to the build. Generate the feed with the summary
+embedded before signing. Verify the summary and full notes link on the
+public download as well as the installer and signed feed.
+
 Both feed and DMG use the existing Ed25519 identity. Never print, commit, attach,
 or place the seed in command arguments/logs. `.private/updates/ed25519.key` is
 private; `Resources/UpdatePublicEDKey.txt` is public. CI uses `SPARKLE_PRIVATE_KEY`.

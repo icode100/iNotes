@@ -20,6 +20,31 @@ extraction. Feed-signature failures never expire into an unsigned fallback.
 Profiling is disabled. A build without a public key keeps the updater dormant;
 the menu explains that its release channel has not been configured.
 
+## What's new in the update window
+
+Each release and same-version rebuild has a short, plain-text summary in
+`docs/releases/<version>-build<build>.txt`. Start it with
+`What’s new in iNotes 2.0.1 (build 2046)`, substituting the actual version
+and build. Follow it with a few short changes people can try. Keep the full
+release notes in the version's Markdown file. The build-specific summary
+lets one version have several installers with different change lists.
+
+The [Sparkle embedded notes format](https://sparkle-project.org/documentation/publishing/#embedded-release-notes)
+lets the standard update window show the summary before installation without
+a second download. The appcast links to the full GitHub release for version
+history. Automatic background installations can still complete on quit
+without displaying an update window.
+
+`scripts/generate-appcast.sh` stages a matching text sidecar before Sparkle
+generates and signs the feed. `scripts/verify-update-notes.py` checks the
+final description, format, version, build and full notes link. Signature
+checks also reject edited summary text. For a public readback, run the same
+check on the downloaded feed alongside the signature and installer checks.
+
+```sh
+python3 scripts/verify-update-notes.py dist/update/appcast.xml docs/releases/2.0.1-build2046.txt 2.0.1 2046
+```
+
 ## Project signing identity
 
 For local signing, the existing project seed belongs at
@@ -294,7 +319,7 @@ public feed and workflow counter before any later publication.
 ```sh
 VERSION=2.0.1 BUILD_NUMBER=2046 bash scripts/build-macos.sh
 VERSION=2.0.1 bash scripts/verify-macos.sh
-VERSION=2.0.1 bash scripts/generate-appcast.sh
+VERSION=2.0.1 BUILD_NUMBER=2046 bash scripts/generate-appcast.sh
 VERSION=2.0.1 bash scripts/test-update-signatures.sh
 ```
 

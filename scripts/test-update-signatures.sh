@@ -14,6 +14,9 @@ python3 - "$FEED" "$ARCHIVE" "$STAGE" <<'PY'
 import base64, pathlib, sys
 feed, archive, stage = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 data = feed.read_bytes()
+if b"<description" not in data or b"What" not in data:
+    raise SystemExit("A signed in-app summary is missing.")
+(stage / 'changed-notes.xml').write_bytes(data.replace(b"What", b"That", 1))
 (stage / 'tampered.xml').write_bytes(data.replace(b'<title>', b'<TITLE>', 1))
 (stage / 'unsigned.xml').write_bytes(data.split(b'<!-- sparkle-signatures:')[0])
 copy = bytearray(archive.read_bytes())
@@ -27,8 +30,9 @@ reject() {
     exit 1
   fi
 }
+reject Resources/UpdatePublicEDKey.txt "$STAGE/changed-notes.xml" "$ARCHIVE"
 reject Resources/UpdatePublicEDKey.txt "$STAGE/tampered.xml" "$ARCHIVE"
 reject Resources/UpdatePublicEDKey.txt "$STAGE/unsigned.xml" "$ARCHIVE"
 reject Resources/UpdatePublicEDKey.txt "$FEED" "$STAGE/$(basename "$ARCHIVE")"
 reject "$STAGE/wrong-public-key.txt" "$FEED" "$ARCHIVE"
-echo "Passed five update-signature checks: valid feed/archive, changed feed, unsigned feed, changed archive, wrong key."
+echo "Passed six update-signature checks: valid feed/archive, changed notes, changed feed, unsigned feed, changed archive, wrong key."
