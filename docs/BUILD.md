@@ -51,6 +51,12 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
+Build **2.0.1 / 2046** adds font choices, Markdown, Menlo code blocks
+and in-place math. The signed update includes a build-specific summary.
+[Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.1/iNotes-2.0.1-arm64.dmg) ·
+[Release notes](releases/2.0.1.md) ·
+[Build 2046 verification](TESTING.md#inotes-201-build-2046-19-december-2026)
+
 Build **2.0.0 / 2045** stores workbooks independently and preserves
 pre-upgrade notes and history. Save and quit older copies before updating.
 [Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2045-arm64.dmg) ·

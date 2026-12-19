@@ -1,5 +1,72 @@
 # Validation
 
+## iNotes 2.0.1 build 2046, 19 December 2026
+
+### Hosted candidates and local installer checks
+
+[Native run 104](https://github.com/icode100/iNotes/actions/runs/50458889502)
+passed on `4f217ccea366824bd5671ef431952ecf336912e6` after the changes to
+Menlo, code fences and in-place math. The next commit added build-specific
+update notes to the packaging and signature checks.
+[Native run 105](https://github.com/icode100/iNotes/actions/runs/50459507039)
+passed on `b07f0943c3e7647d0feddee2e190d5a494fa1e44`. The Mac runner used
+macOS 26.7.3, Swift 6.3.3, Xcode 26.6 and the 26.5 macOS and iPhone
+Simulator SDKs. It passed 204 core tests, 1,517 editor, 32 equation,
+11 shortcut, 12 ruled-text, 2,455 workspace and 33 PDF/ZIP checks. Mounted
+checks passed 13 font, 38 Markdown typing and 214 presentation checks.
+The iPad simulator app compiled. Five Rust retention tests passed on each
+of macOS, Windows and Linux.
+In run 105, six unchanged saves added zero logical bytes to both the
+library and its history. Forty strokes added 24,822 live bytes and
+323,572 history bytes, with 20 versions retained.
+
+The development DMG from run 105 was 39,028,543 bytes with SHA-256
+`dc3e8e50ab14c2291655a0aea2de3d121f406a3ae8cb7e80194e58e5070e40e5`.
+On macOS 27.3, the checksum and image passed verification. The read-only
+mount contained a 54,171,423-byte ARM64 app. Its ad hoc signature, version,
+build, public update key and feed configuration passed inspection. The
+mounted app passed the 265 font and Markdown checks, both large-workbook
+paste and recovery cases, persistence, history and 33 PDF/ZIP checks.
+
+### Signed build and public verification
+
+[Native run 106 on main](https://github.com/icode100/iNotes/actions/runs/50461431647)
+and [signed release run 44](https://github.com/icode100/iNotes/actions/runs/50461448876)
+passed on the same commit as run 105. Both passed 204 core tests, 1,517
+editor, 32 equation, 2,455 workspace, 33 PDF/ZIP and 265 font and Markdown
+checks. Run 106 also compiled the iPad simulator app. Run 44 passed all
+six update signature checks, including rejection of a changed summary.
+It published the [installer](https://github.com/icode100/iNotes/releases/download/v2.0.1/iNotes-2.0.1-arm64.dmg),
+checksum and signed feed. The annotated tag `v2.0.1` points to the tested
+commit. The original `v2.0.0` tag and all 13 previous asset names, IDs
+and digests matched the pre-release record.
+
+Independent downloads matched GitHub's digests and the checksum file. The
+versioned and latest appcasts were byte-identical. Both the feed and DMG
+passed Ed25519 verification. The summary, version, build number and full
+release link matched the release files. A disposable macOS client reporting
+2.0.0 build 2045 used Sparkle 2.10.1's information-only check against the
+public latest URL. Sparkle validated the signature and selected build 2046.
+Passing that item to the standard user driver with a simulated manual check
+displayed all four changes. The client had automatic checks, installation,
+downloads and profiling disabled.
+
+On macOS 27.3 the 39,028,843-byte public DMG passed image verification
+and mounted read-only. The 54,171,423-byte ARM64 app passed strict ad hoc
+signature, version, build and updater checks. The public binary passed all
+265 font and Markdown checks, both large-library paste and restore cases
+(including a 75,504,121-byte workbook), autosave, reopen, backup rotation,
+duplicate suppression, offline retry and all 33 PDF/ZIP checks. Testing used
+temporary notes. No physical iPad, stylus, IME, live cloud upload or in-place
+upgrade of an active library was tested. The app is ad hoc signed and has
+no Apple notarization.
+
+| Public artifact | SHA-256 |
+| --- | --- |
+| DMG | `e38ae8da487b169bf1cbd71c77cd8a189f8734e2235f28b345570e7c8170b22f` |
+| App executable | `1e30468f9bb066735a2af6b2a43634077016776d5f9e2cbd2e7f8a2a0c8eb4a9` |
+| Signed appcast | `15907cc5d08a40a5994a43afbf405b9cebaa36a810f9a918fed7e583857bf245` |
+
 ## iNotes 2.0.1 Markdown QA, 19 December 2026
 
 The local Mac used macOS 27.3 (26C62), the 27.3 SDK and Swift 6.4.4
@@ -52,8 +119,10 @@ to the normal and numbered rebuild paths. The initial unsigned fixture
 was rejected by the packaging tool. The signed fixture embedded the four
 changes and full notes link. Both paths passed six signature checks,
 including rejection of altered notes, plus five malformed summary checks.
-This did not display a live production update prompt or install an update.
-QA apps omit Sparkle.
+A separate offline test passed the four changes to Sparkle's standard
+user driver in a temporary host with a simulated update state. Its native
+update pane displayed the complete summary. These tests used no production
+signing key or in-place installation. Markdown QA apps omit Sparkle.
 
 Manually check a new note in each editor with a mixed-size font selection,
 a fenced code block, repeated Return in a list, inline math and a display

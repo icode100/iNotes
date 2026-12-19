@@ -13,6 +13,10 @@ the Dock menu to open another workbook.
 [1.6.1 build 2039 installer](https://github.com/icode100/iNotes/releases/download/v1.6.1/iNotes-1.6.1-build2039-arm64.dmg) ·
 [1.6.1 release notes](https://github.com/icode100/iNotes/releases/tag/v1.6.1)
 
+On Mac, choose **iNotes → Check for Updates…** to see what's new when
+a build is available. The update window includes a short summary and a
+link to the full release notes. Automatic installs on quit can skip this window.
+
 Build 2037 added page and chapter reordering.
 Drag a numbered page button to either side of another page in the same chapter
 or topic, or drag a row in **Browse pages**. To reorder chapters, drag a chapter

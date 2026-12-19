@@ -69,10 +69,16 @@ does not publish a release.
 
 ## Build and sign a local update
 
-**2.0.0 / build 2045** removes the shared 64 MiB save limit. The signed
-channel offers the independent workbook storage update as of 19 December
-2026. Save and quit older copies first. The original tag and five earlier
-installers remain available.
+**2.0.1 / build 2046** was published on 19 December 2026. This is the
+first signed feed with an embedded [build summary](releases/2.0.1-build2046.txt).
+A temporary host on build 2045 showed the summary using Sparkle 2.10.1.
+[Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.1/iNotes-2.0.1-arm64.dmg) ·
+[Signed run 44](https://github.com/icode100/iNotes/actions/runs/50461448876) ·
+[Verification](TESTING.md#inotes-201-build-2046-19-december-2026)
+
+**2.0.0 / build 2045** removed the shared 64 MiB save limit on 19 December
+2026 and added independent workbook storage. Save and quit older copies
+first. The original tag and five earlier installers remain available.
 [Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.0/iNotes-2.0.0-build2045-arm64.dmg) ·
 [Signed run 43](https://github.com/icode100/iNotes/actions/runs/50434507864) ·
 [Verification](TESTING.md#inotes-200-build-2045-19-december-2026)
@@ -330,7 +336,8 @@ For v1.0.3, the security rebuild 2011 exceeds the initial public build 2010 and
 shared local builds 1010–1012. Check both published and shared `CFBundleVersion`
 values and use a larger number for every update, including same-version rebuilds.
 Signed run 37 published v1.6.1 build 2039. Signed run 38 published v2.0.0 build
-2040. Signed run 43 published build 2045. The local packaging default is 2.0.1 build 2046.
+2040. Signed run 43 published build 2045. Signed run 44 published 2.0.1
+build 2046, the local packaging default.
 Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.
