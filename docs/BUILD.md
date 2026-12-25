@@ -51,6 +51,12 @@ The build script validates the property list, architecture, app signature, and D
 before publishing outputs. The verification script mounts it read-only and checks
 the packaged app and Applications shortcut.
 
+Build **2.0.1 / 2047** adds side and corner handles to selected text
+boxes. Text wraps as the width changes, and the height fits the contents.
+[Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.1/iNotes-2.0.1-build2047-arm64.dmg) ·
+[Update summary](releases/2.0.1-build2047.txt) ·
+[Build 2047 verification](TESTING.md#inotes-201-build-2047-25-december-2026)
+
 Build **2.0.1 / 2046** adds font choices, Markdown, Menlo code blocks
 and in-place math. The signed update includes a build-specific summary.
 [Mac installer](https://github.com/icode100/iNotes/releases/download/v2.0.1/iNotes-2.0.1-arm64.dmg) ·

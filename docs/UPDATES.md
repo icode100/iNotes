@@ -24,7 +24,7 @@ the menu explains that its release channel has not been configured.
 
 Each release and same-version rebuild has a short, plain-text summary in
 `docs/releases/<version>-build<build>.txt`. Start it with
-`What’s new in iNotes 2.0.1 (build 2046)`, substituting the actual version
+`What’s new in iNotes 2.0.1 (build 2047)`, substituting the actual version
 and build. Follow it with a few short changes people can try. Keep the full
 release notes in the version's Markdown file. The build-specific summary
 lets one version have several installers with different change lists.
@@ -42,7 +42,7 @@ checks also reject edited summary text. For a public readback, run the same
 check on the downloaded feed alongside the signature and installer checks.
 
 ```sh
-python3 scripts/verify-update-notes.py dist/update/appcast.xml docs/releases/2.0.1-build2046.txt 2.0.1 2046
+python3 scripts/verify-update-notes.py dist/update/appcast.xml docs/releases/2.0.1-build2047.txt 2.0.1 2047
 ```
 
 ## Project signing identity
@@ -68,6 +68,13 @@ temporary key file private and removes it after the job. Configuring this secret
 does not publish a release.
 
 ## Build and sign a local update
+
+**2.0.1 / build 2047** was published on 25 December 2026 on the existing
+v2.0.1 release. Automatic checks and **iNotes → Check for Updates…** use
+the same signed feed. The [update summary](releases/2.0.1-build2047.txt)
+explains how to resize a box, move it and undo the change.
+[Signed run 45](https://github.com/icode100/iNotes/actions/runs/51794179118) ·
+[Verification](TESTING.md#inotes-201-build-2047-25-december-2026)
 
 **2.0.1 / build 2046** was published on 19 December 2026. This is the
 first signed feed with an embedded [build summary](releases/2.0.1-build2046.txt).
@@ -323,10 +330,10 @@ identity, QA build 1, temporary library, and disconnected updater. Recheck the
 public feed and workflow counter before any later publication.
 
 ```sh
-VERSION=2.0.1 BUILD_NUMBER=2046 bash scripts/build-macos.sh
-VERSION=2.0.1 bash scripts/verify-macos.sh
-VERSION=2.0.1 BUILD_NUMBER=2046 bash scripts/generate-appcast.sh
-VERSION=2.0.1 bash scripts/test-update-signatures.sh
+VERSION=2.0.1 BUILD_NUMBER=2047 bash scripts/build-macos.sh
+VERSION=2.0.1 BUILD_NUMBER=2047 bash scripts/verify-macos.sh
+VERSION=2.0.1 BUILD_NUMBER=2047 bash scripts/generate-appcast.sh
+VERSION=2.0.1 BUILD_NUMBER=2047 bash scripts/test-update-signatures.sh
 ```
 
 The appcast command prepares `dist/update/appcast.xml`. It uses Sparkle's official
@@ -337,7 +344,7 @@ shared local builds 1010–1012. Check both published and shared `CFBundleVersio
 values and use a larger number for every update, including same-version rebuilds.
 Signed run 37 published v1.6.1 build 2039. Signed run 38 published v2.0.0 build
 2040. Signed run 43 published build 2045. Signed run 44 published 2.0.1
-build 2046, the local packaging default.
+build 2046. Signed run 45 published build 2047, the local packaging default.
 Hosted releases use the workflow's
 `2002 + GITHUB_RUN_NUMBER`. Run 11 published v1.0.4 build 2012; isolated backup QA
 used build 2013. Run 12 built 2014 but stopped at native diagnostic verification before publication.

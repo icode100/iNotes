@@ -1,5 +1,59 @@
 # Validation
 
+## iNotes 2.0.1 build 2047, 25 December 2026
+
+### Hosted candidate and local checks
+
+The user requested publication after the build and tests passed.
+[Native run 107](https://github.com/icode100/iNotes/actions/runs/51791085823)
+passed on `45dd07176d66e0af7e405105949f9c46227c280e`. The Mac runner used
+macOS 26.7.3, Xcode 26.6, Swift 6.3.3 and the macOS and iPhone Simulator
+26.5 SDKs. It passed 206 core tests, 1,563 editor checks including 551
+diagram checks, 32 equation, 11 shortcut, 12 ruled-text, 2,455 workspace,
+33 PDF/ZIP and 271 font and Markdown checks. Five Rust retention tests
+passed on each of macOS, Windows and Linux. The iPad simulator target
+compiled. The opt-in iPad touch diagnostics were not run.
+
+The development artifact matched GitHub's digest. The 39,048,656-byte
+candidate DMG had SHA-256
+`34698027157180517881a4eb39a48bb53c425d9fb16f0abbe314c46d1ff89e66`.
+On macOS 27.3, the checksum and disk image passed verification. The
+read-only mount verified the 54,218,271-byte app's ARM64 architecture,
+ad hoc signature, version, build and update configuration. The mounted
+binary passed 551 diagram checks including resize gestures, 271 font
+and Markdown checks, both large-workbook paste and restore cases,
+persistence, history and 33 PDF/ZIP checks. The test installer and its
+ZIP were removed after verification.
+
+### Signed release and public update
+
+[Native run 108 on main](https://github.com/icode100/iNotes/actions/runs/51794162328)
+and [signed release run 45](https://github.com/icode100/iNotes/actions/runs/51794179118)
+passed on the same commit as run 107. Both passed 206 core tests, 1,563
+editor checks including 551 diagram checks, 2,455 workspace, 33 PDF/ZIP
+and 271 font and Markdown checks. Run 108 also built the iPad simulator
+target. Run 45 verified the mounted installer, passed all six update
+signature checks and published the installer, checksum and signed feed
+on the [existing release](https://github.com/icode100/iNotes/releases/tag/v2.0.1).
+
+Independent checks confirmed that the original annotated tag still
+points to the build 2046 source and the earlier installer and checksum
+retain their asset IDs and digests. The latest and versioned feeds
+returned identical bytes with SHA-256
+`425b78dc518efc576923aca782e3550b64a1f8a6cd045b813b79e80193d2a41f`.
+The build number, version, full notes link and embedded
+[resize summary](releases/2.0.1-build2047.txt) matched the release files.
+
+The 39,048,577-byte public installer was streamed into memory. Its
+SHA-256 matched GitHub and the published checksum file at
+`db378551dc0d6efcaa963a4d741c25834fe80c8b98a130d5f1dfca6a96244006`.
+Both the feed and installer passed Ed25519 verification against the
+committed public key. Local mounted checks used the development candidate.
+The public installer was neither saved nor mounted locally. The Mac app
+uses ad hoc code signing and Sparkle update signatures. Testing did not
+include Apple notarization, an in-place update, physical stylus or iPad
+input, or manual user QA.
+
 ## Text Box Resize QA 1, 25 December 2026
 
 The local Mac used macOS 27.3 (26C62) and Command Line Tools. The
@@ -27,6 +81,13 @@ unchanged RTF, final mouse-up coordinates, Escape, rejected edits, undo,
 redo and reopening. For manual QA, try a long text box in Select and
 Lasso, then narrow and widen it and drag its center. The automated runs
 do not establish physical input or a manual QA result.
+
+A separate offscreen AppKit harness linked the debug build's object
+files. At 25%, 50%, 100%, 125%, 200% and 400% zoom, it sent 90 drag
+samples per resize to a selected box containing inline code. The sample
+reflowed from three lines to two. Each gesture committed only on release.
+Undo and switching to Pen during another drag both restored the original
+frame and contents. The harness used synthetic text and events.
 
 ## iNotes 2.0.1 build 2046, 19 December 2026
 
