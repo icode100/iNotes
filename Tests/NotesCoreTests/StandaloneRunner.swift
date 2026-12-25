@@ -181,6 +181,8 @@ struct StandaloneTestRunner {
             ("fixed papers and neutral pitch guides", themes, themes.testExplicitPaperChoicesStayFixedAndPitchGuidesAreNeutral),
             ("all paper contrast", themes, themes.testEveryPaperHasReadableTextGuidesAndTemplate),
             ("all dark paper canonical and custom ink", themes, themes.testAllDarkPapersAdaptPaletteAndCustomInkWithoutLosingCanonicalColors),
+            ("text box resize and archive", pages, pages.testResizingTextBoxPinsOppositeEdgeAndPreservesSource),
+            ("text box resize boundaries", pages, pages.testTextBoxResizeLimitsAndInvalidInput),
             ("mixed page archive and search", pages, pages.testMixedPageArchiveRoundTripAndSearch),
             ("legacy page object migration", pages, pages.testLegacyArchiveDefaultsAndPromotesBeforeAddingObjects),
             ("invalid page objects", pages, pages.testInvalidPageObjectsRejectWithoutChangingSavedNote),

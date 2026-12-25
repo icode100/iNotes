@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 VERSION="${VERSION:-2.0.1}"
-BUILD_NUMBER="${BUILD_NUMBER:-2046}"
+BUILD_NUMBER="${BUILD_NUMBER:-2047}"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
   echo "Version must be x.y.z and build must be numeric." >&2
   exit 2

@@ -342,6 +342,14 @@ Linux desktop clients and installers are deferred until requested.
 
 ## Priorities
 
+- A single selected text box in Select or Lasso resizes horizontally from
+  either side or any corner. Dragging inside still moves the selection.
+  Keep the opposite side and top fixed. Reflow native text to the new
+  width and derive the height from layout. Preserve source text, RTF,
+  alignment, explicit line breaks and font sizes. Keep Quick Add clear of
+  the grips. Route arrows using the reflowed frame. A completed resize
+  takes one undo step. Cancelled or unchanged drags make no saved edit.
+
 - In 2.0.1, both page text and positioned text boxes use the same family
   picker, Markdown parser and typing rules. Keep the native editable source
   and original rich text in the existing archive. Highlighting, previewing

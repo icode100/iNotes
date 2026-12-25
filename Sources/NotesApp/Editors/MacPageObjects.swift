@@ -27,14 +27,24 @@ final class MacPageTextBoxView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func configure(_ box: PageTextBox, theme: PageTheme, paper: InkPaper, editable: Bool, onChange: @escaping (String, Data?) -> Void) {
+    private func setGeometry(_ box: PageTextBox) {
         frame.origin = CGPoint(x: box.x, y: box.y)
         setFrameSize(CGSize(width: box.width, height: max(24, frame.height)))
+        editor.frame = bounds
+        editor.textContainer?.containerSize = CGSize(width: box.width, height: .greatestFiniteMagnitude)
+    }
+
+    func previewResize(_ box: PageTextBox, paper: InkPaper) {
+        guard frame.minX != box.x || frame.width != box.width else { return }
+        setGeometry(box)
+        sizeToText(width: box.width, paper: paper)
+    }
+
+    func configure(_ box: PageTextBox, theme: PageTheme, paper: InkPaper, editable: Bool, onChange: @escaping (String, Data?) -> Void) {
+        setGeometry(box)
         let rich = RichTextEditor(text: .constant(box.text), rtfData: .constant(box.rtfData), theme: theme, onChange: onChange)
         if coordinator == nil { coordinator = RichTextEditor.Coordinator(rich); editor.delegate = coordinator }
         coordinator?.parent = rich
-        editor.frame = bounds
-        editor.textContainer?.containerSize = CGSize(width: box.width, height: .greatestFiniteMagnitude)
         RuledTextLayout.attach(to: editor, paper: paper, pageOriginY: box.y + editor.frame.minY)
         if lastBox?.text != box.text || lastBox?.rtfData != box.rtfData || lastTheme != theme {
             coordinator?.load(text: box.text, rtf: box.rtfData, into: editor)
@@ -61,9 +71,15 @@ final class MacPageTextBoxView: NSView {
         if let container = editor.textContainer { editor.layoutManager?.ensureLayout(for: container) }
         let used = editor.textContainer.flatMap { editor.layoutManager?.usedRect(for: $0).maxY } ?? 0
         let extra = editor.layoutManager?.extraLineFragmentRect.maxY ?? 0
+        // Math is centered in the line fragment. On ruled paper its height
+        // rounds up to whole rows, which can extend past TextKit's used rect.
+        var lastLine: CGFloat = 0
+        if !editor.mathLayout.starts.isEmpty, let layout = editor.layoutManager, layout.numberOfGlyphs > 0 {
+            lastLine = layout.lineFragmentRect(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: nil).maxY
+        }
         let natural = editor.attributedString().boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height
         let fallback = paper == .ruled && used == 0 ? ceil(natural / RuledTextLayout.spacing) * RuledTextLayout.spacing + RuledTextLayout.spacing : natural
-        let measured = max(used, extra, fallback)
+        let measured = max(used, extra, fallback, lastLine)
         setFrameSize(CGSize(width: width, height: max(24, ceil(measured) + 8)))
         editor.frame = bounds
         editor.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)

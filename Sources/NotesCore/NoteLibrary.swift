@@ -570,7 +570,7 @@ public struct NoteLibrary: Codable, Equatable, Sendable {
                   Set(node.textBoxes.map(\.id)).count == node.textBoxes.count else { throw LibraryError.duplicateID }
             guard node.textBoxes.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.width.isFinite
                 && (0...100_000).contains($0.x) && (0...100_000).contains($0.y)
-                && (20...10_000).contains($0.width) && $0.text.utf8.count <= LibraryArchive.maximumBytes }) else {
+                && PageTextBox.widthRange.contains($0.width) && $0.text.utf8.count <= LibraryArchive.maximumBytes }) else {
                 throw LibraryError.invalidData("A text box has invalid coordinates or content.")
             }
         }

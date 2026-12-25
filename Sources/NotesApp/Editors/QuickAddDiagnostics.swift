@@ -78,6 +78,22 @@ enum QuickAddDiagnostics {
                 quick.track(CGPoint(x: 20, y: 40))
                 try check(quick.button.isHidden && quick.lockButton.isHidden, "Hovering blank paper hides both controls")
             }
+            page.activeTool = .select
+            controller.selection = MacPageSelection(textBoxes: [text.id])
+            guard let textFrame = page.textBoxViews[text.id]?.frame else { throw Failure(description: "Missing text box") }
+            let textCenter = CGPoint(x: textFrame.midX, y: textFrame.midY)
+            let rightGrip = CGPoint(x: textFrame.maxX + 5, y: textFrame.midY)
+            quick.track(textCenter)
+            try check(quick.source == QuickAddSource(id: text.id, kind: .textBox)
+                      && page.inputView(at: rightGrip, event: nil) === page.selectionView
+                      && page.selectionView.resizeCursor(at: rightGrip) === NSCursor.resizeLeftRight
+                      && page.selectionView.resizeCursor(at: textCenter) == nil,
+                      "Quick Add leaves the width grip and movable center available")
+            let textPlus = CGPoint(x: quick.button.frame.midX, y: quick.button.frame.midY)
+            quick.track(textPlus)
+            try check(page.inputView(at: textPlus, event: nil) === quick.button, "Quick Add remains reachable across the grip")
+            controller.selection.images.insert(image.id)
+            try check(page.selectionView.resizeCursor(at: rightGrip) == nil, "Mixed selections have no text resize handles")
             page.activeTool = .pen
             page.diagramOptions.fill = true
             page.diagramOptions.route = .elbow

@@ -233,6 +233,9 @@ struct UnifiedPageEditor: UIViewRepresentable {
             let incoming = PageContent(text: parent.text, rtfData: parent.rtfData, strokes: parent.strokes,
                                        pencilKitData: parent.pencilKitData, textBoxes: parent.textBoxes, equations: parent.equations, images: parent.images, diagrams: parent.diagrams)
             view.page.selectionView.tool = parent.tool
+            if !enabled || (selection.hasPreview && incoming != selection.content) {
+                view.page.selectionView.cancelTextBoxResize()
+            }
             if !selection.hasPreview { selection.load(incoming) }
             let content = selection.displayedContent
             selection.onEquationEdit = supportsPageEditing ? parent.onEquationEdit : nil
@@ -1569,6 +1572,68 @@ struct UnifiedPageEditor: UIViewRepresentable {
             let priorWrites = writes
             controller.perform(.duplicate)
             try require(controller.content == oversized && writes == priorWrites, "Oversized new paste must be rejected before modifying any page object")
+
+            let rich = NSAttributedString(string: String(repeating: "Resize this box 👋 ", count: 6),
+                                          attributes: [.font: UIFont.boldSystemFont(ofSize: 18)])
+            guard let rtf = ThemeTextAttributes.rtf(rich) else { throw CocoaError(.fileWriteUnknown) }
+            let box = PageTextBox(x: 200, y: 240, width: 320, text: rich.string, rtfData: rtf)
+            var originalPage = source
+            originalPage.textBoxes = [box]
+            controller.load(originalPage)
+            coordinator.render(originalPage, on: view, theme: .dark)
+            guard let object = view.page.textBoxViews[box.id] else { throw CocoaError(.featureUnsupported) }
+            let originalFrame = object.frame
+            let overlay = view.page.selectionView
+            let corner = InkPoint(x: 524, y: 236), narrow = InkPoint(x: 324, y: 250)
+            controller.selection = IOSPageSelection(textBoxes: [box.id], equations: [source.equations[0].id])
+            try require(controller.resizableTextBoxID == nil, "Mixed selections retain movement without resize handles")
+            controller.selection = IOSPageSelection(textBoxes: [box.id])
+            overlay.beginGesture(at: corner)
+            overlay.updateGesture(to: narrow)
+            try require(object.frame.width == 120 && object.frame.height > originalFrame.height &&
+                        controller.content == originalPage && writes == priorWrites, "A live resize wraps text without saving")
+            overlay.cancelTextBoxResize()
+            try require(object.frame == originalFrame && !controller.hasPreview && !controller.history.canUndo,
+                        "Cancelling restores the frame without an undo entry")
+            overlay.beginGesture(at: corner)
+            overlay.updateGesture(to: narrow)
+            view.page.selectionInputAllowed = false
+            overlay.endGesture(at: narrow)
+            try require(object.frame == originalFrame && controller.resizableTextBoxID == nil && writes == priorWrites,
+                        "A page that becomes read-only rejects an in-flight resize")
+            view.page.selectionInputAllowed = true
+            controller.onValidate = { _ in false }
+            overlay.beginGesture(at: corner)
+            overlay.updateGesture(to: narrow)
+            overlay.endGesture(at: narrow)
+            try require(object.frame == originalFrame && writes == priorWrites && !controller.history.canUndo,
+                        "Rejected resize preserves the box and its undo history")
+            controller.onValidate = nil
+            overlay.beginGesture(at: corner)
+            overlay.endGesture(at: corner)
+            try require(writes == priorWrites && !controller.history.canUndo, "A tap on a grip makes no edit")
+            overlay.beginGesture(at: corner)
+            overlay.updateGesture(to: narrow)
+            overlay.endGesture(at: InkPoint(x: 344, y: 255))
+            var resized = originalPage
+            resized.textBoxes[0].width = 140
+            try require(saved == resized && writes == priorWrites + 1, "The final touch sets the width and keeps RTF and ink intact")
+            controller.history.undo()
+            try require(saved == originalPage && object.frame == originalFrame && !controller.history.canUndo, "One undo restores the original width")
+            controller.history.redo()
+            try require(saved == resized, "Redo restores the resized box")
+            overlay.beginGesture(at: InkPoint(x: 196, y: 250))
+            overlay.updateGesture(to: InkPoint(x: 116, y: 270))
+            overlay.endGesture(at: InkPoint(x: 116, y: 270))
+            resized.textBoxes[0].x = 120
+            resized.textBoxes[0].width = 220
+            try require(saved == resized, "Resizing from the left keeps the opposite edge and top fixed")
+            overlay.beginGesture(at: InkPoint(x: 230, y: 250))
+            overlay.updateGesture(to: InkPoint(x: 240, y: 270))
+            overlay.endGesture(at: InkPoint(x: 240, y: 270))
+            resized.textBoxes[0].x += 10
+            resized.textBoxes[0].y += 20
+            try require(saved == resized, "Dragging the center moves a resized box without changing its width")
             return checks
         }
 

@@ -4,13 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 MODE="${1:-release}"
-if [[ "$#" -gt 2 || ! "${2:-storage}" =~ ^(storage|markdown)$ ]]; then
-  echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare] [storage|markdown]" >&2
+if [[ "$#" -gt 2 || ! "${2:-storage}" =~ ^(storage|markdown|resize)$ ]]; then
+  echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare] [storage|markdown|resize]" >&2
   exit 2
 fi
 case "$MODE" in
   debug|release|prepare) ;;
-  *) echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare] [storage|markdown]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/build-storage-qa.sh [debug|release|prepare] [storage|markdown|resize]" >&2; exit 2 ;;
 esac
 NAME="iNotes Storage QA 1"
 IDENTIFIER="io.inotes.qa.workbook-storage1"
@@ -23,6 +23,11 @@ if [[ "${2:-}" == markdown ]]; then
   BUILD="$ROOT/.build/markdown-qa"
   QA_VERSION="2.0.1"
   QA_BUILD="3"
+elif [[ "${2:-}" == resize ]]; then
+  NAME="iNotes Text Box Resize QA 1"
+  IDENTIFIER="io.inotes.qa.textboxresize1"
+  BUILD="$ROOT/.build/resize-qa"
+  QA_VERSION="2.0.1"
 fi
 QA_DIR="$HOME/Library/Application Support/$NAME"
 PKG="$BUILD/source"
@@ -81,7 +86,10 @@ rsync -a --checksum --delete "$STAGE/Sources" "$STAGE/SwiftMath" "$STAGE/Package
 OPTIONS=(--package-path "$PKG" --build-system native --disable-sandbox --cache-path "$BUILD/cache"
   --scratch-path "$BUILD/products" --config-path "$BUILD/config" --security-path "$BUILD/security"
   --triple arm64-apple-macosx14.0 -Xswiftc -DINOTES_STORAGE_QA)
-if [[ "$QA_VERSION" == 2.0.1 ]]; then OPTIONS+=(-Xswiftc -DINOTES_MARKDOWN_QA); fi
+case "${2:-storage}" in
+  markdown) OPTIONS+=(-Xswiftc -DINOTES_MARKDOWN_QA) ;;
+  resize) OPTIONS+=(-Xswiftc -DINOTES_RESIZE_QA) ;;
+esac
 if [[ "$MODE" == prepare ]]; then
   swift build "${OPTIONS[@]}" -c debug --target SwiftMath
   swift scripts/make-icon.swift "$STAGE/iNotes.iconset"

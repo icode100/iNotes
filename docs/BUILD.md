@@ -384,6 +384,18 @@ The iPad target uses Xcode's normal package-resource integration and includes th
 official approximately 7.1 MiB font bundle. Xcode script-sandbox defaults remain
 enabled. No runtime download is needed for mathematical fonts on either platform.
 
+## Local text box resize QA
+
+The resize app has its own bundle ID `io.inotes.qa.textboxresize1` and
+stores test notes in `~/Library/Application Support/iNotes Text Box Resize QA 1`.
+It uses the same toolchain as the Markdown QA app and omits the updater.
+
+```sh
+bash scripts/build-storage-qa.sh release resize
+"dist/iNotes Text Box Resize QA 1.app/Contents/MacOS/iNotes" --smoke-test --editor-test
+"dist/iNotes Text Box Resize QA 1.app/Contents/MacOS/iNotes" --smoke-test --markdown-test
+```
+
 ## Local Markdown QA
 
 Use the same SwiftMath cache and Mac toolchain as the storage QA below.

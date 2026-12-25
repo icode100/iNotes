@@ -95,7 +95,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         didSet {
             inkSelectionStyle?.scheduleRefresh()
             diagramSelectionStyle?.scheduleRefresh()
-            if !selection.diagrams.isEmpty { page?.selectionView.invalidateDividerCursors() }
+            if !selection.diagrams.isEmpty || !selection.textBoxes.isEmpty { page?.selectionView.invalidateResizeCursors() }
         }
     }
     var selection = MacPageSelection() {
@@ -103,8 +103,13 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
             selection = selection.excludingLockedObjects(in: content)
             inkSelectionStyle?.scheduleRefresh()
             diagramSelectionStyle?.scheduleRefresh()
-            if (!selection.diagrams.isEmpty || !oldValue.diagrams.isEmpty) && selection != oldValue {
-                page?.selectionView.invalidateDividerCursors()
+            if selection != oldValue {
+                if !selection.textBoxes.isEmpty || !oldValue.textBoxes.isEmpty {
+                    page?.quickAdd?.hide()
+                    page?.selectionView.invalidateResizeCursors()
+                } else if !selection.diagrams.isEmpty || !oldValue.diagrams.isEmpty {
+                    page?.selectionView.invalidateResizeCursors()
+                }
             }
         }
     }
@@ -342,6 +347,7 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
 
     func selectionBounds() -> CGRect? {
         guard let page else { return nil }
+        if let id = singleSelectedTextBoxID { return page.textBoxViews[id]?.frame }
         let content = transientContent ?? content
         var rectangles: [CGRect] = []
         for stroke in content.strokes where selection.strokes.contains(stroke.id) {
@@ -447,6 +453,41 @@ final class MacPageSelectionController: NSObject, SelectedInkEditing {
         guard selection.images.count == 1, selection.strokes.isEmpty, selection.nativeStrokes.isEmpty,
               selection.textBoxes.isEmpty, selection.equations.isEmpty, selection.diagrams.isEmpty, selection.textRanges.isEmpty else { return nil }
         return selection.images.first
+    }
+
+    var singleSelectedTextBoxID: UUID? {
+        guard let id = selection.textBoxes.first, selection == MacPageSelection(textBoxes: [id]) else { return nil }
+        return id
+    }
+
+    func resizeTextBox(_ id: UUID, in base: PageContent, fromLeft: Bool, by dx: Double, finished: Bool) {
+        guard let page, page.inkView.isInputEnabled, page.activeTool == .select || page.activeTool == .lasso,
+              content == base, singleSelectedTextBoxID == id, let view = page.textBoxViews[id],
+              let index = base.textBoxes.firstIndex(where: { $0.id == id }) else {
+            if hasPreview { cancelPreview() }
+            page?.selectionView.endGesture()
+            return
+        }
+        let box = base.textBoxes[index].resized(fromLeft: fromLeft, by: dx, pageWidth: page.bounds.width)
+        guard box != base.textBoxes[index] else {
+            if hasPreview { cancelPreview() }
+            return
+        }
+        // Measure just this editor during the drag. This avoids laying out the
+        // page body, decoding ink or reconfiguring every other object per event.
+        view.previewResize(box, paper: page.paperView.paper)
+        var value = base
+        value.textBoxes[index] = box
+        if finished {
+            value.diagrams = projectedDiagrams(in: value, changedDiagrams: [], changedObjects: [.textBox: [id]])
+            commit(value, previous: base, action: "Resize Text Box")
+        } else {
+            transientContent = value
+            if value.diagrams.contains(where: \.hasExternalAttachment) {
+                page.diagramView.diagrams = projectedDiagrams(in: value)
+            }
+            if view.frame.maxY > page.bounds.height { page.resizePaperToContent() }
+        }
     }
 
     /// Resize only the image; annotations remain independent page content.
@@ -857,6 +898,13 @@ final class MacPageSelectionView: NSView {
     private var start: InkPoint?
     private var moving = false
     private var resizingImageID: UUID?
+    private struct TextBoxEdge {
+        let id: UUID
+        let fromLeft: Bool
+        let hitRect: CGRect
+        let grip: CGRect
+    }
+    private var resizingTextBox: TextBoxEdge?
     private var resizingDiagramID: UUID?
     private var reconnectingDiagram: (id: UUID, starting: Bool)?
     private struct TableDivider {
@@ -882,16 +930,46 @@ final class MacPageSelectionView: NSView {
         super.init(frame: frame)
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityLabel("Shared page selection")
-        setAccessibilityHelp("Drag a rectangle or lasso around text, images and handwriting, then drag the selection to move it. Drag the lower-right handle of a selected image, shape or table to resize it, or an arrow endpoint to reconnect it. In Select, drag a selected table's internal divider to resize adjacent rows or columns. Double-click a shape label or table cell to edit its text. Copy, cut, paste, delete and undo work on the whole selection.")
+        setAccessibilityHelp("Drag a rectangle or lasso around text, images and handwriting, then drag the selection to move it. Drag either side or any corner of a selected text box to change its width and wrap the text. Drag the lower-right handle of a selected image, shape or table to resize it, or an arrow endpoint to reconnect it. In Select, drag a selected table's internal divider to resize adjacent rows or columns. Double-click a shape label or table cell to edit its text. Copy, cut, paste, delete and undo work on the whole selection.")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     override func resetCursorRects() {
         guard let tool = controller?.page?.activeTool, tool.usesSelectionOverlay else { return }
         addCursorRect(bounds, cursor: tool == .select ? .arrow : .crosshair)
         for divider in tableDividers() { addCursorRect(divider.hitRect, cursor: divider.cursor) }
+        for edge in textBoxEdges() { addCursorRect(edge.hitRect, cursor: .resizeLeftRight) }
     }
 
-    func invalidateDividerCursors() { window?.invalidateCursorRects(for: self) }
+    func invalidateResizeCursors() { window?.invalidateCursorRects(for: self) }
+
+    private func textBoxEdges() -> [TextBoxEdge] {
+        guard let controller, let page = controller.page, page.inkView.isInputEnabled,
+              page.activeTool == .select || page.activeTool == .lasso,
+              let id = controller.singleSelectedTextBoxID, let frame = page.textBoxViews[id]?.frame else { return [] }
+        let zoom = max(0.25, page.enclosingScrollView?.magnification ?? 1)
+        let border = frame.insetBy(dx: -5, dy: -5)
+        // Reach the corner dots and the box itself, even at a paper boundary.
+        // Keep the middle draggable when a narrow box is viewed at low zoom.
+        let inner = min(5 / zoom, frame.width / 4)
+        let outer = 6 / zoom
+        let height = min(16 / zoom, border.height * 0.5)
+        let radius = 2 / zoom
+        return [true, false].map { left in
+            let x = left ? border.minX : border.maxX
+            let gripX = min(max(x, radius), bounds.width - radius)
+            let grip = CGRect(x: gripX - radius, y: border.midY - height / 2, width: radius * 2, height: height)
+            let hit = CGRect(x: left ? x - outer : frame.maxX - inner, y: border.minY - outer,
+                             width: outer + 5 + inner, height: border.height + 2 * outer)
+            return TextBoxEdge(id: id, fromLeft: left, hitRect: hit, grip: grip)
+        }
+    }
+
+    func resizeCursor(at point: CGPoint) -> NSCursor? {
+        if resizingTextBox != nil || textBoxEdges().contains(where: { $0.hitRect.contains(point) }) {
+            return .resizeLeftRight
+        }
+        return tableDividerCursor(at: point)
+    }
 
     private func tableDividers() -> [TableDivider] {
         guard let controller, let page = controller.page, page.activeTool == .select, page.inkView.isInputEnabled,
@@ -980,6 +1058,14 @@ final class MacPageSelectionView: NSView {
         window?.makeFirstResponder(self)
         start = point; before = controller.content; moveBase = nil; lastPreview = nil
         resizingImageID = nil; resizingDiagramID = nil; reconnectingDiagram = nil; creatingDiagramID = nil; resizingDivider = nil
+        if !event.modifierFlags.contains(.shift),
+           let edge = textBoxEdges().first(where: { $0.hitRect.contains(CGPoint(x: point.x, y: point.y)) }) {
+            resizingTextBox = edge
+            moving = false
+            polygon = []
+            controller.page?.quickAdd?.hide()
+            return
+        }
         if let id = controller.singleSelectedDiagramID,
            let diagrams = controller.page?.diagramView.diagrams, let diagram = diagrams.first(where: { $0.id == id }) {
             if diagram.kind == .connector {
@@ -1027,7 +1113,9 @@ final class MacPageSelectionView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let start, let controller, controller.page?.activeTool != .textBox else { return }
         let point = pagePoint(event)
-        if let divider = resizingDivider, let before {
+        if let edge = resizingTextBox, let before {
+            controller.resizeTextBox(edge.id, in: before, fromLeft: edge.fromLeft, by: point.x - start.x, finished: false)
+        } else if let divider = resizingDivider, let before {
             guard controller.page?.activeTool == .select, controller.page?.inkView.isInputEnabled == true,
                   controller.content == before, controller.singleSelectedDiagramID == divider.tableID else { return }
             let value = resizeDivider(divider, in: before, from: start, to: point)
@@ -1069,6 +1157,9 @@ final class MacPageSelectionView: NSView {
         let end = pagePoint(event)
         if controller.page?.activeTool == .textBox {
             controller.insertTextBox(at: end)
+        } else if let edge = resizingTextBox, let before {
+            controller.resizeTextBox(edge.id, in: before, fromLeft: edge.fromLeft, by: end.x - start.x, finished: true)
+            invalidateResizeCursors()
         } else if let divider = resizingDivider {
             if let before, lastPreview != nil, controller.content == before,
                controller.page?.activeTool == .select, controller.page?.inkView.isInputEnabled == true,
@@ -1077,7 +1168,7 @@ final class MacPageSelectionView: NSView {
                 controller.commit(value, previous: before, action: divider.axis == .column ? "Resize Table Column" : "Resize Table Row")
             } else if controller.hasPreview { controller.cancelPreview() }
             resizingDivider = nil
-            invalidateDividerCursors()
+            invalidateResizeCursors()
         } else if let id = creatingDiagramID, let before {
             let value = controller.diagramCandidate(from: start, to: end, id: id, base: before)
             if controller.commit(value, previous: before, action: "Insert Diagram") {
@@ -1137,6 +1228,10 @@ final class MacPageSelectionView: NSView {
             }
         }
         NSColor.controlAccentColor.setFill()
+        for edge in textBoxEdges() {
+            let radius = min(edge.grip.width, edge.grip.height) / 2
+            NSBezierPath(roundedRect: edge.grip, xRadius: radius, yRadius: radius).fill()
+        }
         for divider in tableDividers() {
             let radius = min(divider.grip.width, divider.grip.height) / 2
             NSBezierPath(roundedRect: divider.grip, xRadius: radius, yRadius: radius).fill()
@@ -1162,6 +1257,7 @@ final class MacPageSelectionView: NSView {
         lastPreview = nil
         polygon = []
         moving = false
+        resizingTextBox = nil
         resizingImageID = nil
         resizingDiagramID = nil
         reconnectingDiagram = nil

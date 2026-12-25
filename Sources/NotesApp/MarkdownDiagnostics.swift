@@ -39,6 +39,7 @@ enum MarkdownDiagnostics {
         try checkLiveMath(check: check)
         try checkEquationTyping(check: check)
         try checkCodeBlockDrawing(check: check)
+        try checkBoxReflow(check: check)
 
         // Code uses temporary colors and a live monospaced font. Neither
         // should replace the user's formatting in the saved rich text.
@@ -365,6 +366,31 @@ enum MarkdownDiagnostics {
                           "\(context) font after closing a typed fence")
             }
             withExtendedLifetime((coordinator, box)) {}
+        }
+    }
+
+    private static func checkBoxReflow(check: (Bool, String) throws -> Void) throws {
+        let source = "`A long line of monospace text wraps without adding line breaks.`\n```swift\nlet value = a + b\n```\n$$x^2+y^2=z^2$$"
+        for paper in [InkPaper.dotted, .ruled] {
+            let box = PageTextBox(width: 600, text: source)
+            let view = MacPageTextBoxView(frame: .zero)
+            var edits = 0
+            view.configure(box, theme: .dark, paper: paper, editable: false, onChange: { _, _ in edits += 1 })
+            let wide = view.frame
+            let narrow = box.resized(fromLeft: false, by: -440, pageWidth: 800)
+            view.previewResize(narrow, paper: paper)
+            let editor = view.editor
+            guard let block = MarkdownPresentation.blockRects(in: editor).first,
+                  let formula = editor.mathLayout.placements(in: editor).first else {
+                throw LibraryError.invalidData("Resizing lost the code block or equation.")
+            }
+            try check(view.frame.height > wide.height && block.width == narrow.width,
+                      "a narrow box wraps inline code and adjusts the code background")
+            try check(formula.frame.maxX <= editor.bounds.maxX && formula.frame.maxY <= editor.bounds.maxY,
+                      "the formula fits the reflowed text box (\(paper) formula \(formula.frame), editor \(editor.bounds), box \(view.frame), origin \(editor.textContainerOrigin))")
+            view.previewResize(box, paper: paper)
+            try check(view.frame == wide && editor.string == source && edits == 0,
+                      "widening restores Markdown layout with no edits to the source")
         }
     }
 

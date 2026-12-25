@@ -156,7 +156,9 @@ final class MacDiagramQuickAdd: NSObject {
             return
         }
         let visible = page.visibleRect
-        let size = 24 / zoom, gap = 4 / zoom
+        // Leave the selected box's side grip and its hit area free.
+        let resizingBox = hit.kind == .textBox && controller.singleSelectedTextBoxID == hit.id
+        let size = 24 / zoom, gap = resizingBox ? 5 + 10 / zoom : 4 / zoom
         let groupWidth = locked == nil ? size : size * 2 + gap
         guard visible.width >= groupWidth, visible.height >= size, let rect = hit.frame(on: page) else { hide(); return }
         // Use an actual side port (including a triangle's inset ports). For a

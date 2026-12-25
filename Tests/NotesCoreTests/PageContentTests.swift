@@ -5,6 +5,44 @@ import Foundation
 @testable import NotesCore
 
 final class PageContentTests: XCTestCase {
+    func testResizingTextBoxPinsOppositeEdgeAndPreservesSource() throws {
+        let box = PageTextBox(x: 105.5, y: 88.25, width: 340.5, text: "नमस्ते **note**\n`x`",
+                              rtfData: Data(#"{\rtf1 Sample}"#.utf8))
+        let narrower = box.resized(fromLeft: true, by: 80.5, pageWidth: 800)
+        var expected = box
+        expected.x = 186
+        expected.width = 260
+        XCTAssertEqual(narrower, expected)
+        let wider = narrower.resized(fromLeft: false, by: 200, pageWidth: 800)
+        expected.width = 460
+        XCTAssertEqual(wider, expected)
+        var library = NoteLibrary.sample()
+        var sheet = library.nodes.first { $0.kind == .sheet }!
+        sheet.textBoxes = [wider]
+        try library.update(sheet)
+        let restored = try LibraryArchive.decode(LibraryArchive.encode(library))
+        XCTAssertEqual(restored.node(id: sheet.id)?.textBoxes, [expected])
+    }
+
+    func testTextBoxResizeLimitsAndInvalidInput() {
+        let box = PageTextBox(x: 100, width: 300)
+        let left = box.resized(fromLeft: true, by: -999, pageWidth: 700)
+        XCTAssertEqual(left.x, 0)
+        XCTAssertEqual(left.width, 400)
+        XCTAssertEqual(box.resized(fromLeft: false, by: 999, pageWidth: 700).width, 600)
+        XCTAssertEqual(box.resized(fromLeft: false, by: 99_999, pageWidth: 50_000).width, 10_000)
+        for edge in [false, true] {
+            let small = box.resized(fromLeft: edge, by: edge ? 999 : -999, pageWidth: 700)
+            XCTAssertEqual(small.width, 20)
+            XCTAssertEqual(small.x, edge ? 380 : 100)
+            for delta in [0, Double.nan, .infinity, -.infinity] {
+                XCTAssertEqual(box.resized(fromLeft: edge, by: delta, pageWidth: 700), box)
+            }
+            XCTAssertEqual(box.resized(fromLeft: edge, by: 10, pageWidth: .nan), box)
+            XCTAssertEqual(box.resized(fromLeft: edge, by: 10, pageWidth: 0), box)
+        }
+    }
+
     func testMixedPageArchiveRoundTripAndSearch() throws {
         var library = NoteLibrary.sample()
         var sheet = library.nodes.first { $0.kind == .sheet }!

@@ -864,7 +864,7 @@ final class UnifiedMacPageView: NSView {
         // not through its sibling ink view.
         if isInPaperGutter(at: event.locationInWindow) { NSCursor.arrow.set(); return }
         let point = selectionView.convert(event.locationInWindow, from: nil)
-        if activeTool == .select, let cursor = selectionView.tableDividerCursor(at: point) { cursor.set() }
+        if let cursor = selectionView.resizeCursor(at: point) { cursor.set() }
         else if let cursor = activePageCursor { cursor.set() }
         else { super.cursorUpdate(with: event) }
     }
@@ -1012,8 +1012,7 @@ final class UnifiedMacPageView: NSView {
               visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
         if isInPaperGutter(at: window.mouseLocationOutsideOfEventStream) { NSCursor.arrow.set(); return }
         let point = selectionView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let dividerCursor = activeTool == .select ? selectionView.tableDividerCursor(at: point) : nil
-        (dividerCursor ?? activePageCursor ?? .iBeam).set()
+        (selectionView.resizeCursor(at: point) ?? activePageCursor ?? .iBeam).set()
     }
 
     @discardableResult

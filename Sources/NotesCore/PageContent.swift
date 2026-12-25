@@ -109,6 +109,7 @@ public enum PageImageLimits {
 
 /// A movable rich-text container on the same paper as handwriting.
 public struct PageTextBox: Identifiable, Codable, Equatable, Sendable {
+    static let widthRange = 20.0...10_000.0
     public var id: UUID
     public var x: Double
     public var y: Double
@@ -125,10 +126,30 @@ public struct PageTextBox: Identifiable, Codable, Equatable, Sendable {
     /// Anchor a new box at the click or tap, narrowing it at the right edge of the paper.
     public init(at point: InkPoint, pageWidth: Double) {
         self.init()
-        let minimumWidth = 20.0
+        let minimumWidth = Self.widthRange.lowerBound
         x = max(0, min(point.x, pageWidth - minimumWidth, InkGeometryLimits.maximumCoordinate))
         y = max(0, min(point.y, InkGeometryLimits.maximumCoordinate))
         width = max(minimumWidth, min(width, pageWidth - x))
+    }
+
+    /// Apply a horizontal drag to the original box. Height comes from native
+    /// text layout, so a resize never rewrites the text, RTF or line breaks.
+    public func resized(fromLeft: Bool, by deltaX: Double, pageWidth: Double) -> Self {
+        guard deltaX.isFinite, deltaX != 0, pageWidth.isFinite,
+              (0...InkGeometryLimits.maximumCoordinate).contains(x),
+              Self.widthRange.contains(width) else { return self }
+        let right = x + width
+        let available = fromLeft ? right : pageWidth - x
+        let minimum = Self.widthRange.lowerBound
+        guard available >= minimum, !fromLeft || right <= pageWidth else { return self }
+        let proposal = width + (fromLeft ? -deltaX : deltaX)
+        let newWidth = min(available, Self.widthRange.upperBound, max(minimum, proposal))
+        guard newWidth != width else { return self }
+        var result = self
+        result.width = newWidth
+        if fromLeft { result.x = right - newWidth }
+        guard result.x <= InkGeometryLimits.maximumCoordinate else { return self }
+        return result
     }
 }
 

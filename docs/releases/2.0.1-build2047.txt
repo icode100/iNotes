@@ -1,0 +1,5 @@
+What’s new in iNotes 2.0.1 (build 2047)
+
+• Choose Select, click a text box and drag either side or any corner to change its width. Drag inside to move it.
+• Text wraps as you drag. The box grows or shrinks to fit, keeping your fonts, line breaks and formatting.
+• Attached arrows follow the box. Undo restores the previous layout in one step.

@@ -1,5 +1,33 @@
 # Validation
 
+## Text Box Resize QA 1, 25 December 2026
+
+The local Mac used macOS 27.3 (26C62) and Command Line Tools. The
+standalone runner passed all 206 core tests, including the resize bounds
+and archive round-trip. The isolated app uses its own library and the
+Swift retention planner and omits Sparkle.
+
+The first native drag checks passed. A subsequent Markdown test found
+that the final equation on ruled paper extended to y=287 in a box with
+height 285 after narrowing from 600 to 160 points. The height calculation
+now includes the last line fragment for typeset math. The unchanged
+containment check then passed on dotted and ruled paper.
+
+The optimized QA app (50,585,256 bytes) passed 13 font, 38 typing and
+220 Markdown presentation checks. It passed 1,565 editor checks including
+551 diagram checks, 32 equation, 11 shortcut, 12 ruled-text, 2,455 workspace
+and 33 PDF/ZIP checks. Both large-workbook paste and recovery cases passed.
+The executable SHA-256 was
+`e19f5b514a03fb3d51b23ed6b1ebe68dd4c5c8f89af9d93a929b04386144ca63`.
+
+The Mac tests used synthetic mouse events, native text layout and a
+disposable store. They exercised both sides and all corners, moving after
+resizing, changed line counts, attached arrows, Quick Add hit testing,
+unchanged RTF, final mouse-up coordinates, Escape, rejected edits, undo,
+redo and reopening. For manual QA, try a long text box in Select and
+Lasso, then narrow and widen it and drag its center. The automated runs
+do not establish physical input or a manual QA result.
+
 ## iNotes 2.0.1 build 2046, 19 December 2026
 
 ### Hosted candidates and local installer checks

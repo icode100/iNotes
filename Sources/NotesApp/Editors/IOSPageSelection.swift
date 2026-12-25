@@ -78,6 +78,14 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
     var hasPreview: Bool { transientContent != nil }
     private(set) var selectionIsTemporary = false
 
+    var resizableTextBoxID: UUID? {
+        guard let page, page.selectionEnabled, page.selectionInputAllowed, page.isUserInteractionEnabled,
+              content.images.isEmpty, content.diagrams.isEmpty, selection.textBoxes.count == 1,
+              selection.strokes.isEmpty, selection.nativeStrokes.isEmpty, selection.equations.isEmpty,
+              selection.textRanges.isEmpty else { return nil }
+        return selection.textBoxes.first
+    }
+
     override init() {
         super.init()
         history.groupsByEvent = false
@@ -178,6 +186,7 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
 
     func selectionBounds() -> CGRect? {
         guard let page else { return nil }
+        if let id = resizableTextBoxID { return page.textBoxViews[id]?.frame }
         let content = transientContent ?? content
         var rectangles: [CGRect] = []
         for stroke in content.strokes where selection.strokes.contains(stroke.id) {
@@ -248,6 +257,29 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
 
     func preview(_ value: PageContent) { transientContent = value; onRender?(value) }
 
+    func resizeTextBox(_ id: UUID, in base: PageContent, fromLeft: Bool, by dx: Double, finished: Bool) {
+        guard resizableTextBoxID == id, content == base,
+              let index = base.textBoxes.firstIndex(where: { $0.id == id }),
+              let view = page?.textBoxViews[id] else {
+            if hasPreview { cancelPreview() }
+            return
+        }
+        let box = base.textBoxes[index].resized(fromLeft: fromLeft, by: dx, pageWidth: Double(paperWidth))
+        guard box != base.textBoxes[index] else {
+            if hasPreview { cancelPreview() }
+            return
+        }
+        var value = base
+        value.textBoxes[index] = box
+        if finished {
+            commit(value, previous: base, action: "Resize Text Box")
+        } else {
+            // Only the box needs layout while tracking. Avoid reloading the body and ink on each touch.
+            transientContent = value
+            view.resize(preview: box)
+        }
+    }
+
     func cancelPreview() { transientContent = nil; onRender?(content); page?.selectionView.setNeedsDisplay() }
 
     @discardableResult
@@ -281,6 +313,7 @@ final class IOSPageSelectionController: NSObject, SelectedInkEditing {
 
     func perform(_ command: PageSelectionCommand) {
         guard content.images.isEmpty, content.diagrams.isEmpty, let page, page.isUserInteractionEnabled else { return }
+        page.selectionView.cancelTextBoxResize()
         if command == .selectAll {
             guard page.prepareForPageSelection?() ?? true else { return }
             page.endEditing(true)
@@ -549,6 +582,9 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
     private var moveSelection = IOSPageSelection()
     private var lastPreview: PageContent?
     private var beforeSelection: IOSPageSelection?
+    private var resizingBox: (id: UUID, fromLeft: Bool)?
+
+    private var zoom: CGFloat { max(0.01, (controller?.page?.superview as? UIScrollView)?.zoomScale ?? 1) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -557,7 +593,7 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
         isMultipleTouchEnabled = true
         addInteraction(UIContextMenuInteraction(delegate: self))
         accessibilityLabel = "Select text, handwriting, and equations on this page"
-        accessibilityHint = "Drag to select. Drag a selected group to move it. Use two fingers to scroll."
+        accessibilityHint = "Drag to select. Drag inside a selection to move it. Drag either side of a selected text box to wrap its text to a new width. Use two fingers to scroll."
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     override var canBecomeFirstResponder: Bool { true }
@@ -575,11 +611,28 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
               let touch = touches.first, let controller else { cancelGesture(); return }
         controller.page?.endEditing(true)
         becomeFirstResponder()
-        let point = pagePoint(touch)
+        beginGesture(at: pagePoint(touch))
+    }
+
+    func beginGesture(at point: InkPoint) {
+        guard let controller, let page = controller.page, page.selectionEnabled, page.selectionInputAllowed,
+              page.isUserInteractionEnabled else { return }
         start = point
         before = controller.content
         beforeSelection = controller.selection
-        if let bounds = controller.selectionBounds(), bounds.insetBy(dx: -8, dy: -8).contains(CGPoint(x: point.x, y: point.y)) {
+        let bounds = controller.selectionBounds()
+        if let id = controller.resizableTextBoxID, let frame = bounds {
+            let outline = frame.insetBy(dx: -4, dy: -4).intersection(self.bounds)
+            let location = CGPoint(x: point.x, y: point.y)
+            let reach = 18 / zoom
+            // Preserve a movable center even on a narrow box at low zoom.
+            if !outline.isEmpty, outline.insetBy(dx: -reach, dy: -reach).contains(location),
+               abs(location.x - outline.midX) >= max(outline.width / 4, outline.width / 2 - reach) {
+                resizingBox = (id, location.x < outline.midX)
+                return
+            }
+        }
+        if let bounds, bounds.insetBy(dx: -8, dy: -8).contains(CGPoint(x: point.x, y: point.y)) {
             let promoted = controller.promotedContent()
             moveBase = promoted.0; moveSelection = promoted.1
             controller.selection = promoted.1
@@ -591,9 +644,15 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first, let start, let controller else { return }
-        let point = pagePoint(touch)
-        if let moveBase {
+        guard let touch = touches.first else { return }
+        updateGesture(to: pagePoint(touch))
+    }
+
+    func updateGesture(to point: InkPoint) {
+        guard let start, let controller else { return }
+        if let resizingBox, let before {
+            controller.resizeTextBox(resizingBox.id, in: before, fromLeft: resizingBox.fromLeft, by: point.x - start.x, finished: false)
+        } else if let moveBase {
             let value = controller.translated(moveBase, selection: moveSelection, dx: point.x - start.x, dy: point.y - start.y)
             lastPreview = value
             controller.preview(value)
@@ -604,9 +663,15 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first, let start, let controller else { cancelGesture(); return }
-        let point = pagePoint(touch)
-        if moveBase != nil, let lastPreview, let before {
+        guard let touch = touches.first else { cancelGesture(); return }
+        endGesture(at: pagePoint(touch))
+    }
+
+    func endGesture(at point: InkPoint) {
+        guard let start, let controller else { cancelGesture(); return }
+        if let resizingBox, let before {
+            controller.resizeTextBox(resizingBox.id, in: before, fromLeft: resizingBox.fromLeft, by: point.x - start.x, finished: true)
+        } else if moveBase != nil, let lastPreview, let before {
             controller.commit(lastPreview, previous: before, action: "Move Selection")
         } else if hypot(point.x - start.x, point.y - start.y) < 4 {
             controller.select(at: point)
@@ -620,11 +685,16 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancelGesture() }
-    private func cancelGesture() {
-        if let beforeSelection { controller?.selection = beforeSelection }
-        controller?.cancelPreview(); resetGesture(); setNeedsDisplay()
+    func cancelTextBoxResize() {
+        if resizingBox != nil { cancelGesture() }
     }
-    private func resetGesture() { start = nil; before = nil; moveBase = nil; lastPreview = nil; beforeSelection = nil; polygon = [] }
+    private func cancelGesture() {
+        if resizingBox == nil, let beforeSelection { controller?.selection = beforeSelection }
+        if controller?.hasPreview == true { controller?.cancelPreview() }
+        resetGesture()
+        setNeedsDisplay()
+    }
+    private func resetGesture() { start = nil; before = nil; moveBase = nil; lastPreview = nil; beforeSelection = nil; resizingBox = nil; polygon = [] }
     private func pagePoint(_ touch: UITouch) -> InkPoint { let p = touch.location(in: self); return InkPoint(x: p.x, y: p.y) }
 
     override func draw(_ rect: CGRect) {
@@ -636,6 +706,16 @@ final class IOSPageSelectionView: UIView, UIContextMenuInteractionDelegate {
             context.setFillColor(UIColor.systemBlue.withAlphaComponent(0.08).cgColor)
             context.fill(bounds.insetBy(dx: -4, dy: -4))
             context.stroke(bounds.insetBy(dx: -4, dy: -4))
+            let outline = bounds.insetBy(dx: -4, dy: -4).intersection(self.bounds)
+            if controller?.resizableTextBoxID != nil, !outline.isEmpty {
+                let radius = min(5 / zoom, outline.width / 6, outline.height / 5)
+                context.setFillColor(UIColor.systemBlue.cgColor)
+                for x in [outline.minX, outline.maxX] {
+                    for y in [outline.minY, outline.midY, outline.maxY] {
+                        context.fillEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
+                    }
+                }
+            }
         }
         if let first = polygon.first {
             context.move(to: CGPoint(x: first.x, y: first.y))
@@ -724,8 +804,10 @@ final class IOSTextBoxView: UIView {
     }
 
     func persistNativeUndo() { richText.textViewDidChange(editor) }
-    func resize() {
+    func resize(preview: PageTextBox? = nil) {
+        let box = preview ?? self.box
         let width = CGFloat(max(20, min(10_000, box.width)))
+        if editor.bounds.width != width { editor.frame.size.width = width }
         let height = max(32, editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         frame = CGRect(x: box.x, y: box.y, width: width, height: height)
         editor.frame = bounds

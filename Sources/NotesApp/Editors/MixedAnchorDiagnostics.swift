@@ -199,6 +199,106 @@ enum MixedAnchorDiagnostics {
                   "manually dragging an automatic endpoint pins only that side")
         controller.history.undo(); passive()
         try verifyAutomatic(try saved(), start: .right, end: .left)
+
+        // Reuse the just-typed rich text and all three connected arrows. The
+        // mouse-up position intentionally differs from the last drag sample.
+        let beforeResize = try saved()
+        guard let original = beforeResize.textBoxes.first(where: { $0.id == box.id }), original.rtfData != nil,
+              let layout = nativeBox.editor.layoutManager, let container = nativeBox.editor.textContainer else {
+            throw DiagramDiagnostics.Failure(description: "Missing native rich-text resize fixture")
+        }
+        let frame = nativeBox.frame, grips = frame.insetBy(dx: -5, dy: -5)
+        layout.ensureLayout(for: container)
+        let originalHeight = layout.usedRect(for: container).height
+        let selected = MacPageSelection(textBoxes: [box.id])
+        controller.selection = selected
+        controller.history.removeAllActions()
+        let bottomRight = InkPoint(x: grips.maxX, y: grips.maxY)
+        let narrow = InkPoint(x: bottomRight.x - 88, y: bottomRight.y + 30)
+        try drag(bottomRight, narrow)
+        layout.ensureLayout(for: container)
+        try check(controller.hasPreview && (try saved()) == beforeResize && !controller.history.canUndo
+            && abs(nativeBox.frame.width - (frame.width - 88)) < 1e-6 && nativeBox.frame.height > frame.height
+            && layout.usedRect(for: container).height > originalHeight && controller.selectionBounds() == nativeBox.frame,
+            "narrowing previews real extra TextKit lines and updates the selection without saving")
+        try verifyPorts("side and bottom arrows follow reflow during a text-box drag")
+        try finish(InkPoint(x: bottomRight.x - 102, y: narrow.y))
+        let resized = try saved()
+        guard let smaller = resized.textBoxes.first(where: { $0.id == box.id }) else {
+            throw DiagramDiagnostics.Failure(description: "Missing resized text box")
+        }
+        var expected = original
+        expected.width = smaller.width
+        let narrowFrame = nativeBox.frame
+        try check(smaller == expected && abs(smaller.width - (original.width - 102)) < 1e-6
+            && abs(narrowFrame.width - smaller.width) < 1e-6 && nativeBox.editor.string == original.text
+            && controller.selection == selected && !controller.hasPreview,
+            "release preserves the anchor, ID, exact RTF and selection while applying the final width")
+        try check(matches(resized.diagrams.first(where: { $0.id == second.id })?.start,
+                          PageDiagramGeometry.anchorPoint(in: narrowFrame, side: .bottom)),
+                  "the stored bottom end uses the new text height")
+        try verifyPorts("committed arrows follow the resized box")
+        try check(store.flush() && (try WorkbookRepository(url: store.libraryURL).load())?.node(id: sheetID)?.pageContent == resized,
+                  "reopen the resized box, its rich text and all arrow attachments")
+        controller.history.undo(); passive()
+        try check(try saved() == beforeResize && nativeBox.frame == frame && !controller.history.canUndo,
+                  "one undo restores the whole page and original text wrapping")
+        controller.history.redo(); passive()
+        try check(try saved() == resized && nativeBox.frame == narrowFrame, "redo restores the exact resized layout")
+
+        tool(.lasso); passive()
+        controller.selection = selected
+        let topLeft = InkPoint(x: narrowFrame.minX - 5, y: narrowFrame.minY - 5)
+        let wider = InkPoint(x: topLeft.x - 150, y: topLeft.y - 45)
+        try drag(topLeft, wider)
+        try finish(wider)
+        let widened = try saved()
+        try check(abs(nativeBox.frame.minX - (frame.minX - 150)) < 1e-6 && nativeBox.frame.minY == frame.minY
+            && abs(nativeBox.frame.maxX - narrowFrame.maxX) < 1e-6 && nativeBox.frame.height < narrowFrame.height
+            && widened.textBoxes.first(where: { $0.id == box.id })?.rtfData == original.rtfData,
+            "the left grip widens in Lasso while the right edge stays put and the text unwraps")
+        try verifyPorts("arrows follow a moving left edge and shorter text")
+        tool(.select); passive()
+        controller.history.removeAllActions()
+        let wideFrame = nativeBox.frame, edges = wideFrame.insetBy(dx: -5, dy: -5)
+        let boundaries: [(InkPoint, Double, Double)] = [
+            (InkPoint(x: edges.minX, y: edges.maxY), -100.0, wideFrame.maxX),
+            (InkPoint(x: edges.maxX, y: edges.minY), page.bounds.width + 100, page.bounds.width - wideFrame.minX),
+            (InkPoint(x: edges.minX, y: edges.midY), edges.maxX + 100, 20.0)
+        ]
+        for (from, toX, expectedWidth) in boundaries {
+            controller.selection = selected
+            try drag(from, InkPoint(x: toX, y: from.y))
+            try check(abs(nativeBox.frame.width - expectedWidth) < 1e-6, "grips respect both paper edges and minimum width")
+            page.selectionView.cancelOperation(nil)
+            try check(try saved() == widened && nativeBox.frame == wideFrame && !controller.hasPreview && !controller.history.canUndo,
+                      "Escape restores the wider layout without an undo entry")
+        }
+        controller.selection = selected
+        let edge = InkPoint(x: edges.maxX, y: edges.midY)
+        let inward = InkPoint(x: edge.x - 80, y: edge.y)
+        try drag(edge, inward)
+        try check(nativeBox.frame.width < wideFrame.width, "the right side grip also starts a resize")
+        try finish(edge)
+        try check(try saved() == widened && !controller.history.canUndo && nativeBox.frame == wideFrame,
+                  "returning to the starting width is a no-op")
+        try drag(edge, inward)
+        let validation = controller.onValidate
+        controller.onValidate = { _ in false }
+        page.selectionView.mouseUp(with: try event(.leftMouseUp, inward))
+        controller.onValidate = validation
+        try check(try saved() == widened && !controller.history.canUndo && !controller.hasPreview
+            && nativeBox.frame == wideFrame && controller.selection == selected,
+            "a rejected resize restores wrapping, selection and history")
+        try verifyPorts("a rejected resize restores connector geometry")
+        let middle = InkPoint(x: wideFrame.midX, y: wideFrame.midY)
+        let destination = InkPoint(x: middle.x + 12, y: middle.y + 25)
+        try drag(middle, destination)
+        try finish(destination)
+        try check(abs(nativeBox.frame.minX - (wideFrame.minX + 12)) < 1e-6
+            && abs(nativeBox.frame.minY - (wideFrame.minY + 25)) < 1e-6 && nativeBox.frame.size == wideFrame.size,
+            "dragging inside a resized box still moves it")
+        try verifyPorts("connected arrows follow a move after resizing")
         return checks
     }
 
