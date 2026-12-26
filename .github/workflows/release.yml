@@ -22,48 +22,71 @@ concurrency:
   group: inotes-release
   cancel-in-progress: false
 jobs:
+  verify-source:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+    steps:
+      - name: Require an owner request and a tested main commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD_VERSION: ${{ inputs.version }}
+          REBUILD_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != icode100/iNotes || "$GITHUB_REPOSITORY_ID" != 1440693322 ||
+                "$GITHUB_ACTOR_ID" != 121373392 || "$GITHUB_TRIGGERING_ACTOR" != icode100 ||
+                "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo 'Only the iNotes owner can start a new release. Do not rerun old builds.' >&2
+            exit 2
+          fi
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/tags/v*) tag="${GITHUB_REF#refs/tags/}" ;;
+            workflow_dispatch:refs/heads/main)
+              if [[ "$GITHUB_SHA" != "$REBUILD_COMMIT" ]]; then
+                echo 'The branch no longer matches the reviewed source commit.' >&2
+                exit 2
+              fi
+              tag="v$REBUILD_VERSION" ;;
+            *) echo 'Use a release tag or dispatch a rebuild from main.' >&2; exit 2 ;;
+          esac
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Release tags must use vX.Y.Z.' >&2
+            exit 2
+          fi
+          repo="repos/$GITHUB_REPOSITORY"
+          main_sha="$(gh api "$repo/git/ref/heads/main" --jq .object.sha)"
+          result="$(gh api "$repo/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')"
+          if [[ "$main_sha" != "$GITHUB_SHA" || "$result" != success ]]; then
+            echo 'Release the current main commit after its Native checks pass.' >&2
+            exit 2
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: verify-source
+    # A rerun of just this job could otherwise reuse a previous preflight.
+    if: github.run_attempt == '1' && github.triggering_actor == 'icode100'
+    environment: release
     runs-on: macos-26
     env:
       INOTES_REQUIRE_RUST: '1'
+      RELEASE_TAG: ${{ needs.verify-source.outputs.tag }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validate tag and release key
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          REBUILD_VERSION: ${{ inputs.version }}
-          REBUILD_COMMIT: ${{ inputs.source_commit }}
+      - name: Set version and build number
         run: |
           set -euo pipefail
-          release_tag="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]; then
-            release_tag="v$REBUILD_VERSION"
-            if [[ "$GITHUB_SHA" != "$REBUILD_COMMIT" ]]; then
-              echo 'The selected branch no longer matches the reviewed source commit.' >&2
-              exit 2
-            fi
-            if [[ "$GITHUB_RUN_ATTEMPT" != '1' ]]; then
-              echo 'Start a new rebuild run to obtain a new build number; do not rerun an updated binary.' >&2
-              exit 2
-            fi
-          fi
-          if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Release tags must use vX.Y.Z.' >&2
-            exit 2
-          fi
-          if [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
-            echo 'Configure SPARKLE_PRIVATE_KEY with the existing project seed before releasing.' >&2
-            exit 2
-          fi
-          umask 077
-          printf '%s\n' "$SPARKLE_PRIVATE_KEY" > "$RUNNER_TEMP/inotes-update-key"
-          printf 'UPDATE_PRIVATE_KEY_FILE=%s\n' "$RUNNER_TEMP/inotes-update-key" >> "$GITHUB_ENV"
-          printf 'VERSION=%s\n' "${release_tag#v}" >> "$GITHUB_ENV"
-          printf 'RELEASE_TAG=%s\n' "$release_tag" >> "$GITHUB_ENV"
+          printf 'VERSION=%s\n' "${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           # Public run 11 shipped 2012; the isolated backup QA build used 2013.
           # Runs 16 and 17 reserved 2018 and 2019 but failed before publication.
           # Runs 18 through 20 published builds 2020 through 2022.
@@ -84,7 +107,8 @@ jobs:
         # Ed25519 authenticates updates. Configure Developer ID/notarization locally
         # using docs/BUILD.md before distributing a Gatekeeper-approved installer.
         run: bash scripts/build-macos.sh
-      - name: Verify installed bundle and update signatures
+      - name: Verify installed bundle and prepare archive
+        id: archive
         run: |
           python3 - <<'PY'
           import stat
@@ -105,8 +129,25 @@ jobs:
             cp "dist/iNotes-$VERSION-arm64.dmg" "$archive"
             (cd dist && shasum -a 256 "$(basename "$archive")" > "$(basename "$archive").sha256")
           fi
-          bash scripts/generate-appcast.sh "$archive"
-          bash scripts/test-update-signatures.sh dist/update/appcast.xml "$archive"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+      - name: Sign the verified update
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: |
+          set -euo pipefail
+          : "${SPARKLE_PRIVATE_KEY:?Missing Sparkle signing key}"
+          umask 077
+          UPDATE_PRIVATE_KEY_FILE="$(mktemp "$RUNNER_TEMP/inotes-update-key.XXXXXXXX")"
+          trap 'rm -f "$UPDATE_PRIVATE_KEY_FILE"' EXIT
+          printf '%s\n' "$SPARKLE_PRIVATE_KEY" > "$UPDATE_PRIVATE_KEY_FILE"
+          unset SPARKLE_PRIVATE_KEY
+          export UPDATE_PRIVATE_KEY_FILE
+          bash scripts/generate-appcast.sh "$ARCHIVE"
+      - name: Verify update signatures
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: bash scripts/test-update-signatures.sh dist/update/appcast.xml "$ARCHIVE"
       - name: Publish release assets
         if: github.event_name == 'push'
         env:
@@ -130,6 +171,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish-rebuild.sh --publish
-      - name: Remove signing seed from runner
-        if: always()
-        run: rm -f "$RUNNER_TEMP/inotes-update-key"

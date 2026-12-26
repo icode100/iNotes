@@ -1028,7 +1028,18 @@ in `docs/TESTING.md`. Repeat relevant live/manual checks listed there.
 Review the working tree before edits; preserve unrelated work and keep changes
 scoped. Do not commit generated `dist/`, `.build/`, test libraries, or `.private/`.
 Keep release notes, version defaults, and iPad project metadata consistent.
-Source pushes run `Native checks`; a `vX.Y.Z` tag runs the publishing workflow.
+Use a topic branch and open a PR for every change to `main`, including
+documentation. Keep CI enabled. Only `icode100` merges to `main` after
+the Mac, Linux and Windows checks pass on an up-to-date branch and review
+threads are resolved. A change to either workflow or to a build, signing
+or publication script needs particular scrutiny. Leave the merge and
+GitHub release approval to the owner.
+
+Only `icode100` can create a `v*` tag. Never move or delete a release tag.
+For either a new tag or a manual rebuild, wait for the successful push run
+of `Native checks` on the exact current `main` commit. The signed workflow
+requires the owner's review of the `release` environment on GitHub before
+the Mac job can start. See [release protections](docs/UPDATES.md#release-protections).
 Do not push a release tag merely to test packaging. Confirm publishing is authorized
 and checks are complete; verify the separately built public assets after release.
 Sparkle compares build numbers: choose a value greater than the latest published

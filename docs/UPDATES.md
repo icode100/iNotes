@@ -10,9 +10,8 @@ save, Check for Updates retries a postponed installation.
 
 The release feed is public and requires no account:
 `https://github.com/icode100/iNotes/releases/latest/download/appcast.xml`.
-It becomes available after the first release is published. Merely pushing a
-source commit does not update installed apps; pushing a release tag publishes a
-new version through the workflow below.
+Pushing a source commit runs checks. A release tag requests a new version
+through the approval process below.
 
 Both the appcast and DMG must have valid Ed25519 signatures from the project's
 public key in `Resources/UpdatePublicEDKey.txt`. Sparkle verifies the archive before
@@ -60,12 +59,16 @@ Sparkle's `--ed-key-file` option. It does not modify the login Keychain. It refu
 to replace an existing public identity if the private seed is missing or mismatched.
 The project validated this format using Sparkle's official signing tool.
 
-Configure the GitHub repository Actions secret **SPARKLE_PRIVATE_KEY** with the
-contents of that existing file. Do this through GitHub's secret settings or an
-authenticated GitHub CLI using input redirection; never paste the seed into an
-issue, commit, build command argument, or release note. The workflow keeps its
-temporary key file private and removes it after the job. Configuring this secret
-does not publish a release.
+For new setups, configure **SPARKLE_PRIVATE_KEY** as an Actions secret on
+the protected `release` environment using that existing file. Use GitHub's
+secret settings or an authenticated GitHub CLI with input redirection.
+Never paste the seed into an issue, commit, build command argument or
+release note. The workflow keeps its
+temporary key file private and removes it when the signing step exits. When
+migrating a repository secret, verify a secure copy against the committed
+public key and confirm the environment secret before removing the original.
+The environment approval rule alone cannot restrict a repository secret
+referenced by a different workflow or an older revision.
 
 ## Build and sign a local update
 
@@ -376,6 +379,34 @@ For an explicitly disconnected development build, set `UPDATE_PUBLIC_ED_KEY=''`.
 A missing public key keeps the updater dormant. A supplied key requires a valid
 HTTPS feed; malformed configured channels are rejected before packaging.
 
+## Release protections
+
+The following controls live in the GitHub settings for `icode100/iNotes`.
+Forks need their own configuration.
+
+- Target `main` with two active branch rulesets. One requires a pull
+  request, resolved conversations and an up-to-date branch with successful
+  `macos`, `portable-retention (ubuntu-latest)` and
+  `portable-retention (windows-latest)` checks from GitHub Actions. It
+  also blocks deletion and force pushes, with no bypass. Leave required
+  approvals at zero so a solo owner can merge their own PR. The second
+  restricts updates to `icode100` through pull requests only. Do not use
+  `[skip ci]` on changes requiring checks.
+- For `v*` tags, restrict creation to `icode100`. A separate rule blocks
+  updates and deletion for everyone, including the owner.
+- The `release` environment accepts only branch `main` and tags matching
+  `v*`. Its sole required reviewer is `icode100`, with administrator
+  bypass disabled. Allow the owner to review their own deployment.
+
+Review the complete diff before merging, especially workflows, dependencies
+and release scripts. Wait for **Native checks** to pass again on the merged
+`main` commit. The workflow checks the owner, event, ref and successful
+run for that exact commit before requesting a deployment. To authorize it,
+open **Actions → Signed macOS release** and select the run. Check the commit
+and requested version, choose **Review deployments**, select **release**
+and choose **Approve and deploy**. Reject an unexpected request. Never
+rerun an earlier release to test these controls.
+
 ## Publish a version
 
 After reviewing the next source and configuring the secret, push a new
@@ -406,8 +437,8 @@ before publication. The normal CI workflow does not publish releases.
 ### Rebuild an existing visible version
 
 The tag-triggered workflow creates new releases. For an explicitly authorized
-same-version rebuild, dispatch **Signed macOS release** on the reviewed source
-commit with the existing version (for example, `1.6.0`) and its full source commit
+same-version rebuild, dispatch **Signed macOS release** on `main`
+with the current published version and the reviewed commit's full
 SHA. The workflow refuses a branch that moved after review. It preserves the original
 tag and installers and publishes a distinct build-numbered DMG/checksum. Do not
 delete or force-move a published tag. Start a new workflow dispatch instead of
